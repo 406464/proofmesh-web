@@ -25,6 +25,10 @@ const states = ['OPEN','LEASED','DECOMPOSED','VERIFIED','NEEDS_REPLAN','PRUNED']
 let serial = 0, lastView = '', loading = false;
 let workbenchAccess = '', renderedTask = '', taskAccess = '';
 let selectedNodeState = '', nodeSearchQuery = '';
+const scrollRails = new WeakMap();
+const scrollWraps = new Set();
+let scrollScanQueued = false;
+let scrollWrapSerial = 0;
 document.addEventListener('keydown', e => {
   if (e.target?.tagName === 'SELECT' && e.key !== 'Tab') return;
   if (['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', ' '].includes(e.key))
@@ -3368,10 +3372,6 @@ window.addEventListener('hashchange', event => {
   if (event.newURL === location.href) navigate();
 });
 // Shared horizontal scroll rails for every .table-wrap (issue #190).
-const scrollRails = new WeakMap();
-const scrollWraps = new Set();
-let scrollScanQueued = false;
-let scrollWrapSerial = 0;
 function ensureScrollWrapId(wrap) {
   if (wrap.id) return wrap.id;
   let id;

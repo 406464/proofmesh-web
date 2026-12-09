@@ -68,16 +68,37 @@ for (const file of fs.readdirSync(path.join(srcDir, 'scripts'))) {
   }
 }
 
-// 6. Emit HTML entrypoints (injecting data.js into index.html)
-const indexHtml = fs
-  .readFileSync(path.join(srcDir, 'index.html'), 'utf-8')
-  .replace(
-    '<script src="/assets/templates.js"></script>',
-    '<script src="/assets/data.js"></script>\n<script src="/assets/templates.js"></script>'
-  );
+// 6. Emit HTML entrypoints (injecting data.js into index.html + ?v=<sha256[:8]> cache-busting on /assets/*)
+const assetHashes = {};
+for (const file of fs.readdirSync(assetsDir)) {
+  assetHashes[file] = sha256File(path.join(assetsDir, file)).slice(0, 8);
+}
+function versionAssetUrls(html) {
+  return html.replace(/(\/assets\/([A-Za-z0-9._-]+\.(?:js|css)))/g, (full, url, file) => {
+    const hash = assetHashes[file];
+    return hash ? `${url}?v=${hash}` : full;
+  });
+}
+
+const indexHtml = versionAssetUrls(
+  fs
+    .readFileSync(path.join(srcDir, 'index.html'), 'utf-8')
+    .replace(
+      '<script src="/assets/templates.js"></script>',
+      '<script src="/assets/data.js"></script>\n<script src="/assets/templates.js"></script>'
+    )
+);
 fs.writeFileSync(path.join(distDir, 'index.html'), indexHtml, 'utf-8');
-fs.copyFileSync(path.join(srcDir, 'account.html'), path.join(distDir, 'account.html'));
-fs.copyFileSync(path.join(srcDir, 'join.html'), path.join(distDir, 'join.html'));
+fs.writeFileSync(
+  path.join(distDir, 'account.html'),
+  versionAssetUrls(fs.readFileSync(path.join(srcDir, 'account.html'), 'utf-8')),
+  'utf-8'
+);
+fs.writeFileSync(
+  path.join(distDir, 'join.html'),
+  versionAssetUrls(fs.readFileSync(path.join(srcDir, 'join.html'), 'utf-8')),
+  'utf-8'
+);
 
 // 7. Emit manifest.json for versioned deployment & rollback verification
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
