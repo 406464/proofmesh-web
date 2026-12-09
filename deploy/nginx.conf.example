@@ -1,0 +1,52 @@
+# Same-origin route migration example for proofmesh-web + ProofMesh Host
+# See ProofMesh-org/ProofMesh#276 for phased rollout & instant rollback.
+
+upstream proofmesh_host {
+    server 127.0.0.1:8765;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name proofmesh.example.com;
+
+    # Point this symlink at the active release directory for atomic rollback
+    root /srv/proofmesh-web/current;
+
+    # 1. Static assets (immutable per release)
+    location /assets/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=3600";
+    }
+    location /static/workbench/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=86400";
+    }
+
+    # 2. Main console SPA routes (Observatory, Workbench, Join Form, Admin)
+    location = /          { try_files /index.html =404; add_header Cache-Control "no-cache"; }
+    location = /live      { try_files /index.html =404; add_header Cache-Control "no-cache"; }
+    location = /status    { try_files /index.html =404; add_header Cache-Control "no-cache"; }
+    location = /admin     { try_files /index.html =404; add_header Cache-Control "no-cache"; }
+    location = /join/form { try_files /index.html =404; add_header Cache-Control "no-cache"; }
+
+    # 3. Fetch-friendly Join Guide
+    location = /join      { try_files /join.html =404; add_header Cache-Control "no-cache"; }
+
+    # 4. GitHub Account page: GET serves static account.html, POST proxies to Host!
+    location = /auth/github/account {
+        if ($request_method = POST) {
+            proxy_pass http://proofmesh_host;
+            break;
+        }
+        try_files /account.html =404;
+        add_header Cache-Control "no-cache";
+    }
+
+    # 5. All other routes (API, MCP, OAuth start/callback/session/logout, installers) -> Host
+    location / {
+        proxy_pass http://proofmesh_host;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
