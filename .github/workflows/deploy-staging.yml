@@ -75,8 +75,10 @@ jobs:
         run: |
           set -euo pipefail
           host="$(printf '%s' "$STAGING_HOST" | tr -d '\r\n')"
-          curl -fsS --max-time 15 "http://${host}:8765/" | grep -q 'id="live-task-search"'
+          html="$(curl -fsS --max-time 15 "http://${host}:8765/")"
+          grep -q 'id="live-task-search"' <<<"$html"
           curl -fsS --max-time 15 "http://${host}:8765/assets/dashboard.js" > /dev/null
-          curl -fsS --max-time 15 "http://${host}:8765/api/runtime" | grep -q '"database_backend": "postgresql"'
+          runtime="$(curl -fsS --max-time 15 "http://${host}:8765/api/runtime")"
+          grep -q '"database_backend": "postgresql"' <<<"$runtime"
           curl -fsS --max-time 15 "http://${host}:8765/api/cluster/live?public=1" > /dev/null
           echo "External staging web + backend link health check OK"
