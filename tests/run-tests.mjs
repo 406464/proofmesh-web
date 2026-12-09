@@ -495,4 +495,78 @@ await test('9. Headless Host contract: runtime-config clears installer_origin wh
   assert.equal(doc.getElementById('join-host').textContent, 'http://106.55.18.79:8765');
 });
 
+await test('10. reaction.js scheduler: failure backoff, recover callback, in-flight guard, visibility pause', async () => {
+  const handlers = {};
+  const timerMap = new Map();
+  let timerSeq = 0;
+  const sandbox = {
+    window: {},
+    document: {
+      hidden: false,
+      addEventListener: (type, fn) => { handlers[type] = fn; },
+    },
+    setTimeout: (fn, ms) => { const id = ++timerSeq; timerMap.set(id, { fn, ms, interval: false }); return id; },
+    clearTimeout: (id) => { timerMap.delete(id); },
+    setInterval: (fn, ms) => { const id = ++timerSeq; timerMap.set(id, { fn, ms, interval: true }); return id; },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(distDir, 'assets', 'reaction.js'), 'utf-8'), sandbox);
+  const R = sandbox.window.PM_REACTION;
+
+  let pollCalls = 0;
+  let tickCalls = 0;
+  let errorCalls = 0;
+  let recoverCalls = 0;
+  let pollMode = 'reject';
+  let releasePoll = null;
+  R.start({
+    tick: () => { tickCalls++; },
+    poll: async () => {
+      pollCalls++;
+      if (pollMode === 'reject') throw new Error('boom');
+      if (pollMode === 'hang') return new Promise((resolve) => { releasePoll = resolve; });
+    },
+    onError: () => { errorCalls++; },
+    onRecover: () => { recoverCalls++; },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0)); // let the immediate first poll settle
+
+  // First failure arms exponential backoff and surfaces exactly once.
+  assert.equal(R.stats().failures, 1);
+  assert.equal(errorCalls, 1);
+  assert.equal(R.pollDelay(), 30000);
+  const armed = [...timerMap.values()].filter((t) => !t.interval);
+  assert.equal(armed.length, 1);
+  assert.equal(armed[0].ms, 30000);
+
+  // A successful poll resets backoff and fires the recover callback.
+  pollMode = 'ok';
+  await R.refresh();
+  assert.equal(R.stats().failures, 0);
+  assert.equal(recoverCalls, 1);
+  assert.equal(R.pollDelay(), 15000);
+
+  // While a poll is in flight, concurrent refreshes are coalesced.
+  pollMode = 'hang';
+  const before = pollCalls;
+  R.refresh();
+  R.refresh();
+  assert.equal(pollCalls, before + 1);
+  releasePoll();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  // Hidden tabs pause polling and the tick; resuming polls immediately.
+  sandbox.document.hidden = true;
+  handlers.visibilitychange();
+  assert.equal(R.stats().visible, false);
+  assert.equal([...timerMap.values()].filter((t) => !t.interval).length, 0);
+  const tickTimer = [...timerMap.values()].find((t) => t.interval);
+  tickTimer.fn();
+  assert.equal(tickCalls, 0);
+  const pollBefore = pollCalls;
+  sandbox.document.hidden = false;
+  handlers.visibilitychange();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(pollCalls, pollBefore + 1);
+});
+
 console.log(`\n${passed} tests passed.`);
