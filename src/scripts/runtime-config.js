@@ -122,6 +122,9 @@
           : '使用 GitHub 登录';
         const joinDesc = cfg.github_bound
           ? '你已完成 GitHub 成员绑定，可在个人中心查看节点状态、已授权客户端与解决记录。'
+            + '客户端凭据由安装向导自动签发并保存到本机：绑定后运行安装向导即可接入客户端，'
+            + '过程不会弹出「令牌」窗口，也无需手动复制令牌；可在个人中心「已授权客户端」查看和撤销设备授权。'
+            + 'Host 开始旧令牌迁移后，旧式邀请码兑换即停用。'
           : cfg.github_username
           ? '已登录 GitHub，请前往个人中心绑定原有具名成员令牌，或使用团队邀请码加入。'
           : '当前 Host 已启用 GitHub 成员体系。先使用 GitHub 登录，再在个人中心绑定旧令牌或兑换团队邀请码。';
@@ -181,6 +184,15 @@
         ? tpl.installerPrompt(origin)
         : tpl.joinPrompt(cfg.remote_verifier);
     }
+
+    // Admin sign-in credential note (mirrors the legacy Host-side
+    // SIGNIN_NO_CREDENTIAL_NOTE). Shown only once the runtime probe has
+    // explicitly determined that neither GitHub login nor Host admin
+    // credentials are configured; stays hidden while unknown.
+    const signinNote = document.getElementById('admin-signin-note');
+    if (signinNote) {
+      signinNote.hidden = Boolean(cfg.github) || cfg.admin_credentials_configured !== false;
+    }
   }
 
   // Synchronously populate initial chrome so dashboard.js finds all expected DOM IDs
@@ -192,11 +204,17 @@
   window.bootstrapProofMeshRuntime = async function bootstrapProofMeshRuntime() {
     if (state.hydrated) return state;
 
-    const [sessionRes, healthRes] = await Promise.all([
+    const [sessionRes, healthRes, runtimeRes] = await Promise.all([
       fetch('/auth/github/session', { credentials: 'same-origin' })
         .then(async (r) => (r.ok ? { ok: true, data: await r.json() } : { ok: false }))
         .catch(() => ({ ok: false })),
       fetch('/api/health', { credentials: 'same-origin' })
+        .then(async (r) => (r.ok ? { ok: true, data: await r.json() } : { ok: false }))
+        .catch(() => ({ ok: false })),
+      // Headless Hosts expose a public, unauthenticated bootstrap descriptor
+      // at /api/runtime (legacy Host-rendered shells do not; the probe simply
+      // 404s there and is ignored).
+      fetch('/api/runtime', { credentials: 'same-origin' })
         .then(async (r) => (r.ok ? { ok: true, data: await r.json() } : { ok: false }))
         .catch(() => ({ ok: false })),
     ]);
@@ -214,6 +232,20 @@
       if (typeof h.metacognition === 'boolean') state.metacognition = h.metacognition;
       if (!state.github_bound && h.role) {
         state.tokenless_workbench = true;
+      }
+    }
+
+    if (runtimeRes.ok && runtimeRes.data) {
+      const rt = runtimeRes.data;
+      state.github = Boolean(rt.github_login) || state.github;
+      if (rt.verifier_mode === 'remote') state.remote_verifier = true;
+      if (typeof rt.metacognition === 'boolean') state.metacognition = rt.metacognition;
+      // Approximation of the legacy server-side admin_credential_configured
+      // flag: a Host that requires credentials for its private API is running
+      // with a token/credential roster, so admin sign-in is possible. Only an
+      // explicit false here enables the "no credentials configured" note.
+      if (typeof rt.auth_required === 'boolean') {
+        state.admin_credentials_configured = rt.auth_required || state.github;
       }
     }
 
