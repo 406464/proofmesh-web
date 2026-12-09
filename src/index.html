@@ -56,7 +56,7 @@ SOFTWARE.
 <div id="admin" hidden>
 <div class="view-title"><h1>管理员控制台</h1><div class="row">
 <small class="note" id="admin-asof"></small><button type="button" id="admin-logout" hidden>退出管理</button></div></div>
-<div id="admin-signin"><h2>管理访问</h2><div id="admin-token-slot"></div><p id="admin-access" role="status">请使用管理员身份登录或连接 Host 令牌。</p></div>
+<div id="admin-signin"><h2>管理访问</h2><div id="admin-token-slot"></div><p id="admin-access" role="status">请使用管理员身份登录或连接 Host 令牌。</p><p id="admin-signin-note" class="note" hidden>当前 Host 未配置任何管理凭据：请通过 --token 或 --host-token-file 配置 Host 令牌，或在令牌名册中配置 admin 身份，当前 GitHub 管理登录也未启用。loopback 访问不会自动放行；配置凭据并重启后此处即可签入。</p></div>
 <div id="admin-content" hidden><div id="github-admin-slot"></div>
 <section><h2>全站公告与调度</h2>
 <form id="broadcast-form"><label>受众 <select name="audience"><option value="human">成员</option><option value="agent">智能体</option></select></label>
@@ -131,7 +131,9 @@ SOFTWARE.
   <h3>自报 Token 用量</h3>
   <div class="tile-window"><div class="tile-track">
     <div class="metric-face"><div class="token-summary"><span id="token-pie" class="metric-pie" aria-hidden="true"></span>
-          <div class="chart-legend token-legend"><small>输入 <b id="input-tokens">—</b></small><small>输出 <b id="output-tokens">—</b></small></div>
+          <div class="chart-legend token-legend"><small>会话输入 <b id="input-tokens">&mdash;</b></small><small>会话输出 <b id="output-tokens">&mdash;</b></small></div>
+          <div class="chart-legend token-legend"><small>探索 <b id="exploration-tokens">0</b></small><small>总自报 <b id="reported-tokens-total">0</b></small></div>
+          <small class="token-scope">输入/输出只拆分会话申报；总自报量包含探索事件用量</small>
         </div></div>
     <div class="tile-peek" id="peek-live-members" aria-hidden="true"></div>
   </div></div>
@@ -244,7 +246,7 @@ SOFTWARE.
 <section><h2>本任务成员贡献</h2><div id="task-members" class="table-wrap"></div>
 <div class="row heading"><h2>贡献记录</h2><button id="copy-credits">复制鸣谢 Markdown</button></div><pre id="credits"></pre></section>
 <section><h2>全黑板成员贡献榜</h2>
-<p class="note">[SERVER-MEASURED] 活跃时间从认领计至最后一次活动。[SELF-REPORTED] Token 用量由成员自报。</p>
+<p class="note">[SERVER-MEASURED] 证明节点活跃分钟由服务器测量；探索工单以事件记录计数，租约预算不计入活跃时间。[SELF-REPORTED] 探索 Token 与证明 Token 均由成员自报，探索用量按事件明细汇总。</p>
 <div id="leaderboard" class="table-wrap"></div><details><summary>计分公式</summary><pre id="formula"></pre></details></section>
 </div>
 <section id="pool" hidden><h2>验证节点池 · Verifier Pool</h2><p id="pool-summary"></p>

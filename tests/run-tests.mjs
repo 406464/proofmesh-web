@@ -388,4 +388,33 @@ await test('7. Same-origin route contract (GET static pages vs POST /auth/github
   }
 });
 
+await test('8. Source parity: exploration-token display, admin credential note, and onboarding text migrated from the Host shell', () => {
+  const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+  const dashboardJs = fs.readFileSync(path.join(distDir, 'assets', 'dashboard.js'), 'utf8');
+  const runtimeJs = fs.readFileSync(path.join(distDir, 'assets', 'runtime-config.js'), 'utf8');
+  const paginationJs = fs.readFileSync(path.join(distDir, 'assets', 'pagination.js'), 'utf8');
+  const accountHtml = fs.readFileSync(path.join(distDir, 'account.html'), 'utf8');
+
+  // Exploration-token tile + scope note (legacy dashboard.py token tile drift)
+  for (const needle of ['exploration-tokens', 'reported-tokens-total', 'token-scope', '会话输入']) {
+    assert.ok(indexHtml.includes(needle), `index.html missing ${needle}`);
+  }
+  assert.ok(indexHtml.includes('探索工单以事件记录计数'), 'leaderboard measurement note not updated');
+  // Leaderboard / member tables carry the exploration columns
+  assert.ok(dashboardJs.includes('research_events'), 'dashboard.js missing research_events column');
+  assert.ok(dashboardJs.includes('research_self_reported_tokens'), 'dashboard.js missing research_self_reported_tokens column');
+  assert.ok(dashboardJs.includes('self_reported_exploration'), 'dashboard.js missing exploration token fill');
+  // buildInvite step 0 presence reporting
+  assert.ok(dashboardJs.includes('report_presence'), 'buildInvite missing report_presence step');
+  // Admin sign-in credential note + headless runtime probe
+  assert.ok(indexHtml.includes('admin-signin-note'), 'index.html missing admin sign-in note');
+  assert.ok(indexHtml.includes('未配置任何管理凭据'), 'admin note text missing');
+  assert.ok(runtimeJs.includes('/api/runtime'), 'runtime-config missing /api/runtime probe');
+  assert.ok(runtimeJs.includes('admin_credentials_configured'), 'runtime-config missing credential-state flag');
+  // Account page client-credential paragraph
+  assert.ok(accountHtml.includes('客户端凭据由安装向导自动签发'), 'account.html missing client-credential note');
+  // Pagination state reset used on tab switches
+  assert.ok(paginationJs.includes('resetAll'), 'pagination.js missing resetAll');
+});
+
 console.log(`\n${passed} tests passed.`);
