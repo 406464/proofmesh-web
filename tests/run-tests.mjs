@@ -471,6 +471,28 @@ await test('9. Headless Host contract: runtime-config clears installer_origin wh
   assert.equal(rtHosted.installer_origin, 'http://106.55.18.79:8765');
   assert.equal(rtHosted.remote_verifier, true);
   assert.equal(rtHosted.metacognition, true);
+
+  // Verify applyRuntimeChrome preserves #join-host when join-prompt is rendered without hosted installer
+  const tplCode = fs.readFileSync(path.join(distDir, 'assets', 'templates.js'), 'utf8');
+  const { doc, body } = createMiniDom();
+  doc.createTextNode = (txt) => txt;
+  doc.querySelectorAll = () => [];
+  const pre = doc.createElement('pre');
+  pre.id = 'join-prompt';
+  const span = doc.createElement('span');
+  span.id = 'join-host';
+  pre.append(span);
+  body.append(pre);
+  const chromeSandbox = {
+    window: {},
+    document: doc,
+    location: { origin: 'http://106.55.18.79:8765' },
+  };
+  chromeSandbox.window = chromeSandbox;
+  vm.runInNewContext(tplCode, chromeSandbox);
+  vm.runInNewContext(runtimeCode, chromeSandbox);
+  assert.ok(doc.getElementById('join-host'), '#join-host must remain in DOM after applyRuntimeChrome');
+  assert.equal(doc.getElementById('join-host').textContent, 'http://106.55.18.79:8765');
 });
 
 console.log(`\n${passed} tests passed.`);

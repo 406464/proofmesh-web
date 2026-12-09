@@ -3320,7 +3320,7 @@ for (const client of PM_CLIENTS) {
   option.textContent = client.label + (client.id === 'codex' ? '（推荐）' : '');
   el('invite-client').appendChild(option);
 }
-el('join-host').textContent = installerOrigin || hostBase;
+if (el('join-host')) el('join-host').textContent = installerOrigin || hostBase;
 el('invite-url').value = installerOrigin || hostBase;
 if (!installerOrigin && history.state?.workerCredential === 'invite') el('worker-credential').value = 'invite';
 el('invite-fields').oninput = buildInvite;
@@ -3507,6 +3507,8 @@ async function startProofMeshApp() {
     githubUsername = rt.github_username || '';
     githubBound = Boolean(rt.github_bound);
     installerOrigin = rt.installer_origin || null;
+    if (el('join-host')) el('join-host').textContent = installerOrigin || hostBase;
+    if (el('invite-url')) el('invite-url').value = installerOrigin || hostBase;
     if (githubUsername) writeStoredToken('');
     const logout = el('github-logout');
     if (logout) {

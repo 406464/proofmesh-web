@@ -182,11 +182,20 @@
       prereqSlot.hidden = !cfg.remote_verifier;
     }
 
-    // Join prompt
+    // Join prompt (preserve #join-host span expected by dashboard.js)
     if (joinPromptPre) {
-      joinPromptPre.textContent = origin
-        ? tpl.installerPrompt(origin)
-        : tpl.joinPrompt(cfg.remote_verifier);
+      if (origin) {
+        joinPromptPre.textContent = tpl.installerPrompt(origin);
+      } else {
+        const hostSpan = document.getElementById('join-host') || document.createElement('span');
+        hostSpan.id = 'join-host';
+        if (!hostSpan.textContent) hostSpan.textContent = location.origin;
+        joinPromptPre.replaceChildren(
+          document.createTextNode('ProofMesh Host：'),
+          hostSpan,
+          document.createTextNode('\n' + tpl.joinPrompt(cfg.remote_verifier))
+        );
+      }
     }
 
     // Admin sign-in credential note (mirrors the legacy Host-side
