@@ -234,12 +234,25 @@ nav.pager[hidden] {
 
 /* 8. Strict Metro Slot Wrappers (zero layout interference) */
 #masthead-auth-slot,
-#masthead-github-slot,
 #admin-token-slot,
 #github-admin-slot,
 #github-join-slot,
 #installer-commands-slot {
   display: contents;
+}
+
+#masthead-github-slot {
+  display: none;
+}
+
+.masthead > #masthead-github-slot:not(:empty) {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.masthead > #masthead-github-slot:not(:empty) + .theme-choice {
+  margin-inline-start: 0;
 }
 
 /* 9. Responsive Metro Breakpoints for Search & Pager */

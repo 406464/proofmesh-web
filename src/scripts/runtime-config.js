@@ -178,11 +178,15 @@
       prereqSlot.hidden = !cfg.remote_verifier;
     }
 
-    // Join prompt
+    // Join prompt (preserve #join-host span expected by dashboard.js)
     if (joinPromptPre) {
-      joinPromptPre.textContent = origin
+      const hostSpan = document.createElement('span');
+      hostSpan.id = 'join-host';
+      hostSpan.textContent = origin || location.origin;
+      const bodyText = origin
         ? tpl.installerPrompt(origin)
         : tpl.joinPrompt(cfg.remote_verifier);
+      joinPromptPre.replaceChildren('ProofMesh Host：', hostSpan, '\n', bodyText);
     }
 
     // Admin sign-in credential note (mirrors the legacy Host-side
