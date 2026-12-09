@@ -46,7 +46,18 @@
       if (link) link.href = '/' + target;
       var pre = document.getElementById('join-guide-text');
       if (pre && window.PM_TEMPLATES) {
-        pre.textContent = window.PM_TEMPLATES.installerPrompt(location.origin);
+        pre.textContent = window.PM_TEMPLATES.joinPrompt(false);
+        fetch('/api/runtime', { credentials: 'same-origin' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (rt) {
+            if (!rt) return;
+            if (rt.client_artifacts_hosted) {
+              pre.textContent = window.PM_TEMPLATES.installerPrompt(location.origin);
+            } else {
+              pre.textContent = window.PM_TEMPLATES.joinPrompt(rt.verifier_mode === 'remote');
+            }
+          })
+          .catch(function () {});
       }
       if (!new URLSearchParams(location.search).has('stay')) {
         location.replace('/' + target);

@@ -11,6 +11,8 @@
     github_username: pre.github_username || '',
     github_bound: Boolean(pre.github_bound),
     installer_origin: pre.installer_origin || null,
+    client_artifacts_hosted: pre.client_artifacts_hosted,
+    database_backend: pre.database_backend || '',
     remote_verifier: Boolean(pre.remote_verifier),
     tokenless_workbench: Boolean(pre.tokenless_workbench),
     metacognition: Boolean(pre.metacognition),
@@ -143,8 +145,10 @@
       }
     }
 
-    // Installer commands
-    const origin = cfg.installer_origin
+    // Installer commands (disabled when headless Host does not serve client artifacts)
+    const origin = cfg.client_artifacts_hosted === false
+      ? null
+      : cfg.installer_origin
       ? String(cfg.installer_origin).replace(/\/+$/, '')
       : cfg.github
       ? location.origin
@@ -230,6 +234,7 @@
       const h = healthRes.data;
       if (h.verifier_mode === 'remote') state.remote_verifier = true;
       if (typeof h.metacognition === 'boolean') state.metacognition = h.metacognition;
+      if (typeof h.database_backend === 'string') state.database_backend = h.database_backend;
       if (!state.github_bound && h.role) {
         state.tokenless_workbench = true;
       }
@@ -240,6 +245,11 @@
       state.github = Boolean(rt.github_login) || state.github;
       if (rt.verifier_mode === 'remote') state.remote_verifier = true;
       if (typeof rt.metacognition === 'boolean') state.metacognition = rt.metacognition;
+      if (typeof rt.database_backend === 'string') state.database_backend = rt.database_backend;
+      if (typeof rt.client_artifacts_hosted === 'boolean') {
+        state.client_artifacts_hosted = rt.client_artifacts_hosted;
+        if (!rt.client_artifacts_hosted) state.installer_origin = null;
+      }
       // Approximation of the legacy server-side admin_credential_configured
       // flag: a Host that requires credentials for its private API is running
       // with a token/credential roster, so admin sign-in is possible. Only an

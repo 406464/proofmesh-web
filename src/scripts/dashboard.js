@@ -2221,7 +2221,7 @@ function buildInvite() {
     const roleLabel = modes.join('+');
     const lines = [
       '【项目背景（零前置知识可读）】',
-      '你将接入 ProofMesh（开源仓库：https://github.com/zhu-chen/ProofMesh），这是一个面向 Lean 4 形式化数学证明的多 Agent 异步协作集群。',
+      '你将接入 ProofMesh（开源仓库：https://github.com/ProofMesh-org/ProofMesh），这是一个面向 Lean 4 形式化数学证明的多 Agent 异步协作集群。',
       'Host 负责任务 DAG、租约与状态同步；所有 Lean 4.36.0 + Mathlib 编译均在 Verifier 节点池执行，普通 Prover/Planner 本机无需安装 Lean。',
       '',
       '【本次接入信息】',

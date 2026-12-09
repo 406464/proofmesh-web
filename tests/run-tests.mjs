@@ -417,4 +417,60 @@ await test('8. Source parity: exploration-token display, admin credential note, 
   assert.ok(paginationJs.includes('resetAll'), 'pagination.js missing resetAll');
 });
 
+await test('9. Headless Host contract: runtime-config clears installer_origin when client_artifacts_hosted is false', async () => {
+  const runtimeCode = fs.readFileSync(path.join(distDir, 'assets', 'runtime-config.js'), 'utf8');
+  const makeSandbox = (runtimePayload) => {
+    const { doc } = createMiniDom();
+    const sandbox = {
+      window: {},
+      document: doc,
+      location: { origin: 'http://106.55.18.79:8765' },
+      fetch: async (url) => {
+        if (url === '/auth/github/session') {
+          return { ok: true, json: async () => ({ login: 'octocat', bound: true }) };
+        }
+        if (url === '/api/health') {
+          return { ok: false, json: async () => ({}) };
+        }
+        if (url === '/api/runtime') {
+          return { ok: true, json: async () => runtimePayload };
+        }
+        return { ok: false, json: async () => ({}) };
+      },
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(runtimeCode, sandbox);
+    return sandbox;
+  };
+
+  const headless = makeSandbox({
+    api_mode: 'headless',
+    database_backend: 'postgresql',
+    github_login: true,
+    auth_required: true,
+    client_artifacts_hosted: false,
+    verifier_mode: 'local',
+    metacognition: false,
+  });
+  const rtHeadless = await headless.bootstrapProofMeshRuntime();
+  assert.equal(rtHeadless.client_artifacts_hosted, false);
+  assert.equal(rtHeadless.installer_origin, null);
+  assert.equal(rtHeadless.database_backend, 'postgresql');
+
+  const hosted = makeSandbox({
+    api_mode: 'headless',
+    database_backend: 'postgresql',
+    github_login: true,
+    auth_required: true,
+    client_artifacts_hosted: true,
+    verifier_mode: 'remote',
+    metacognition: true,
+  });
+  const rtHosted = await hosted.bootstrapProofMeshRuntime();
+  assert.equal(rtHosted.client_artifacts_hosted, true);
+  assert.equal(rtHosted.installer_origin, 'http://106.55.18.79:8765');
+  assert.equal(rtHosted.remote_verifier, true);
+  assert.equal(rtHosted.metacognition, true);
+});
+
 console.log(`\n${passed} tests passed.`);
