@@ -22,6 +22,10 @@
     if (state) state.page = 1;
   }
 
+  function resetAll() {
+    stateById.clear();
+  }
+
   function setPage(id, page) {
     const state = stateById.get(id);
     if (state) state.page = Math.max(1, Number(page) || 1);
@@ -149,6 +153,7 @@
   window.PM_PAGINATION = {
     getState,
     resetPage,
+    resetAll,
     setPage,
     pagerAnchorAfter,
     hidePager,
