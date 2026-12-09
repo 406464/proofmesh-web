@@ -255,6 +255,7 @@
       if (rt.verifier_mode === 'remote') state.remote_verifier = true;
       if (typeof rt.metacognition === 'boolean') state.metacognition = rt.metacognition;
       if (typeof rt.database_backend === 'string') state.database_backend = rt.database_backend;
+      if (typeof rt.auth_required === 'boolean') state.auth_required = rt.auth_required;
       if (typeof rt.client_artifacts_hosted === 'boolean') {
         state.client_artifacts_hosted = rt.client_artifacts_hosted;
         if (!rt.client_artifacts_hosted) state.installer_origin = null;

@@ -2983,6 +2983,9 @@ async function update() {
       } else {
         el('identity').replaceChildren(badge('访客'));
         hideAdmin();
+        if (window.__PM_RUNTIME__ && window.__PM_RUNTIME__.auth_required) {
+          el('message').textContent = 'Host 已启用令牌门：公开面仅显示公共字段；成员数据与榜单需以令牌或 GitHub 登录接入。';
+        }
       }
       return;
     }
@@ -3534,8 +3537,15 @@ async function startProofMeshApp() {
   buildInvite();
   navigate();
   refreshModelOptions(true).catch(() => {});
-  setInterval(tick, 1000);
-  setInterval(() => { if (!document.hidden) { syncToken(); if (!loading) update(); } }, 15000);
+  window.PM_REACTION.start({
+    tick: tick,
+    poll: async () => { syncToken(); if (!loading) await update(); },
+    onError: (err, attempts) => {
+      if (attempts === 1) showToast('Host 连接异常，退避重试中', 'danger');
+      el('host-clock').textContent = '连接异常 · 退避重试';
+    },
+    onRecover: () => { el('host-clock').textContent = '主机在线'; },
+  });
 }
 startProofMeshApp();
 
