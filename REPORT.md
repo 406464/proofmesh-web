@@ -1,6 +1,6 @@
 # ProofMesh Web — 前端剥离与 React 重构报告
 
-> 目标：把 `F:\Develop\ProofMesh`（ProofMesh Engine，Python 标准库 + 内嵌 HTML/CSS/JS）中的**全部前端**剥离出来，在 `F:\Develop\proofmesh-web` 用 **React 19 + TypeScript + Vite** 重构；前后端**完全分离**，所有跨端能力都收敛为一份独立 API 契约；剥离中发现的耦合点，一律假设「后端存在对应独立 API」，前端先按该契约实现界面与交互，并在本文完整复述接口调用与功能。
+> 目标：把 ProofMesh Engine 仓（Python 标准库 + 内嵌 HTML/CSS/JS）中的**全部前端**剥离出来，在 proofmesh-web 仓用 **React 19 + TypeScript + Vite** 重构；前后端**完全分离**，所有跨端能力都收敛为一份独立 API 契约；剥离中发现的耦合点，一律假设「后端存在对应独立 API」，前端先按该契约实现界面与交互，并在本文完整复述接口调用与功能。
 >
 > 基线：Engine `main` @ `e38cc46`（含 #273 Host 接口契约、#276 前端剥离 PR）。
 

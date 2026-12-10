@@ -6,7 +6,7 @@
  * UI can be developed, demoed and tested without the Python Engine. It is also the
  * executable specification of what the frontend expects from the backend.
  *
- * Run:  node mock/server.mjs [--port 8799]
+ * Run:  node mock/server.mjs [--port 8799]   (binds 127.0.0.1; MOCK_HOST opts into other interfaces)
  * Auth: any request with `Authorization: Bearer <token>` is accepted.
  *       `dev-admin` → admin+planner, `dev-prover` → prover, `dev-verifier` → verifier.
  *
@@ -20,6 +20,9 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 
 const PORT = Number(process.argv.includes('--port') ? process.argv[process.argv.indexOf('--port') + 1] : process.env.PORT || 8799);
+// Loopback by default: the dev tokens are published in README.md, so the mock
+// must never listen on a routable interface unless explicitly asked to.
+const HOST = process.env.MOCK_HOST || '127.0.0.1';
 /** BRK-5 旧字段模式：模拟尚未升级、仍返回 allow_agent_approve_replan 的 Host。 */
 const LEGACY_HEALTH_FIELD = process.env.MOCK_LEGACY_HEALTH === '1';
 const HOST_STARTED_AT = Math.floor(Date.now() / 1000) - 5 * 3600 - 17 * 60;
@@ -1267,7 +1270,10 @@ createServer(async (request, response) => {
     const ms = Date.now() - started;
     console.log(`${request.method} ${url.pathname}${url.search} → ${response.statusCode} (${ms}ms)`);
   }
-}).listen(PORT, () => {
-  console.log(`ProofMesh mock API listening on http://127.0.0.1:${PORT}`);
+}).listen(PORT, HOST, () => {
+  console.log(`ProofMesh mock API listening on http://${HOST}:${PORT}`);
   console.log('Tokens: dev-admin (admin+planner), dev-planner, dev-prover, dev-verifier');
+  if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
+    console.log(`WARNING: bound to ${HOST} with published dev tokens; restrict via MOCK_HOST or a firewall.`);
+  }
 });
