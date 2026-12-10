@@ -21,6 +21,41 @@ export function formatNumber(value: unknown, digits = 1): string {
   return n.toLocaleString('en-US', { maximumFractionDigits: digits });
 }
 
+const TOKEN_UNITS: ReadonlyArray<{ value: number; suffix: string }> = [
+  { value: 1e12, suffix: 'T' },
+  { value: 1e9, suffix: 'B' },
+  { value: 1e6, suffix: 'M' },
+  { value: 1e3, suffix: 'K' },
+];
+
+/**
+ * Token counters → compact unit label ("999", "1.2K", "176K", "2.3M", "1.5B", "1.2T").
+ *
+ * The live board shows self-reported token usage in KPI tiles; raw integers overflow
+ * the tile on mobile, so large values render with one decimal and drop a trailing
+ * ".0" (176,000 → "176K", 257,300 → "257.3K").
+ */
+export function formatCompactTokens(value: unknown): string {
+  if (value === null || value === undefined || value === '') return EMPTY;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return EMPTY;
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs < 1000) return `${sign}${Math.round(abs).toLocaleString('en-US')}`;
+
+  let unitIndex = TOKEN_UNITS.findIndex((unit) => abs >= unit.value);
+  if (unitIndex < 0) unitIndex = TOKEN_UNITS.length - 1;
+  let scaled = abs / TOKEN_UNITS[unitIndex].value;
+  // Rounding can promote 999_999 to "1000K"; move it to the next unit instead.
+  if (Number(scaled.toFixed(1)) >= 1000 && unitIndex > 0) {
+    unitIndex -= 1;
+    scaled = abs / TOKEN_UNITS[unitIndex].value;
+  }
+  const fixed = scaled.toFixed(1);
+  const compact = fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed;
+  return `${sign}${compact}${TOKEN_UNITS[unitIndex].suffix}`;
+}
+
 export function formatPercent(value: unknown, digits = 0): string {
   if (value === null || value === undefined || value === '') return EMPTY;
   const n = typeof value === 'number' ? value : Number(value);

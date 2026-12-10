@@ -5,7 +5,7 @@
  * client efficiency boards, verification feed and the shared experience board.
  */
 
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { DataTable } from '@/components/Pager';
 import { MarkdownBody } from '@/components/MarkdownPreview';
 import { Badge, FeedRow } from '@/components/Tile';
@@ -25,6 +25,10 @@ const NOTE_LABELS: Record<string, string> = {
   blocker: '阻塞',
   question: '提问',
 };
+
+/** 最近成果默认只露出 3 条；"展开更多"后展示前 10 条。 */
+const COMPLETIONS_COLLAPSED_COUNT = 3;
+const COMPLETIONS_EXPANDED_COUNT = 10;
 
 function TierBadge({ tier }: { tier?: string }) {
   return <span className="badge tier">{`[${tier || 'U'}]`}</span>;
@@ -127,6 +131,7 @@ function WorkerModeCell({ worker }: { worker: WorkerRow }) {
 }
 
 export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
+  const [completionsExpanded, setCompletionsExpanded] = useState(false);
   const leaderboards = snapshot?.leaderboards;
   const activity = snapshot?.recent_activity;
   const online = snapshot?.online;
@@ -169,20 +174,37 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
   return (
     <>
       <section>
-        <h2>最近成果</h2>
-        <div id="completions">
-          {(activity?.recent_completions ?? []).length === 0 ? (
-            '暂无记录'
-          ) : (
-            (activity?.recent_completions ?? []).map((completion, index) => (
-              <FeedRow
-                key={`${completion.node_id}-${index}`}
-                title={`${completion.node_id} · ${({ VERIFIED: '已验证', DECOMPOSED: '已拆分' } as Record<string, string>)[completion.outcome] || completion.outcome}`}
-                detail={`${completion.task_id} · ${completion.member_key} · ${completion.model_id} / ${completion.harness} · ${new Date(completion.ended_at * 1000).toLocaleTimeString('zh-CN', { hour12: false })}`}
-              />
-            ))
-          )}
-        </div>
+        <details id="completions-details" open>
+          <summary>最近成果</summary>
+          <div id="completions">
+            {(activity?.recent_completions ?? []).length === 0 ? (
+              '暂无记录'
+            ) : (
+              (activity?.recent_completions ?? [])
+                .slice(
+                  0,
+                  completionsExpanded ? COMPLETIONS_EXPANDED_COUNT : COMPLETIONS_COLLAPSED_COUNT,
+                )
+                .map((completion, index) => (
+                  <FeedRow
+                    key={`${completion.node_id}-${index}`}
+                    title={`${completion.node_id} · ${({ VERIFIED: '已验证', DECOMPOSED: '已拆分' } as Record<string, string>)[completion.outcome] || completion.outcome}`}
+                    detail={`${completion.task_id} · ${completion.member_key} · ${completion.model_id} / ${completion.harness} · ${new Date(completion.ended_at * 1000).toLocaleTimeString('zh-CN', { hour12: false })}`}
+                  />
+                ))
+            )}
+          </div>
+          {(activity?.recent_completions ?? []).length > COMPLETIONS_COLLAPSED_COUNT ? (
+            <button
+              type="button"
+              className="section-link feed-more"
+              aria-expanded={completionsExpanded}
+              onClick={() => setCompletionsExpanded((expanded) => !expanded)}
+            >
+              {completionsExpanded ? '收起' : '展开更多'}
+            </button>
+          ) : null}
+        </details>
       </section>
 
       <section>

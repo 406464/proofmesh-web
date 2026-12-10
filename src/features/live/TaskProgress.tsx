@@ -52,7 +52,7 @@ export function TaskProgress({
     });
   }, [tasks, needsReplanOnly, readyTasksOnly, search]);
 
-  const pager = usePager(visible.length, { defaultSize: 12, sizes: [12, 24, 48] });
+  const pager = usePager(visible.length, { defaultSize: 3, sizes: [3, 6] });
   useEffect(() => {
     pager.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -179,12 +179,12 @@ export function TaskProgress({
           page={pager.page}
           pageSize={pager.pageSize}
           totalPages={pager.totalPages}
-          visible={pager.visible && visible.length > 0}
+          visible={visible.length > 0}
           onPage={pager.setPage}
           onSize={pager.changeSize}
-          sizes={[12, 24, 48]}
+          sizes={[3, 6]}
         />
-        <details>
+        <details open>
           <summary>任务协作统计</summary>
           <p id="source-task-progress">{sourceTaskProgress}</p>
           <p id="source-handoffs">{sourceHandoffs}</p>

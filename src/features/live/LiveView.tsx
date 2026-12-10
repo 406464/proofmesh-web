@@ -10,7 +10,7 @@ import { POLL_INTERVAL_MS } from '@/api/config';
 import { reads } from '@/api/endpoints';
 import { errorMessage } from '@/api/client';
 import { useQuery, useTick } from '@/core/hooks';
-import { formatClock, formatInteger } from '@/core/format';
+import { formatClock, formatCompactTokens, formatInteger } from '@/core/format';
 import { focusSection } from '@/core/router';
 import { useTileMotion, playStartEntrance } from '@/core/theme';
 import { useUI } from '@/core/ui';
@@ -162,7 +162,7 @@ export function LiveView({ sub }: { sub: string }) {
     );
   }, [leaderboards]);
   const contributorPeek = topContributor
-    ? [topContributor.member, `${topContributor.self_reported_tokens.toLocaleString()} Token`]
+    ? [topContributor.member, `${formatCompactTokens(topContributor.self_reported_tokens)} Token`]
     : null;
   const mergedTask = tasks.find((task) =>
     ['MERGED', 'PREFLIGHT_PASSED', 'PREFLIGHT_FAILED'].includes(task.status),
@@ -346,18 +346,18 @@ export function LiveView({ sub }: { sub: string }) {
                 />
                 <div className="chart-legend token-legend">
                   <small>
-                    会话输入 <b id="input-tokens">{tokens ? tokens.self_reported_input.toLocaleString() : '—'}</b>
+                    会话输入 <b id="input-tokens">{tokens ? formatCompactTokens(tokens.self_reported_input) : '—'}</b>
                   </small>
                   <small>
-                    会话输出 <b id="output-tokens">{tokens ? tokens.self_reported_output.toLocaleString() : '—'}</b>
+                    会话输出 <b id="output-tokens">{tokens ? formatCompactTokens(tokens.self_reported_output) : '—'}</b>
                   </small>
                 </div>
                 <div className="chart-legend token-legend">
                   <small>
-                    探索 <b id="exploration-tokens">{tokens ? tokens.self_reported_exploration.toLocaleString() : '0'}</b>
+                    探索 <b id="exploration-tokens">{tokens ? formatCompactTokens(tokens.self_reported_exploration) : '0'}</b>
                   </small>
                   <small>
-                    总自报 <b id="reported-tokens-total">{tokens ? tokens.self_reported_total.toLocaleString() : '0'}</b>
+                    总自报 <b id="reported-tokens-total">{tokens ? formatCompactTokens(tokens.self_reported_total) : '0'}</b>
                   </small>
                 </div>
                 <small className="token-scope">输入/输出只拆分会话申报；总自报量包含探索事件用量</small>

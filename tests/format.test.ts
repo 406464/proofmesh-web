@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatAge,
   formatClock,
+  formatCompactTokens,
   formatInteger,
   formatPercent,
   formatTimestamp,
@@ -22,6 +23,21 @@ describe('format helpers', () => {
     expect(formatInteger(12345)).toBe('12,345');
     expect(formatPercent(0.945)).toBe('95%');
     expect(formatPercent(0.945, 1)).toBe('94.5%');
+  });
+
+  it('compacts token counters into K/M/B/T units', () => {
+    expect(formatCompactTokens(0)).toBe('0');
+    expect(formatCompactTokens(999)).toBe('999');
+    expect(formatCompactTokens(1000)).toBe('1K');
+    expect(formatCompactTokens(1234)).toBe('1.2K');
+    expect(formatCompactTokens(176_000)).toBe('176K');
+    expect(formatCompactTokens(257_300)).toBe('257.3K');
+    expect(formatCompactTokens(1_234_567)).toBe('1.2M');
+    expect(formatCompactTokens(999_999)).toBe('1M');
+    expect(formatCompactTokens(1_500_000_000)).toBe('1.5B');
+    expect(formatCompactTokens(2_300_000_000_000)).toBe('2.3T');
+    expect(formatCompactTokens(undefined)).toBe('—');
+    expect(formatCompactTokens(Number.NaN)).toBe('—');
   });
 
   it('formats uptime like the engine clock (days are prefixed)', () => {
