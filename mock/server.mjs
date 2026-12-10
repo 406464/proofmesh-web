@@ -1,0 +1,816 @@
+/**
+ * ProofMesh Web — standalone mock Host API.
+ *
+ * The React console talks to nothing but the REST contract in `REPORT.md` section 5
+ * (summarised in REPORT.md). This server implements that contract in memory so the
+ * UI can be developed, demoed and tested without the Python Engine. It is also the
+ * executable specification of what the frontend expects from the backend.
+ *
+ * Run:  node mock/server.mjs [--port 8799]
+ * Auth: any request with `Authorization: Bearer <token>` is accepted.
+ *       `dev-admin` → admin+planner, `dev-prover` → prover, `dev-verifier` → verifier.
+ */
+
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+
+const PORT = Number(process.argv.includes('--port') ? process.argv[process.argv.indexOf('--port') + 1] : process.env.PORT || 8799);
+const HOST_STARTED_AT = Math.floor(Date.now() / 1000) - 5 * 3600 - 17 * 60;
+
+const TOKENS = {
+  'dev-admin': { role: 'admin', roles: ['admin', 'planner'], member_id: 'ada' },
+  'dev-planner': { role: 'planner', roles: ['planner'], member_id: 'lin' },
+  'dev-prover': { role: 'prover', roles: ['prover'], member_id: 'bob' },
+  'dev-verifier': { role: 'verifier', roles: ['verifier'], member_id: 'vera' },
+};
+
+const MODEL_TIERS = {
+  sources: ['FrontierMath v2', 'MathArena', 'HLE-Diamond'],
+  labels: { S: '前沿', A: '强力', B: '标准', C: '基础', U: '未定级' },
+  descriptions: { S: '前沿模型，可攻坚最难节点', A: '强力模型', B: '标准模型', C: '仅骨架补全', U: '未定级' },
+  tiers: {
+    S: { models: ['gpt-6.2-astra', 'gemini-4-neon', 'claude-fable-5-2'] },
+    A: { models: ['claude-opus-5', 'gpt-6.1-sol', 'qwen4-max'] },
+    B: { models: ['kimi-k3.1-pro', 'glm-5.3', 'muse-wonder'] },
+    C: { models: ['deepseek-v4.1-flash', 'gemini-3.7-flash'] },
+    U: { models: ['unknown'] },
+  },
+};
+
+const MODEL_OPTIONS = Object.values(MODEL_TIERS.tiers).flatMap((group) => group.models);
+
+const STATE = {
+  generation: 4,
+  desiredAgents: 2,
+  settings: {
+    max_concurrency: { key: 'max_concurrency', label: '验证并发上限', help: '同时进行的 Lean 编译数', value: 4, startup: 2, overridden: true, min: 1, max: 32, integer: true },
+    backend: { key: 'backend', label: '验证后端', help: 'mock 仅用于演示', value: 'mock', startup: 'mock', overridden: false, choices: { mock: 'mock 模拟', lean: 'lean 真实编译' }, disabled_choices: [] },
+    l1_sandbox: { key: 'l1_sandbox', label: 'L1 沙箱', help: 'none 表示不隔离', value: 'none', startup: 'none', overridden: false, choices: { none: 'none', docker: 'docker', bwrap: 'bubblewrap' }, disabled_choices: [] },
+    exploration_enabled: { key: 'exploration_enabled', label: '开放协同探索', help: '允许 S/A 档模型领取探索工单', value: true, startup: false, overridden: true, boolean: true },
+    advanced_worker_overrides: { key: 'advanced_worker_overrides', label: '高级 Worker 覆盖', help: '按成员授予整题证书权限', value: {}, startup: {}, overridden: false, json: true },
+  },
+  goldbach: { enabled: true, focus_limit: 3, mode: 'auto', task_ids: ['GB-001', 'GB-002'] },
+  notices: [
+    { id: 1, publisher: 'ada', body: '本周聚焦 Goldbach 弱形式，优先处理 S 档节点。', action: 'inform', delivered: 12, acknowledged: 7, revoked_at: null, expires_at: Math.floor(Date.now() / 1000) + 86400, starts_at: Math.floor(Date.now() / 1000) - 3600 },
+    { id: 2, publisher: 'ada', body: '暂停接单至 18:00，等待 Mathlib 升级完成。', action: 'pause', delivered: 12, acknowledged: 12, revoked_at: null, expires_at: null, starts_at: Math.floor(Date.now() / 1000) + 7200 },
+    { id: 3, publisher: 'ada', body: '旧公告示例', action: 'inform', delivered: 5, acknowledged: 5, revoked_at: Math.floor(Date.now() / 1000) - 600, expires_at: null, starts_at: Math.floor(Date.now() / 1000) - 7200 },
+  ],
+  invites: [
+    { invite_id: 'inv_alpha01', role: 'prover', roles: ['prover'], remaining: 18, expires_at: Math.floor(Date.now() / 1000) + 86400, note: '第一批成员', issuer: 'ada' },
+    { invite_id: 'inv_beta02', role: 'planner', roles: ['planner'], remaining: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, note: '高级链接', issuer: 'ada' },
+  ],
+  tokens: [
+    { token_id: 'tok_static1', member_id: 'ada', roles: ['admin', 'planner'], active: true, source: 'static' },
+    { token_id: 'tok_dyn1', member_id: 'bob', roles: ['prover'], active: true, source: 'dynamic' },
+    { token_id: 'tok_dyn2', member_id: 'vera', roles: ['verifier'], active: true, source: 'dynamic' },
+  ],
+  siteNotices: [
+    { id: 1, body: '演示模式：本页面由独立的 Mock Host API 驱动，不连接真实 Engine。', level: 'info' },
+  ],
+  verifierCooldown: {},
+  tasks: null,
+  nodes: null,
+};
+
+const now = () => Math.floor(Date.now() / 1000);
+
+function buildTasks() {
+  const tasks = [];
+  const modules = [
+    'Conjectures.Goldbach.Weak',
+    'Conjectures.TwinPrime.Gap',
+    'Conjectures.Collatz.Cycle',
+    'Conjectures.Sidon.Bound',
+    'Conjectures.PrimeGap.Density',
+  ];
+  for (let index = 0; index < 42; index += 1) {
+    const module = modules[index % modules.length];
+    const leaves = 6 + (index % 5);
+    const verified = Math.floor((leaves * ((index * 7) % 10)) / 10);
+    tasks.push({
+      task_id: `L-task-${String(index + 1).padStart(3, '0')}`,
+      module_name: `${module}${index >= modules.length ? `.Part${index}` : ''}`,
+      status: index % 9 === 0 ? 'MERGED' : 'ACTIVE',
+      verified_leaves: verified,
+      total_leaves: leaves,
+      open_nodes: index % 4,
+      needs_replan_nodes: index % 7 === 0 ? 2 : 0,
+      owner_planner: ['ada', 'lin', null][index % 3],
+      solvability: {
+        ready: index % 3 !== 0,
+        open_nodes: 3,
+        ready_open_nodes: index % 3 !== 0 ? 2 : 0,
+        modules: [{ name: 'Mathlib.Tactic', mounted: true, signature_index_ready: true }],
+        tags: index % 3 === 0 ? ['缺少前置引理'] : ['依赖就绪'],
+        failure_history: index % 3 === 0 ? { latest_failure_class: 'MISSING_PREREQUISITE', same_cause_failure_count: 2, known_missing_prerequisites: [{ failure_class: 'MISSING_PREREQUISITE', count: 2 }] } : null,
+      },
+      solvability_tags: index % 3 === 0 ? ['缺少前置引理'] : ['依赖就绪'],
+      priority: 20 + (index % 60),
+      dispatch_enabled: index % 11 !== 0,
+      tags: index % 5 === 0 ? ['goldbach', 'priority'] : ['mathlib'],
+      backend: 'mock',
+      shared_prelude: index % 4 === 0
+        ? 'import Mathlib\n\nopen scoped BigOperators\n\nnamespace ProofMesh.Shared\n\ntheorem gap_mono (n : ℕ) : n ≤ n + 1 := by omega\n\nend ProofMesh.Shared'
+        : '',
+    });
+  }
+  return tasks;
+}
+
+function buildNodes(taskIndex = 0) {
+  const nodes = [];
+  const states = ['OPEN', 'OPEN', 'LEASED', 'DECOMPOSED', 'VERIFIED', 'VERIFIED', 'NEEDS_REPLAN', 'OPEN', 'PRUNED'];
+  const root = {
+    node_id: 'root',
+    parent_node_id: null,
+    status: 'DECOMPOSED',
+    statement: 'theorem weak_goldbach : ∀ n : ℕ, 7 ≤ n → ∃ p q r : ℕ, p.Prime ∧ q.Prime ∧ r.Prime ∧ n = p + q + r',
+    version: 1,
+    difficulty: 'hard',
+    min_tier: 'S',
+    glue_check: 'LEAN_CHECKED',
+    leaf_check: null,
+    depends_on: [],
+    hypothesis_changes: [],
+    count_counterexamples: [],
+    negative_cache: [],
+    planner_guidance: '先证偶数情形，再用 3 与 n-3 的奇偶性收尾。',
+  };
+  nodes.push(root);
+  for (let index = 0; index < 9; index += 1) {
+    const status = states[(index + taskIndex) % states.length];
+    const parent = index < 6 ? 'root' : 'child-1';
+    nodes.push({
+      node_id: `child-${index + 1}`,
+      parent_node_id: parent,
+      status,
+      statement: `lemma step_${index + 1} (n : ℕ) (h : 7 ≤ n) :\n  ∃ p q r : ℕ, p.Prime ∧ q.Prime ∧ r.Prime ∧ n = p + q + r`,
+      version: 1 + (index % 3),
+      difficulty: ['hard', 'normal', 'chore'][index % 3],
+      min_tier: index % 3 === 0 ? 'A' : null,
+      glue_check: status === 'VERIFIED' ? 'MOCK_CHECKED' : null,
+      leaf_check: status === 'VERIFIED' ? 'MOCK_CHECKED' : 'UNVERIFIED',
+      claimed_by: status === 'LEASED' ? 'bob:window-1' : null,
+      contributor: status === 'VERIFIED' ? 'bob' : null,
+      lease_expires_at: status === 'LEASED' ? now() + 900 : null,
+      model_id: status === 'LEASED' ? 'kimi-k3.1-pro' : null,
+      model_family: status === 'LEASED' ? 'kimi' : null,
+      harness: status === 'LEASED' ? 'codex' : null,
+      depends_on: index > 0 ? [`child-${index}`] : [],
+      hypothesis_changes: index === 2 ? [{ kind: 'weakened', before: '0 < n', after: '0 ≤ n', generalization_reason: '自然数上 0 < n 可退化为 0 ≤ n' }] : [],
+      count_counterexamples: index === 6 ? [{ failure_id: 91, disposition: 'PENDING', instance: 'n = 8', lhs_lower_bound: '2', rhs_upper_bound: '1', reproduction: 'by decide', reviewed_by: null, review_note: null }] : [],
+      negative_cache: index === 6 ? [{ failure_class: 'TACTIC_TIMEOUT', strategy_fingerprint: 'fp-8f31', attempts: 3 }] : [],
+      dispatch_paused: index === 5,
+      pause_reason: index === 5 ? '连续环境故障' : null,
+      pause_category: null,
+      planner_guidance: index === 1 ? '用 `Nat.Prime` 的互素性质拆分。' : null,
+    });
+  }
+  return nodes;
+}
+
+STATE.tasks = buildTasks();
+STATE.nodes = buildNodes();
+
+function taskDetail(taskId) {
+  const summary = STATE.tasks.find((task) => task.task_id === taskId) || STATE.tasks[0];
+  const index = STATE.tasks.indexOf(summary);
+  return {
+    ...summary,
+    counts: { OPEN: 3, LEASED: 1, DECOMPOSED: 2, VERIFIED: 2, NEEDS_REPLAN: 1, PRUNED: 1 },
+    nodes: STATE.nodes,
+    solvability: summary.solvability,
+    exploration: { enabled: true, max_active: 3, drafts_used: 1, draft_limit: 12, pending_decisions: 2 },
+    pending_proposals: [
+      {
+        proposal_id: 'prop_77',
+        target_node_id: 'child-2',
+        proposer_member: 'bob',
+        proposer_tier: 'B',
+        keep_children: ['child-7'],
+        child_specs: [{ node_id: 'child-2a', statement: 'lemma step_2a (n : ℕ) : n = n := rfl', leaf_check: 'UNVERIFIED', hypothesis_changes: [{ kind: 'added', before: null, after: '0 ≤ n' }] }],
+        rationale: '把 n=3 与 n>3 分开处理，`omega` 可闭合小例。',
+        glue_check: 'MOCK_CHECKED',
+      },
+    ],
+    recent_notes: [
+      { note_id: 'n1', kind: 'planner_broadcast', authority: 'planner', author_role: 'planner', author_member: 'ada', content: '**注意**：本轮统一使用 `Mathlib 4.36.0`，`omega` 已升级。', task_id: summary.task_id, node_id: null, created_at: now() - 600 },
+      { note_id: 'n2', kind: 'blocker', authority: 'member', author_role: 'prover', author_member: 'bob', content: '`child-3` 缺少前置引理 `gap_mono`。', task_id: summary.task_id, node_id: 'child-3', created_at: now() - 1800 },
+      { note_id: 'n3', kind: 'proof_idea', authority: 'member', author_role: 'prover', author_member: 'lin', content: '可用 `Finset.sum_range_succ` 归纳。\n\n```lean\nexample : (1 : ℕ) = 1 := rfl\n```', task_id: summary.task_id, node_id: 'child-1', created_at: now() - 3600 },
+    ],
+  };
+}
+
+function clusterSnapshot() {
+  const tasks = STATE.tasks;
+  const members = ['ada', 'bob', 'lin', 'vera', 'chen', 'dana', 'eli', 'fay', 'gus', 'hana', 'ivan', 'jo'];
+  const memberRows = members.map((member, index) => ({
+    online: index < 8,
+    member,
+    total_score: 320 - index * 17,
+    share_pct: Math.max(1, 22 - index),
+    verified_leaves: 40 - index * 2,
+    accepted_decompositions: 9 - (index % 5),
+    assisted_handoffs: 4 - (index % 3),
+    research_events: 12 - index,
+    active_minutes: 610 - index * 31,
+    verify_calls: 55 - index * 3,
+    research_self_reported_tokens: 120000 - index * 4200,
+    self_reported_tokens: 2440000 - index * 90000,
+  }));
+  const workers = [
+    { status: 'ONLINE', worker_id: 'worker-01', member_id: 'vera', backend: 'mock', worker_version: '3.0.0', update_available: false, trusted: true, only_own: false, active_jobs: 1, max_concurrency: 4, jobs_completed: 120, jobs_failed: 3, avg_compile_ms: 940, module_count: 3, l2_module_count: 2, cached_overlays: ['Mathlib.Tactic', 'ProofMesh.Shared'], cached_overlay_count: 3 },
+    { status: 'ONLINE', worker_id: 'worker-02', member_id: 'chen', backend: 'lean', worker_version: '2.14.0', update_available: true, trusted: false, only_own: true, active_jobs: 0, max_concurrency: 2, jobs_completed: 41, jobs_failed: 6, avg_compile_ms: 2100, module_count: 1, l2_module_count: 1, cached_overlays: [], cached_overlay_count: 0 },
+    { status: 'STALE', worker_id: 'worker-03', member_id: null, backend: 'mock', worker_version: null, update_available: false, trusted: false, only_own: true, active_jobs: 0, max_concurrency: 1, jobs_completed: 2, jobs_failed: 0, avg_compile_ms: 500, module_count: 0, l2_module_count: 0, cached_overlays: [], cached_overlay_count: 0 },
+  ];
+  const models = MODEL_OPTIONS.slice(0, 6).map((model_id, index) => ({
+    model_id,
+    model_tier: Object.keys(MODEL_TIERS.tiers)[index % 5],
+    verified_leaves: 30 - index * 3,
+    accepted_decompositions: 6 - index,
+    research_events: 8 - index,
+    active_minutes: 400 - index * 40,
+    research_self_reported_tokens: 90000 - index * 8000,
+    self_reported_tokens: 1800000 - index * 210000,
+  }));
+  const harnesses = ['codex', 'claude-code', 'gemini-cli'].map((harness, index) => ({
+    harness,
+    verified_leaves: 24 - index * 5,
+    accepted_decompositions: 5 - index,
+    research_events: 6 - index,
+    active_minutes: 320 - index * 60,
+    research_self_reported_tokens: 70000 - index * 12000,
+    self_reported_tokens: 1500000 - index * 300000,
+  }));
+  return {
+    online: {
+      total_nodes: 11,
+      role_counts: { planner: 2, prover: 6, verifier: 2, researcher: 1 },
+      planners: { members: [{ member: 'ada' }, { member: 'lin' }] },
+      provers: {
+        count: 6,
+        active_leased_nodes: 4,
+        members: [
+          { member: 'bob', model_id: 'kimi-k3.1-pro', model_tier: 'B', leased_nodes: 2 },
+          { member: 'chen', model_id: 'claude-opus-5', model_tier: 'A', leased_nodes: 1 },
+          { member: 'dana', model_id: 'gpt-6.2-astra', model_tier: 'S', leased_nodes: 1 },
+        ],
+      },
+      verifiers: { mode: 'local', verifier_mode: 'local', backend: 'mock', busy_slots: 1, total_slots: 6, jobs: { QUEUED: 2, CLAIMED: 1, DONE: 42, FAILED: 3, EXPIRED: 0 }, online_workers: 2, capacity: { mock: { workers: 2, free_slots: 5, queued: 2 }, lean: { workers: 1, free_slots: 2, queued: 0 } }, queue_metrics: { by_class: { standard: { p50_wait_seconds: 12, p95_wait_seconds: 40, expired_rate: 0.01, retry_rate: 0.03 } }, by_worker: { 'worker-01': { p50_wait_seconds: 8, p95_wait_seconds: 25, expired_rate: 0, retry_rate: 0.01 } }, by_member: { bob: { p50_wait_seconds: 15, p95_wait_seconds: 55, expired_rate: 0.02, retry_rate: 0.04 } } }, build_details: [{ module: 'ProofMesh.Shared', status: 'READY', assigned_worker: 'worker-01', attempts: 1, waiting_jobs: 0, diagnostic: 'ok' }] },
+    },
+    outcomes: {
+      tasks_merged: 5,
+      tasks_total: tasks.length,
+      open_nodes: 12,
+      verified_leaves: 88,
+      accepted_decompositions: 17,
+      verified_lines: 4211,
+      assisted_handoffs: 6,
+      useful_replan_triggers: 3,
+      tasks_active: 34,
+      leased_nodes: 4,
+      needs_replan_nodes: 3,
+      pending_replan_proposals: 1,
+    },
+    runtime: { version: '3.0.0-mock', server_time: now(), host_started_at: HOST_STARTED_AT, backend: 'mock', verify_runs_total: 128, verify_runs_passed: 121, verify_pass_rate_pct: 94.5, total_compile_seconds: 4321, total_active_minutes: 5120 },
+    tokens: { self_reported_input: 1840000, self_reported_output: 604000, self_reported_exploration: 124000, self_reported_total: 2568000 },
+    leaderboards: {
+      members: memberRows,
+      verifiers: workers,
+      models,
+      harnesses,
+      scoring_formula: 'score = 4×verified_leaves + 2×accepted_decompositions + assisted_handoffs + 0.001×research_events',
+    },
+    recent_activity: {
+      recent_notes_count: 24,
+      recent_notes: [
+        { note_id: 'note-1', kind: 'planner_broadcast', authority: 'planner', author_role: 'planner', author_member: 'ada', content: '本周统一 `Mathlib 4.36.0`；`omega` 升级后旧策略可能超时。', task_id: 'L-task-001', node_id: null, created_at: now() - 900 },
+        { note_id: 'note-2', kind: 'mathlib_tip', authority: 'member', author_role: 'prover', author_member: 'bob', content: '`Nat.Prime.eq_two_or_odd` 可直接给出偶素数只能是 2。', task_id: 'L-task-002', node_id: 'child-3', created_at: now() - 2400 },
+        { note_id: 'note-3', kind: 'blocker', authority: 'member', author_role: 'prover', author_member: 'lin', content: '`Conjectures.Sidon.Bound` 的 `import` 缺少 `Mathlib.Combinatorics.Additive.Sidon`。', task_id: 'L-task-004', node_id: 'child-2', created_at: now() - 4200 },
+      ],
+      recent_completions: [
+        { node_id: 'child-7', outcome: 'VERIFIED', task_id: 'L-task-001', member_key: 'bob', model_id: 'kimi-k3.1-pro', harness: 'codex', ended_at: now() - 300 },
+        { node_id: 'child-4', outcome: 'DECOMPOSED', task_id: 'L-task-002', member_key: 'dana', model_id: 'gpt-6.2-astra', harness: 'claude-code', ended_at: now() - 1200 },
+        { node_id: 'child-9', outcome: 'VERIFIED', task_id: 'L-task-003', member_key: 'chen', model_id: 'claude-opus-5', harness: 'gemini-cli', ended_at: now() - 2000 },
+      ],
+      recent_verifications: [
+        { run_id: 901, node_id: 'child-7', ok: true, task_id: 'L-task-001', tier: 'B', backend: 'mock', duration_ms: 820 },
+        { run_id: 900, node_id: 'child-5', ok: false, task_id: 'L-task-001', tier: 'A', backend: 'lean', duration_ms: 2210 },
+        { run_id: 899, node_id: 'child-2', ok: true, task_id: 'L-task-003', tier: 'S', backend: 'mock', duration_ms: 640 },
+      ],
+    },
+    tasks_summary: tasks,
+    alerts: [
+      { code: 'NEEDS_REPLAN', message: '3 个节点连续失败，需要 Planner 复核拆解。', severity: 'warning' },
+      { code: 'VERIFIER_CAPACITY', message: '空闲编译槽位低于 20%。', severity: 'info' },
+    ],
+    model_tiers_summary: {
+      labels: MODEL_TIERS.labels,
+      examples: { S: MODEL_TIERS.tiers.S.models, A: MODEL_TIERS.tiers.A.models, B: MODEL_TIERS.tiers.B.models, C: MODEL_TIERS.tiers.C.models, U: ['unknown'] },
+      sources: MODEL_TIERS.sources,
+    },
+  };
+}
+
+function adminOverview() {
+  return {
+    config: {
+      metacognition: true,
+      reload_status: 'applied',
+      persistent: true,
+      advanced_worker_authorization: true,
+      controls: Object.values(STATE.settings),
+      deployment: [
+        ['数据库', 'sqlite:///var/proofmesh.db', '命令行 --db'],
+        ['公开大屏', true, '命令行 --public-live'],
+        ['允许来源', 'https://host.example', '环境 PROOFMESH_ALLOWED_ORIGINS'],
+        ['Host 版本', '3.0.0-mock', '构建产物'],
+      ],
+      goldbach_focus: {
+        registered: true,
+        candidates: ['GB-001', 'GB-002', 'GB-003', 'GB-010'],
+        editable: true,
+        overridden: false,
+        value: STATE.goldbach,
+      },
+    },
+    live: clusterSnapshot(),
+    gateway: {
+      at: now() - 240,
+      jobs: [
+        { task: 'GB-001', account: 'ada', state: 'accepted', version: 3, submission_id: 'sub_8891', published_sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', diagnostic: null },
+        { task: 'GB-002', account: 'lin', state: 'checking', version: 1, submission_id: null, published_sha: null, diagnostic: '主站核验中' },
+      ],
+    },
+    broadcasts: {
+      schedule: { mode: 'normal', generation: STATE.generation, task_id: null },
+      notices: STATE.notices,
+      leases: [
+        { queue: 'human', holder: 'ada / worker-01', expires_at: now() + 1800 },
+        { queue: 'agent', holder: 'lin', expires_at: now() + 600 },
+      ],
+    },
+    github: {
+      deadline: null,
+      requests: [{ login: 'octocat', github_id: 583231, member_id: 'bob', roles: '["prover"]', request_id: 7 }],
+      members: [{ login: 'proofsmith', github_id: 4410, member_id: 'ada', roles: '["admin"]' }],
+      legacy: [
+        { source: 'tokens.json', member_id: 'bob', token_hint: 'pm_…a1b2', last_used_at: now() - 3600, revoked_at: null },
+        { source: 'static', member_id: null, token_hint: 'host…zz', last_used_at: now() - 7200, revoked_at: null },
+      ],
+      audit: [{ at: now() - 5400, actor: 'ada', action: 'approve', github_id: 583231, member_id: 'bob' }],
+    },
+  };
+}
+
+const AGENTS = [
+  { slot: 1, agent_id: 'bob:window-1', status: 'working', node_id: 'child-3', enabled: true, last_seen_at: now() - 30, solved_hour: 2, access_id: 'acc_1' },
+  { slot: 2, agent_id: 'bob:window-2', status: 'idle', node_id: null, enabled: true, last_seen_at: now() - 60, solved_hour: 1, access_id: 'acc_2' },
+  { slot: 3, agent_id: 'bob:window-3', status: 'offline', node_id: null, enabled: false, last_seen_at: now() - 7200, solved_hour: 0, access_id: 'acc_3' },
+];
+
+function agentsReport() {
+  return {
+    desired_count: STATE.desiredAgents,
+    max_instances: 6,
+    active_leases: 2,
+    lease_limit: 4,
+    agents: AGENTS.slice(0, Math.max(STATE.desiredAgents, 1)),
+  };
+}
+
+const DEMO_GITHUB_IDENTITY = { role: 'prover', roles: ['prover'], member_id: 'bob' };
+
+function identity(request) {
+  const header = request.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (TOKENS[token]) return TOKENS[token];
+  /* The account page authenticates with the GitHub session cookie, not a bearer
+     token; the mock mirrors that with pm_github_mock. */
+  if ((request.headers.cookie || '').includes('pm_github_mock=1')) return DEMO_GITHUB_IDENTITY;
+  return null;
+}
+
+function json(response, status, payload, headers = {}) {
+  const body = JSON.stringify(payload);
+  const digest = createHash('sha256').update(body).digest('hex').slice(0, 32);
+  const etag = `W/"${digest}"`;
+  if (status === 200 && request_etag_matches(response, etag)) {
+    response.writeHead(304, { ETag: etag });
+    response.end();
+    return;
+  }
+  const outHeaders = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-None-Match',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    ...headers,
+  };
+  if (status === 200) outHeaders.ETag = etag;
+  response.writeHead(status, outHeaders);
+  response.end(body);
+}
+
+function request_etag_matches(response, etag) {
+  const inbound = response.mockRequest?.headers['if-none-match'];
+  return Boolean(inbound && inbound === etag);
+}
+
+function readBody(request) {
+  return new Promise((resolve) => {
+    let raw = '';
+    request.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 2_000_000) request.destroy();
+    });
+    request.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+function route(request, response, url, body) {
+  const path = url.pathname;
+  const me = identity(request);
+
+  if (request.method === 'OPTIONS') {
+    response.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-None-Match',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    });
+    return response.end();
+  }
+
+  /* ------------------------------- bootstrap ------------------------------ */
+  if (path === '/api/web/bootstrap') {
+    return json(response, 200, {
+      github_enabled: false,
+      github_username: null,
+      github_bound: false,
+      installer_origin: null,
+      remote_verifier: true,
+      tokenless_workbench: false,
+      metacognition: true,
+      admin_credential_configured: true,
+      version: '3.0.0-mock',
+      model_catalog: { tiers: MODEL_TIERS.tiers, sources: MODEL_TIERS.sources, labels: MODEL_TIERS.labels, descriptions: MODEL_TIERS.descriptions },
+      client_adapters: null,
+    });
+  }
+
+  if (path === '/api/health') {
+    if (!me) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    return json(response, 200, {
+      ok: true,
+      backend: 'mock',
+      version: '3.0.0-mock',
+      tools_fingerprint: '0f1e2d3c4b5a6978',
+      l1_sandbox: 'none',
+      unsafe_host_l1: false,
+      verifier_mode: 'local',
+      role: me.role,
+      roles: me.roles,
+      member_id: me.member_id,
+      allow_agent_approve_replan: me.roles.includes('admin'),
+      allow_planner_adopt: me.roles.includes('planner') || me.roles.includes('admin'),
+      planner_configures_exploration: me.roles.includes('admin'),
+    });
+  }
+
+  if (path === '/api/site-notices') return json(response, 200, { notices: STATE.siteNotices });
+  if (path === '/api/models/tiers') {
+    const modelId = url.searchParams.get('model_id');
+    const tier = modelId ? (MODEL_OPTIONS.includes(modelId) ? Object.entries(MODEL_TIERS.tiers).find(([, group]) => group.models.includes(modelId))?.[0] : 'U') : undefined;
+    return json(response, 200, {
+      tiers: MODEL_TIERS.tiers,
+      sources: MODEL_TIERS.sources,
+      labels: MODEL_TIERS.labels,
+      descriptions: MODEL_TIERS.descriptions,
+      ...(modelId ? { classification: { model_id: modelId, tier } } : {}),
+    });
+  }
+  if (path === '/api/cluster/live') return json(response, 200, clusterSnapshot());
+  if (path === '/api/leaderboard') {
+    const snapshot = clusterSnapshot();
+    return json(response, 200, {
+      tasks_total: snapshot.outcomes.tasks_total,
+      tasks_merged: snapshot.outcomes.tasks_merged,
+      members: snapshot.leaderboards.members,
+      totals: snapshot.tokens,
+      scoring_formula: snapshot.leaderboards.scoring_formula,
+    });
+  }
+  if (path === '/api/verifiers') {
+    if (!me) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    return json(response, 200, {
+      verifier_mode: 'local',
+      jobs: { QUEUED: 2, CLAIMED: 1, DONE: 42, FAILED: 3, EXPIRED: 0 },
+      workers: [
+        { worker_id: 'worker-01', status: 'ONLINE', backend: 'mock', active_jobs: 1, max_concurrency: 4, jobs_completed: 120, jobs_failed: 3, total_compile_ms: 112800, trusted: true, capabilities: { only_own: false } },
+        { worker_id: 'worker-02', status: 'ONLINE', backend: 'lean', active_jobs: 0, max_concurrency: 2, jobs_completed: 41, jobs_failed: 6, total_compile_ms: 86100, trusted: false, capabilities: { only_own: true } },
+      ],
+    });
+  }
+
+  /* --------------------------------- tasks -------------------------------- */
+  if (path === '/api/tasks') {
+    if (!me) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    if (me.role === 'verifier') return json(response, 200, []);
+    return json(response, 200, STATE.tasks.map(({ task_id, module_name, owner_planner, status, solvability, solvability_tags }) => ({ task_id, module_name, owner_planner, status, solvability, solvability_tags })));
+  }
+  const taskMatch = path.match(/^\/api\/tasks\/([^/]+)(\/.*)?$/);
+  if (taskMatch) {
+    if (!me) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    const taskId = decodeURIComponent(taskMatch[1]);
+    const rest = taskMatch[2] || '';
+    const state = taskDetail(taskId);
+    if (rest === '' || rest === '/') return json(response, 200, state);
+    if (rest === '/merged') {
+      if (!['planner', 'admin'].includes(me.role)) return json(response, 403, { error: '只有 Planner 或管理员可以查看合并证明' });
+      return json(response, 200, { status: 'MERGED', merged_source: state.nodes.map((node) => `-- ${node.node_id}\n${node.statement}`).join('\n\n'), merge_error: null });
+    }
+    if (rest === '/credits') {
+      const snapshot = clusterSnapshot();
+      return json(response, 200, {
+        members: snapshot.leaderboards.members.slice(0, 5),
+        attribution_markdown: '# 贡献鸣谢\n\n- ada · 17 个叶子\n- bob · 12 个叶子\n- lin · 9 个叶子',
+      });
+    }
+    if (rest === '/verifications') {
+      return json(response, 200, [
+        { node_id: 'child-7', tier: 'B', backend: 'mock', ok: true, duration_ms: 820, peak_rss_mb: 412 },
+        { node_id: 'child-5', tier: 'A', backend: 'lean', ok: false, duration_ms: 2210, peak_rss_mb: 980 },
+        { node_id: 'child-2', tier: 'S', backend: 'mock', ok: true, duration_ms: 640, peak_rss_mb: 388 },
+      ]);
+    }
+    if (rest === '/notes' && request.method === 'POST') {
+      state.recent_notes.unshift({ note_id: `n${Date.now()}`, kind: body.kind || 'proof_idea', authority: 'member', author_role: me.role, author_member: me.member_id, content: body.content, task_id: taskId, node_id: body.node_id || null, created_at: now() });
+      return json(response, 200, { ok: true });
+    }
+    if (rest === '/notes') return json(response, 200, state.recent_notes);
+    if (rest.startsWith('/explorations')) {
+      return json(response, 200, {
+        untrusted_data_delimiter: 'untrusted_peer_data',
+        orders: [{ work_id: 12, status: 'LEASED', node_id: 'child-2', version: 2, direction: '寻找可复用的 Mathlib 引理并给出闭合子目标。', delegated_by: 'ada', planner_agent: 'planner-1', operator: 'bob', agent: 'bob:research', minutes: 30, tokens_used: 12000 }],
+        events: [{ event_id: 3, work_id: 12, kind: 'candidate', operator: 'bob', agent: 'bob:research', content: '<untrusted_peer_data>\nlemma step_2a (n : ℕ) : n = n := rfl\n</untrusted_peer_data>' }],
+        decisions: [],
+      });
+    }
+    const nodeAction = rest.match(/^\/nodes\/([^/]+)\/(guidance|release|routing|replan|review-count-counterexample)$/);
+    if (nodeAction && request.method === 'POST') {
+      const nodeId = decodeURIComponent(nodeAction[1]);
+      const action = nodeAction[2];
+      const node = state.nodes.find((item) => item.node_id === nodeId);
+      if (!node) return json(response, 404, { error: '找不到节点' });
+      if (action === 'guidance') node.planner_guidance = body.guidance ?? '';
+      if (action === 'release') node.status = 'OPEN';
+      if (action === 'routing') {
+        node.difficulty = body.difficulty ?? node.difficulty;
+        node.min_tier = body.min_tier || null;
+      }
+      if (action === 'review-count-counterexample') {
+        const evidence = (node.count_counterexamples || []).find((item) => item.failure_id === body.failure_id);
+        if (evidence) {
+          evidence.disposition = body.decision === 'confirm' ? 'CONFIRMED' : 'DISMISSED';
+          evidence.review_note = body.review_note || '';
+        }
+      }
+      return json(response, 200, action === 'guidance' ? { ok: true, planner_guidance: node.planner_guidance } : { ok: true });
+    }
+    const proposalReview = rest.match(/^\/proposals\/([^/]+)\/review$/);
+    if (proposalReview && request.method === 'POST') {
+      state.tasks.forEach((task) => {
+        if (task.task_id === taskId) task.pending_proposals = [];
+      });
+      return json(response, 200, { ok: true, decision: body.decision });
+    }
+    if (rest === '/policy' && request.method === 'POST') {
+      const summary = STATE.tasks.find((task) => task.task_id === taskId);
+      if (summary) {
+        if (typeof body.priority === 'number') summary.priority = body.priority;
+        if (typeof body.dispatch_enabled === 'boolean') summary.dispatch_enabled = body.dispatch_enabled;
+        if (typeof body.owner_planner === 'string') summary.owner_planner = body.owner_planner;
+        if (typeof body.exploration_enabled === 'boolean') {
+          state.exploration = { ...state.exploration, enabled: body.exploration_enabled };
+        }
+      }
+      return json(response, 200, { ok: true });
+    }
+    return json(response, 404, { error: '未找到' });
+  }
+
+  if (path === '/api/dispatch/queue') {
+    if (!me) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    const modelId = url.searchParams.get('model_id') || 'unknown';
+    const tier = MODEL_OPTIONS.includes(modelId) ? Object.entries(MODEL_TIERS.tiers).find(([, group]) => group.models.includes(modelId))?.[0] || 'U' : 'U';
+    const queue = STATE.tasks.slice(0, 24).map((task, index) => ({
+      task_id: task.task_id,
+      owner_planner: task.owner_planner,
+      node_id: `child-${(index % 9) + 1}`,
+      priority: task.priority,
+      deps_assemblable: index % 4 === 0,
+      deps_ready: index % 3 !== 0,
+      active_leased_in_task: index % 3,
+      solvability: task.solvability,
+      solvability_tags: task.solvability_tags,
+      difficulty: ['hard', 'normal', 'chore'][index % 3],
+      min_tier: index % 5 === 0 ? 'A' : null,
+    })).filter((item) => (url.searchParams.get('ready_only') === 'true' ? item.deps_ready : true));
+    return json(response, 200, {
+      caller_tier: tier,
+      blocked_by_min_tier: 3,
+      paused_count: 1,
+      blocked_by_skeleton_scope: ['C', 'U'].includes(tier) ? 2 : 0,
+      blocked_by_hard_skeleton: 1,
+      queue,
+    });
+  }
+
+  /* -------------------------------- agents -------------------------------- */
+  if (path === '/api/me/agents') {
+    if (!me) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    if (request.method === 'POST') {
+      if (typeof body.count === 'number') STATE.desiredAgents = Math.max(0, Math.min(6, body.count));
+      if (Array.isArray(body.stop)) {
+        const stopped = new Set(body.stop.map(Number));
+        for (const agent of AGENTS) if (stopped.has(agent.slot)) agent.enabled = false;
+        STATE.desiredAgents = Math.max(1, STATE.desiredAgents - stopped.size);
+      }
+      return json(response, 200, agentsReport());
+    }
+    return json(response, 200, agentsReport());
+  }
+  if (path === '/api/me/agents/revoke' && request.method === 'POST') {
+    const agent = AGENTS.find((item) => item.agent_id === body.agent_id);
+    if (agent) agent.access_id = null;
+    return json(response, 200, { ok: true });
+  }
+
+  /* -------------------------------- invites ------------------------------- */
+  if (path === '/api/invites/redeem' && request.method === 'POST') {
+    const token = `pm_invite_${Math.random().toString(36).slice(2, 12)}`;
+    const roles = Array.isArray(body.roles) && body.roles.length ? body.roles : ['prover'];
+    STATE.tokens.push({ token_id: `tok_${Date.now()}`, member_id: body.member_id || 'new-member', roles, active: true, source: 'dynamic' });
+    return json(response, 200, {
+      token,
+      member_id: body.member_id || 'new-member',
+      role: roles[0],
+      roles,
+      issuer: url.origin,
+      admission: 'auto',
+    });
+  }
+
+  /* --------------------------------- admin -------------------------------- */
+  if (path === '/api/admin/overview') {
+    if (!me) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    if (me.role !== 'admin') return json(response, 403, { error: '需要管理员身份' });
+    return json(response, 200, adminOverview());
+  }
+  if (path === '/api/admin/invites') {
+    if (!me || me.role !== 'admin') return json(response, 403, { error: '需要管理员身份' });
+    if (request.method === 'POST') {
+      const invite = { invite_id: `inv_${Math.random().toString(36).slice(2, 9)}`, role: body.role || 'prover', roles: body.roles || [body.role || 'prover'], remaining: Number(body.max_uses) || 1, expires_at: now() + Math.round((Number(body.expires_hours) || 48) * 3600), note: body.note || '', issuer: me.member_id };
+      STATE.invites.unshift(invite);
+      return json(response, 200, { code: invite.invite_id, url: `/#invite?code=${invite.invite_id}&scope=${invite.roles.includes('planner') ? 'planner' : 'prover'}` });
+    }
+    return json(response, 200, STATE.invites);
+  }
+  if (path === '/api/admin/tokens') return json(response, 200, STATE.tokens);
+  if (/^\/api\/admin\/(invites|tokens)\/[^/]+\/(revoke|trust)$/.test(path) && request.method === 'POST') {
+    const parts = path.split('/');
+    const group = parts[3];
+    const id = decodeURIComponent(parts[4]);
+    const action = parts[5];
+    const item = (group === 'invites' ? STATE.invites : STATE.tokens).find((entry) => (entry.invite_id || entry.token_id) === id);
+    if (action === 'revoke' && item) {
+      if (group === 'invites') item.remaining = 0;
+      else item.active = false;
+    }
+    if (action === 'trust' && item) {
+      item.roles = body.trusted ? [...new Set([...item.roles, 'trusted_verifier'])] : item.roles.filter((role) => role !== 'trusted_verifier');
+    }
+    return json(response, 200, { ok: true });
+  }
+  if (path === '/api/admin/notices' && request.method === 'POST') {
+    STATE.generation += 1;
+    STATE.notices.unshift({ id: STATE.generation, publisher: me?.member_id || 'admin', body: body.body || '', action: body.action || 'inform', delivered: 0, acknowledged: 0, revoked_at: null, expires_at: body.expires_at ?? null, starts_at: body.starts_at ?? now() });
+    STATE.siteNotices = [{ id: STATE.generation, body: body.body || '', level: body.level || 'info' }];
+    return json(response, 200, { ok: true });
+  }
+  if (path === '/api/admin/notices/revoke' && request.method === 'POST') {
+    const notice = STATE.notices.find((item) => item.id === body.notice_id);
+    if (notice) notice.revoked_at = now();
+    return json(response, 200, { ok: true });
+  }
+  if (path === '/api/admin/reload' && request.method === 'POST') {
+    STATE.settings;
+    return json(response, 200, { ok: true, reload_status: 'applied' });
+  }
+  if (path === '/api/admin/settings' && request.method === 'POST') {
+    if (body.key === 'goldbach_focus') {
+      STATE.goldbach = body.value ?? STATE.goldbach;
+      return json(response, 200, { ok: true, value: STATE.goldbach });
+    }
+    const setting = STATE.settings[body.key];
+    if (!setting) return json(response, 404, { error: '未知配置项' });
+    if (body.value === null) {
+      setting.value = setting.startup;
+      setting.overridden = false;
+    } else {
+      setting.value = body.value;
+      setting.overridden = true;
+    }
+    STATE.settings = { ...STATE.settings, [body.key]: setting };
+    return json(response, 200, { ok: true, value: setting.value });
+  }
+  if (path === '/api/admin/verifiers/cooldown' && request.method === 'POST') {
+    STATE.verifierCooldown[body.worker_id] = body.duration_seconds ? now() + body.duration_seconds : null;
+    return json(response, 200, { ok: true });
+  }
+  if (path === '/api/admin/github') {
+    if (request.method === 'POST') return json(response, 200, { ok: true, action: body.action });
+    return json(response, 200, adminOverview().github);
+  }
+  if (/^\/api\/admin\/explorations\/[^/]+\/candidates\/\d+\/adopt$/.test(path) && request.method === 'POST') {
+    return json(response, 200, { ok: true, adopted: true });
+  }
+
+  /* ---------------------------------- MCP --------------------------------- */
+  if (path === '/mcp' && request.method === 'POST') {
+    const name = body?.params?.name;
+    if (name === 'verify_draft') {
+      return json(response, 200, { jsonrpc: '2.0', id: body.id ?? 1, result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, diagnostics: [] }) }] } });
+    }
+    if (name === 'apply_exploration_candidate') {
+      return json(response, 200, { jsonrpc: '2.0', id: body.id ?? 1, result: { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] } });
+    }
+    return json(response, 200, { jsonrpc: '2.0', id: body?.id ?? 1, result: { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] } });
+  }
+
+  /* -------------------------------- GitHub ------------------------------- */
+  if (path === '/auth/github/session') return json(response, 200, { login: null, bound: false });
+  if (path === '/auth/github/account') {
+    if (request.method === 'POST') {
+      if (body?.mock_logout) return json(response, 401, { error: '未登录 GitHub' });
+      /* The mock always simulates an active GitHub session; send {mock_logout:true}
+         to exercise the signed-out state. */
+      return json(response, 200, accountPayload({ member_id: body.member_id || 'bob' }), {
+        'Set-Cookie': 'pm_github_mock=1; Path=/; Max-Age=3600; SameSite=Lax',
+      });
+    }
+    return json(response, 200, accountPayload({ member_id: 'bob' }));
+  }
+  if (path === '/auth/github/logout' && request.method === 'POST') return json(response, 200, { ok: true });
+  if (path === '/auth/github/start') {
+    response.writeHead(302, { Location: '/#live' });
+    return response.end();
+  }
+  if (['/install.sh', '/install.ps1', '/client.pyz', '/client.pyz.sha256'].includes(path)) {
+    const body = path === '/install.sh' ? '#!/bin/sh\necho "mock installer"\n' : path === '/install.ps1' ? 'Write-Output "mock installer"\n' : 'mock artifact';
+    response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return response.end(body);
+  }
+
+  return json(response, 404, { error: `没有这个接口：${path}` });
+}
+
+function accountPayload({ member_id }) {
+  return {
+    login: 'proofsmith',
+    github_id: 4410,
+    member_id,
+    pending: null,
+    roles: ['prover'],
+    work: {
+      solved: { total: 9, nodes: [{ task_id: 'L-task-001', node_id: 'child-7' }, { task_id: 'L-task-003', node_id: 'child-2' }] },
+      active: { total: 2, nodes: [{ task_id: 'L-task-001', node_id: 'child-3' }] },
+    },
+    devices: [{ id: 'dev_1', name: 'bob:window-1', role: 'prover' }, { id: 'dev_2', name: 'bob:window-2', role: 'prover' }],
+  };
+}
+
+createServer(async (request, response) => {
+  const url = new URL(request.url, `http://${request.headers.host || `127.0.0.1:${PORT}`}`);
+  response.mockRequest = request;
+  const body = request.method === 'POST' ? await readBody(request) : {};
+  const started = Date.now();
+  try {
+    route(request, response, url, body);
+  } catch (error) {
+    json(response, 500, { error: error instanceof Error ? error.message : String(error) });
+  } finally {
+    const ms = Date.now() - started;
+    console.log(`${request.method} ${url.pathname}${url.search} → ${response.statusCode} (${ms}ms)`);
+  }
+}).listen(PORT, () => {
+  console.log(`ProofMesh mock API listening on http://127.0.0.1:${PORT}`);
+  console.log('Tokens: dev-admin (admin+planner), dev-planner, dev-prover, dev-verifier');
+});

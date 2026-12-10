@@ -20,10 +20,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build static artifacts
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck and build static artifacts
         run: npm run build
-      - name: Run automated tests
+      - name: Run unit tests
         run: npm test
+      - name: Run mock contract tests
+        run: npm run test:api
 
   deploy:
     needs: verify
@@ -35,6 +40,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
       - name: Build static artifacts
         run: npm run build
       - name: Deploy static release archive over SSH
@@ -76,9 +84,14 @@ jobs:
           set -euo pipefail
           host="$(printf '%s' "$STAGING_HOST" | tr -d '\r\n')"
           html="$(curl -fsS --max-time 15 "http://${host}:8765/")"
-          grep -q 'id="live-task-search"' <<<"$html"
-          curl -fsS --max-time 15 "http://${host}:8765/assets/dashboard.js" > /dev/null
+          grep -q '<div id="root"></div>' <<<"$html"
+          entry_js="$(grep -m1 -oE '/assets/index-[^"]+\.js' <<<"$html")"
+          test -n "$entry_js"
+          curl -fsS --max-time 15 "http://${host}:8765${entry_js}" > /dev/null
+          entry_css="$(grep -m1 -oE '/assets/index-[^"]+\.css' <<<"$html")"
+          test -n "$entry_css"
+          curl -fsS --max-time 15 "http://${host}:8765${entry_css}" > /dev/null
           runtime="$(curl -fsS --max-time 15 "http://${host}:8765/api/runtime")"
           grep -q '"database_backend": "postgresql"' <<<"$runtime"
           curl -fsS --max-time 15 "http://${host}:8765/api/cluster/live?public=1" > /dev/null
-          echo "External staging web + backend link health check OK"
+          echo "External staging React web + backend link health check OK"

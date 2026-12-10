@@ -1,0 +1,132 @@
+/* Pure formatting helpers.
+ *
+ * Everything the console prints goes through these so numbers, clocks and
+ * durations stay consistent across the four views (mirrors the Engine's
+ * tabular-nums Metro look).
+ */
+
+export const EMPTY = '—';
+
+export function formatInteger(value: unknown): string {
+  if (value === null || value === undefined || value === '') return EMPTY;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return EMPTY;
+  return Math.round(n).toLocaleString('en-US');
+}
+
+export function formatNumber(value: unknown, digits = 1): string {
+  if (value === null || value === undefined || value === '') return EMPTY;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return EMPTY;
+  return n.toLocaleString('en-US', { maximumFractionDigits: digits });
+}
+
+export function formatPercent(value: unknown, digits = 0): string {
+  if (value === null || value === undefined || value === '') return EMPTY;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return EMPTY;
+  return `${(n * 100).toFixed(digits)}%`;
+}
+
+export function pad2(value: number): string {
+  return String(Math.max(0, Math.floor(value))).padStart(2, '0');
+}
+
+/** Seconds → "HH:MM:SS"; used for host uptime / run duration. */
+export function formatClock(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '00:00:00';
+  const s = Math.floor(totalSeconds);
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const minutes = Math.floor((s % 3600) / 60);
+  const body = `${pad2(hours)}:${pad2(minutes)}:${pad2(s % 60)}`;
+  return days > 0 ? `${days}d ${body}` : body;
+}
+
+/** Seconds → compact "3 小时 12 分" style label. */
+export function formatAge(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return EMPTY;
+  const s = Math.floor(totalSeconds);
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} 分`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时 ${m % 60} 分`;
+  const d = Math.floor(h / 24);
+  return `${d} 天 ${h % 24} 小时`;
+}
+
+/** Milliseconds → "820 ms" / "1,200 ms". */
+export function formatMillis(value: unknown): string {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return EMPTY;
+  return `${Math.round(n).toLocaleString('en-US')} ms`;
+}
+
+export function formatMegabytes(value: unknown): string {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return EMPTY;
+  return `${formatNumber(n, 1)} MB`;
+}
+
+/** Unix seconds (Host convention) → local locale string. */
+export function formatTimestamp(seconds: unknown): string {
+  const n = typeof seconds === 'number' ? seconds : Number(seconds);
+  if (!Number.isFinite(n) || n <= 0) return EMPTY;
+  return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
+/** Unix seconds → "YYYY-MM-DD HH:mm" (stable, no locale surprises). */
+export function formatCompactTimestamp(seconds: unknown): string {
+  const n = typeof seconds === 'number' ? seconds : Number(seconds);
+  if (!Number.isFinite(n) || n <= 0) return EMPTY;
+  const date = new Date(n * 1000);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(
+    date.getHours(),
+  )}:${pad2(date.getMinutes())}`;
+}
+
+/** `<input type="datetime-local">` value for a unix-seconds timestamp. */
+export function toDateTimeLocal(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const pad = (v: number) => String(v).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+export function fromDateTimeLocal(value: string): number {
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms / 1000 : 0;
+}
+
+/** UTF-8 byte length, used for the 4096/2048-byte body limits. */
+export function utf8Bytes(text: string): number {
+  if (typeof TextEncoder === 'undefined') return text.length;
+  return new TextEncoder().encode(text).length;
+}
+
+export function truncate(text: string, max = 80): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, Math.max(0, max - 1))}…`;
+}
+
+export function splitModuleName(name: string): { prefix: string; tail: string } {
+  const cut = name.lastIndexOf('.') + 1;
+  return { prefix: name.slice(0, cut), tail: name.slice(cut) };
+}
+
+/** "ok" | "warn" tone helper for CSS class suffixes. */
+export function toneFor(ok: boolean, warn = false): 'ok' | 'warn' | 'bad' {
+  if (!ok) return 'bad';
+  return warn ? 'warn' : 'ok';
+}
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
+
+export function coerceNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}

@@ -1,0 +1,61 @@
+import { defineConfig, type ProxyOptions } from 'vite';
+import react from '@vitejs/plugin-react';
+import { fileURLToPath, URL } from 'node:url';
+
+/**
+ * The React bundle is a pure static client: every byte of data comes from the
+ * Host REST surface documented in REPORT.md §5 (API contract).
+ * In development those paths are proxied to the standalone mock backend
+ * (`npm run dev:mock`) or to a real ProofMesh Host via VITE_API_TARGET.
+ */
+const target = process.env.VITE_API_TARGET || 'http://127.0.0.1:8799';
+
+const hostPaths = [
+  '/api',
+  '/auth',
+  '/mcp',
+  '/install.sh',
+  '/install.ps1',
+  '/client.pyz',
+  '/client.pyz.sha256',
+];
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 4173,
+    strictPort: false,
+    proxy: Object.fromEntries(
+      hostPaths.map((path) => [
+        path,
+        { target, changeOrigin: false, ws: false } as ProxyOptions,
+      ]),
+    ),
+  },
+  preview: {
+    port: 4174,
+    proxy: Object.fromEntries(
+      hostPaths.map((path) => [
+        path,
+        { target, changeOrigin: false, ws: false } as ProxyOptions,
+      ]),
+    ),
+  },
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
+  build: {
+    outDir: 'dist',
+    sourcemap: false,
+    target: 'es2022',
+  },
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: ['tests/setup.ts'],
+    include: ['tests/**/*.test.{ts,tsx}'],
+    css: false,
+  },
+});
