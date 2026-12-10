@@ -5,10 +5,13 @@
  * client efficiency boards, verification feed and the shared experience board.
  */
 
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { DataTable } from '@/components/Pager';
+import { ExpandableFeed } from '@/components/FeedList';
+import { TrustHint } from '@/components/TrustHint';
 import { MarkdownBody } from '@/components/MarkdownPreview';
 import { Badge, FeedRow } from '@/components/Tile';
+import { StatusId } from '@/components/StatusId';
 import { markdownPreviewLine } from '@/core/markdown';
 import { formatInteger, formatTimestamp } from '@/core/format';
 import type {
@@ -25,10 +28,6 @@ const NOTE_LABELS: Record<string, string> = {
   blocker: '阻塞',
   question: '提问',
 };
-
-/** 最近成果默认只露出 3 条；"展开更多"后展示前 10 条。 */
-const COMPLETIONS_COLLAPSED_COUNT = 3;
-const COMPLETIONS_EXPANDED_COUNT = 10;
 
 function TierBadge({ tier }: { tier?: string }) {
   return <span className="badge tier">{`[${tier || 'U'}]`}</span>;
@@ -127,11 +126,10 @@ function NotesBoard({ notes, totalCount }: { notes: LiveNote[]; totalCount: numb
 
 function WorkerModeCell({ worker }: { worker: WorkerRow }) {
   if (worker.trusted) return <>{worker.only_own ? '可信 · 仅本人' : '可信 · 共享'}</>;
-  return <>仅本人草稿 · 只处理你的草稿；要帮助团队处理共享任务，请联系管理员设为可信算力</>;
+  return <TrustHint />;
 }
 
 export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
-  const [completionsExpanded, setCompletionsExpanded] = useState(false);
   const leaderboards = snapshot?.leaderboards;
   const activity = snapshot?.recent_activity;
   const online = snapshot?.online;
@@ -176,34 +174,18 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
       <section>
         <details id="completions-details" open>
           <summary>最近成果</summary>
-          <div id="completions">
-            {(activity?.recent_completions ?? []).length === 0 ? (
-              '暂无记录'
-            ) : (
-              (activity?.recent_completions ?? [])
-                .slice(
-                  0,
-                  completionsExpanded ? COMPLETIONS_EXPANDED_COUNT : COMPLETIONS_COLLAPSED_COUNT,
-                )
-                .map((completion, index) => (
-                  <FeedRow
-                    key={`${completion.node_id}-${index}`}
-                    title={`${completion.node_id} · ${({ VERIFIED: '已验证', DECOMPOSED: '已拆分' } as Record<string, string>)[completion.outcome] || completion.outcome}`}
-                    detail={`${completion.task_id} · ${completion.member_key} · ${completion.model_id} / ${completion.harness} · ${new Date(completion.ended_at * 1000).toLocaleTimeString('zh-CN', { hour12: false })}`}
-                  />
-                ))
+          <ExpandableFeed
+            id="completions"
+            items={activity?.recent_completions ?? []}
+            empty="暂无记录"
+            render={(completion, index) => (
+              <FeedRow
+                key={`${completion.node_id}-${index}`}
+                title={`${completion.node_id} · ${({ VERIFIED: '已验证', DECOMPOSED: '已拆分' } as Record<string, string>)[completion.outcome] || completion.outcome}`}
+                detail={`${completion.task_id} · ${completion.member_key} · ${completion.model_id} / ${completion.harness} · ${new Date(completion.ended_at * 1000).toLocaleTimeString('zh-CN', { hour12: false })}`}
+              />
             )}
-          </div>
-          {(activity?.recent_completions ?? []).length > COMPLETIONS_COLLAPSED_COUNT ? (
-            <button
-              type="button"
-              className="section-link feed-more"
-              aria-expanded={completionsExpanded}
-              onClick={() => setCompletionsExpanded((expanded) => !expanded)}
-            >
-              {completionsExpanded ? '收起' : '展开更多'}
-            </button>
-          ) : null}
+          />
         </details>
       </section>
 
@@ -216,6 +198,7 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
         </p>
         <DataTable
           id="live-provers"
+          nowrap
           columns={['成员', '模型', '档位', '租约']}
           rows={provers.map((prover) => [
             prover.member,
@@ -233,8 +216,8 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
         <h2>成员贡献与用量</h2>
         <DataTable
           id="live-members"
+          nowrap
           columns={[
-            '状态',
             '成员',
             '得分',
             '占比',
@@ -248,8 +231,7 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
             '自报 Token',
           ]}
           rows={(leaderboards?.members ?? []).map((member) => [
-            member.online ? '● 在线' : '○ 离线',
-            member.member,
+            <StatusId key={`${member.member}-status`} id={member.member} online={Boolean(member.online)} />,
             formatInteger(member.total_score),
             `${member.share_pct}%`,
             formatInteger(member.verified_leaves),
@@ -272,8 +254,8 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
         <h2>验证节点</h2>
         <DataTable
           id="live-workers"
+          nowrap
           columns={[
-            '状态',
             '节点 ID',
             '成员',
             '后端',
@@ -284,8 +266,11 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
             '平均 ms',
           ]}
           rows={workers.map((worker) => [
-            worker.status,
-            worker.worker_id,
+            <StatusId
+              key={`${worker.worker_id}-status`}
+              id={worker.worker_id}
+              online={worker.status === 'ONLINE'}
+            />,
             worker.member_id || '—',
             worker.backend ?? '—',
             `${worker.worker_version || 'unknown'}${worker.update_available ? ' · 可升级' : ''}`,
@@ -299,9 +284,14 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
           <summary>扩展模块</summary>
           <DataTable
             id="worker-modules"
+            nowrap
             columns={['节点 ID', 'L1 模块数', 'L2 模块数', '已缓存版本']}
             rows={inventories.map((worker) => [
-              worker.worker_id,
+              <StatusId
+                key={`${worker.worker_id}-module-status`}
+                id={worker.worker_id}
+                online={worker.status === 'ONLINE'}
+              />,
               formatInteger(worker.module_count),
               formatInteger(worker.l2_module_count),
               overlaysText(worker),
@@ -315,6 +305,7 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
           <h2>模型效率榜</h2>
           <DataTable
             id="live-models"
+            nowrap
             columns={['模型', '已验证叶子', '拆分', '探索记录', '活跃分钟', '探索 Token', '自报 Token']}
             rows={efficiencyRows(leaderboards?.models ?? [], 'model_id')}
           />
@@ -323,6 +314,7 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
           <h2>客户端效率榜</h2>
           <DataTable
             id="live-harnesses"
+            nowrap
             columns={['客户端', '已验证叶子', '拆分', '探索记录', '活跃分钟', '探索 Token', '自报 Token']}
             rows={efficiencyRows(leaderboards?.harnesses ?? [], 'harness')}
           />
@@ -336,20 +328,19 @@ export function Observatory({ snapshot }: { snapshot: LiveSnapshot | null }) {
             ? `累计编译 ${snapshot.runtime.total_compile_seconds} 秒 · 排队 ${snapshot.online.verifiers.jobs?.QUEUED ?? 0} 项`
             : ''}
         </p>
-        <div id="live-runs">
-          {(activity?.recent_verifications ?? []).length === 0 ? (
-            '暂无记录'
-          ) : (
-            (activity?.recent_verifications ?? []).map((run) => (
-              <FeedRow
-                key={String(run.run_id)}
-                title={`${run.node_id} · ${run.ok ? '通过' : '失败'}`}
-                detail={`${run.task_id} · ${run.tier} / ${run.backend} · ${run.duration_ms} ms`}
-                outcome={run.ok ? 'passed' : 'failed'}
-              />
-            ))
+        <ExpandableFeed
+          id="live-runs"
+          items={activity?.recent_verifications ?? []}
+          empty="暂无记录"
+          render={(run) => (
+            <FeedRow
+              key={String(run.run_id)}
+              title={`${run.node_id} · ${run.ok ? '通过' : '失败'}`}
+              detail={`${run.task_id} · ${run.tier} / ${run.backend} · ${run.duration_ms} ms`}
+              outcome={run.ok ? 'passed' : 'failed'}
+            />
           )}
-        </div>
+        />
       </section>
 
       <NotesBoard

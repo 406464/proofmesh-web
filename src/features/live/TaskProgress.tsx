@@ -1,10 +1,12 @@
 /* 任务进度 — the task card grid with search, filters and client pagination. */
 
 import { useEffect, useMemo, useState } from 'react';
-import { Pager, usePager } from '@/components/Pager';
+import { Pager, usePager, slicePage, type PageSize } from '@/components/Pager';
 import { SolvabilityDetail, solvabilityTitle } from '@/components/Solvability';
 import { taskHash, navigateHash } from '@/core/router';
 import type { TaskCardRow } from './types';
+
+const TASK_PAGE_SIZES: PageSize[] = [3, 6, 12, 24, 'all'];
 
 function statusLabel(status: string): string {
   return (
@@ -52,13 +54,13 @@ export function TaskProgress({
     });
   }, [tasks, needsReplanOnly, readyTasksOnly, search]);
 
-  const pager = usePager(visible.length, { defaultSize: 3, sizes: [3, 6] });
+  const pager = usePager(visible.length, { defaultSize: 3, sizes: TASK_PAGE_SIZES });
   useEffect(() => {
     pager.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, needsReplanOnly, readyTasksOnly]);
 
-  const page = visible.slice(pager.start, pager.start + pager.pageSize);
+  const page = slicePage(visible, pager);
 
   const emptyText = search.trim()
     ? '暂无匹配筛选关键词的任务'
@@ -182,7 +184,7 @@ export function TaskProgress({
           visible={visible.length > 0}
           onPage={pager.setPage}
           onSize={pager.changeSize}
-          sizes={[3, 6]}
+          sizes={TASK_PAGE_SIZES}
         />
         <details open>
           <summary>任务协作统计</summary>

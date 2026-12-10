@@ -24,6 +24,121 @@ main {
 }
 
 /* ---------------------------------------------------------------------------
+ * 在线/离线内联到实体 ID（替代单独的“状态”列）
+ *
+ * 双编码：online = 绿色 + 下划线，offline = 红色、无下划线。下划线给红绿色盲
+ * 用户提供颜色之外的第二条线索；title / aria-label 另给文本状态。
+ * 颜色按主题取值：默认深色背景用浅色高对比，[data-theme='light'] 用深色。
+ * ------------------------------------------------------------------------- */
+:root {
+  --status-online: #7fd6aa;
+  --status-offline: #ff9a8f;
+}
+[data-theme='light'] {
+  --status-online: #16724a;
+  --status-offline: #b3261e;
+}
+.status-id {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.status-id.is-online {
+  color: var(--status-online);
+  /* 虚线 + 4px 偏移，避免和 ID 里的下划线/字母下沿糊在一起。 */
+  text-decoration: underline dashed;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  text-decoration-skip-ink: none;
+}
+.status-id.is-offline {
+  color: var(--status-offline);
+}
+@media (forced-colors: active) {
+  .status-id.is-online {
+    text-decoration: underline;
+  }
+}
+
+/* 统计表：单元格单行显示，横向滚动交给 TableScroll 的滑轨。 */
+.table-nowrap th,
+.table-nowrap td {
+  white-space: nowrap;
+}
+
+/* PR #195 的滑轨原为 10px；统一收到 8px（触摸设备同理）。 */
+.scroll-rail {
+  height: 8px;
+}
+
+/* “待验 · 自用”：点下划线出气泡（气泡位置由 TrustHint 用 fixed 计算）。 */
+.trust-hint {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline dashed var(--accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.trust-hint:hover,
+.trust-hint:focus-visible {
+  color: var(--link-hover);
+  text-decoration-color: var(--link-hover);
+}
+.trust-tooltip {
+  position: fixed;
+  z-index: 1000;
+  max-width: min(240px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #1f2a28;
+  color: #f7f3e8;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  text-align: center;
+  transform: translateX(-50%);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
+}
+.trust-tooltip[data-placement='above'] {
+  transform: translate(-50%, -100%);
+}
+.trust-tooltip::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  background: inherit;
+  transform: translateX(-50%) rotate(45deg);
+}
+.trust-tooltip[data-placement='above']::before {
+  top: auto;
+  bottom: -5px;
+}
+/* 触摸设备：信任提示与滑轨给更大的手指落点。 */
+@media (pointer: coarse) {
+  .trust-hint {
+    min-height: 36px;
+    padding: 6px;
+    margin: -6px;
+  }
+}
+@media (forced-colors: active) {
+  .trust-hint {
+    text-decoration: underline;
+  }
+}
+
+/* ---------------------------------------------------------------------------
  * 最近成果：与「任务进度」相同的 Metro Hub 折叠标题
  *
  * The promoted h2-scale summary lives in dashboard.css under the

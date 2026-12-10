@@ -14,6 +14,7 @@ import { useQuery } from '@/core/hooks';
 import { useUI } from '@/core/ui';
 import { formatInteger, formatMillis, formatTimestamp, fromDateTimeLocal, toDateTimeLocal } from '@/core/format';
 import { DataTable } from '@/components/Pager';
+import { StatusId } from '@/components/StatusId';
 import { Badge } from '@/components/Tile';
 import { AuthForm } from '@/components/Masthead';
 import { SettingCard } from './Settings';
@@ -439,15 +440,19 @@ export function AdminView() {
           />
           <DataTable
             id="admin-workers"
+            nowrap
             columns={
               config?.advanced_worker_authorization
-                ? ['节点', '心跳', '信任', '占用 / 容量', '版本', '健康', '最近自检', '冷静期', '操作', '整题证书权限']
-                : ['节点', '心跳', '信任', '占用 / 容量', '版本', '健康', '最近自检', '冷静期', '操作']
+                ? ['节点', '信任', '占用 / 容量', '版本', '健康', '最近自检', '冷静期', '操作', '整题证书权限']
+                : ['节点', '信任', '占用 / 容量', '版本', '健康', '最近自检', '冷静期', '操作']
             }
             rows={(workers ?? []).map((worker) => {
               const cells = [
-                String(worker.worker_id ?? ''),
-                worker.status === 'ONLINE' ? '在线' : '已过期',
+                <StatusId
+                  key={`${worker.worker_id}-status`}
+                  id={String(worker.worker_id ?? '')}
+                  online={worker.status === 'ONLINE'}
+                />,
                 worker.trusted ? '可信' : '草稿',
                 `${worker.active_jobs ?? 0} / ${worker.max_concurrency ?? 0}`,
                 String(worker.worker_version ?? '未知'),

@@ -180,7 +180,7 @@ function makeLayoutWorkers(): AdminWorker[] {
 }
 
 function expectCoreColumns(table: HTMLTableElement) {
-  expect(headerLabels(table).slice(6, 9)).toEqual(['最近自检', '冷静期', '操作']);
+  expect(headerLabels(table).slice(5, 8)).toEqual(['最近自检', '冷静期', '操作']);
   const rows = bodyRows(table);
   expect(rows).toHaveLength(3);
 
@@ -192,10 +192,10 @@ function expectCoreColumns(table: HTMLTableElement) {
 
   rows.forEach((row, index) => {
     const cells = Array.from(row.cells);
-    expect(cells[6].textContent).toBe(expected[index].selfcheck);
-    expect(cells[7].textContent).toBe(expected[index].cooldown);
-    expect(cells[8].textContent).toBe(expected[index].action);
-    expect(cells[8].querySelector('button')).toHaveTextContent(expected[index].action);
+    expect(cells[5].textContent).toBe(expected[index].selfcheck);
+    expect(cells[6].textContent).toBe(expected[index].cooldown);
+    expect(cells[7].textContent).toBe(expected[index].action);
+    expect(cells[7].querySelector('button')).toHaveTextContent(expected[index].action);
     expect(row.querySelectorAll('button')).toHaveLength(1);
   });
 }
@@ -245,7 +245,7 @@ describe('AdminView #admin-workers', () => {
       }),
     ]);
 
-    const selfcheck = bodyRows(table)[0].cells[6].textContent;
+    const selfcheck = bodyRows(table)[0].cells[5].textContent;
     expect(selfcheck).toBe(
       `${formatTimestamp(STAMP)} / build · 通过 · 1,234 ms · Lean 4.36.0 · sha256:ok / ` +
         'verify · LEAN_ERROR · 567 ms · Lean 4.35.0 · sha256:failed / 等待上报',
@@ -265,7 +265,7 @@ describe('AdminView #admin-workers', () => {
       }),
     ]);
 
-    expect(bodyRows(table)[0].cells[6].textContent).toBe(`${formatTimestamp(STAMP)} / 等待上报`);
+    expect(bodyRows(table)[0].cells[5].textContent).toBe(`${formatTimestamp(STAMP)} / 等待上报`);
   });
 
   it('skips missing and malformed fields without leaking placeholder text', () => {
@@ -290,7 +290,7 @@ describe('AdminView #admin-workers', () => {
     } as unknown as AdminWorker['last_selfcheck'];
     const { table } = renderWorkers([makeWorker('worker-partial', { last_selfcheck: malformed })]);
 
-    const selfcheck = bodyRows(table)[0].cells[6].textContent;
+    const selfcheck = bodyRows(table)[0].cells[5].textContent;
     expect(selfcheck).toContain('partial · 通过');
     expect(selfcheck).toContain('timed · 25 ms · Lean 4.36.0');
     expect(selfcheck).toContain('invalidFields');
@@ -320,17 +320,16 @@ describe('AdminView #admin-workers', () => {
 
     const rows = bodyRows(table);
     expect(rows).toHaveLength(1);
-    expect(rows[0].cells).toHaveLength(9);
-    expect(rows[0].cells[6].textContent).toBe('—');
-    expectNoBrokenText(rows[0].cells[6].textContent);
+    expect(rows[0].cells).toHaveLength(8);
+    expect(rows[0].cells[5].textContent).toBe('—');
+    expectNoBrokenText(rows[0].cells[5].textContent);
   });
 
-  it('uses nine columns without leaking authorization summaries in normal mode', () => {
+  it('uses eight columns without leaking authorization summaries in normal mode', () => {
     const { table } = renderWorkers(makeLayoutWorkers(), false);
 
     expect(headerLabels(table)).toEqual([
       '节点',
-      '心跳',
       '信任',
       '占用 / 容量',
       '版本',
@@ -340,7 +339,7 @@ describe('AdminView #admin-workers', () => {
       '操作',
     ]);
     expectCoreColumns(table);
-    for (const row of bodyRows(table)) expect(row.cells).toHaveLength(9);
+    for (const row of bodyRows(table)) expect(row.cells).toHaveLength(8);
 
     expect(table.textContent).not.toContain('整题证书权限');
     expect(table.textContent).not.toContain('高级 · 已准入');
@@ -355,7 +354,6 @@ describe('AdminView #admin-workers', () => {
 
     expect(headerLabels(table)).toEqual([
       '节点',
-      '心跳',
       '信任',
       '占用 / 容量',
       '版本',
@@ -373,10 +371,10 @@ describe('AdminView #admin-workers', () => {
       ['member-c', 'member-c · 普通'],
     ];
     bodyRows(table).forEach((row, index) => {
-      expect(row.cells).toHaveLength(10);
-      expect(row.cells[8].textContent).not.toContain(expectedSummaries[index][0]);
-      expect(row.cells[9].textContent).toBe(expectedSummaries[index][1]);
-      expect(row.cells[9].textContent?.split(expectedSummaries[index][0])).toHaveLength(2);
+      expect(row.cells).toHaveLength(9);
+      expect(row.cells[7].textContent).not.toContain(expectedSummaries[index][0]);
+      expect(row.cells[8].textContent).toBe(expectedSummaries[index][1]);
+      expect(row.cells[8].textContent?.split(expectedSummaries[index][0])).toHaveLength(2);
     });
   });
 
@@ -384,7 +382,7 @@ describe('AdminView #admin-workers', () => {
     const { table } = renderWorkers([makeWorker('worker-action')]);
     const row = bodyRows(table)[0];
     const cells = Array.from(row.cells);
-    const button = cells[8].querySelector('button');
+    const button = cells[7].querySelector('button');
     if (!button) throw new Error('cooldown action was not rendered');
 
     fireEvent.click(button);
@@ -394,8 +392,8 @@ describe('AdminView #admin-workers', () => {
       expect.objectContaining({ title: '设置冷静期', confirmLabel: '设置冷静' }),
     );
     expect(row.querySelectorAll('button')).toHaveLength(1);
-    expect(cells[8].contains(button)).toBe(true);
-    expect(cells[8].textContent).toBe('设置冷静');
+    expect(cells[7].contains(button)).toBe(true);
+    expect(cells[7].textContent).toBe('设置冷静');
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(mocks.refresh).not.toHaveBeenCalled();
   });

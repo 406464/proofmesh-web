@@ -15,11 +15,19 @@ function completion(index: number) {
   };
 }
 
-function snapshotWith(count: number) {
+function snapshotWith(count: number, verificationCount = 0) {
   return {
     recent_activity: {
       recent_completions: Array.from({ length: count }, (_, index) => completion(index)),
-      recent_verifications: [],
+      recent_verifications: Array.from({ length: verificationCount }, (_, index) => ({
+        run_id: `run-${index}`,
+        node_id: `node-${index}`,
+        task_id: `task-${index}`,
+        tier: 'A',
+        backend: 'lean',
+        duration_ms: 100 + index,
+        ok: index % 2 === 0,
+      })),
       recent_notes: [],
       recent_notes_count: 0,
     },
@@ -58,5 +66,16 @@ describe('最近成果 feed', () => {
   it('hides the toggle when there are only 3 results', () => {
     renderFeed(3);
     expect(screen.queryByRole('button', { name: '展开更多' })).toBeNull();
+  });
+});
+
+describe('验证记录 feed', () => {
+  it('shows the first 3 runs and expands to 10 with the same control', () => {
+    const { container } = render(<Observatory snapshot={snapshotWith(0, 12)} />);
+    expect(container.querySelectorAll('#live-runs .feed')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: '展开更多' }));
+    expect(container.querySelectorAll('#live-runs .feed')).toHaveLength(10);
+    fireEvent.click(screen.getByRole('button', { name: '收起' }));
+    expect(container.querySelectorAll('#live-runs .feed')).toHaveLength(3);
   });
 });

@@ -30,11 +30,11 @@ function renderBoard(count = 7) {
 }
 
 describe('任务进度 board', () => {
-  it('defaults to 3 cards per page and offers 3/6 sizes', () => {
+  it('defaults to 3 cards per page and offers 3/6/12/24/全部', () => {
     const { container } = renderBoard();
     expect(container.querySelectorAll('#live-tasks article')).toHaveLength(3);
     const select = screen.getByRole('combobox', { name: '每页显示条数' }) as HTMLSelectElement;
-    expect([...select.options].map((option) => option.value)).toEqual(['3', '6']);
+    expect([...select.options].map((option) => option.value)).toEqual(['3', '6', '12', '24', 'all']);
     expect(select.value).toBe('3');
   });
 
@@ -43,6 +43,14 @@ describe('任务进度 board', () => {
     const select = screen.getByRole('combobox', { name: '每页显示条数' });
     fireEvent.change(select, { target: { value: '6' } });
     expect(container.querySelectorAll('#live-tasks article')).toHaveLength(6);
+  });
+
+  it('renders every task when 全部 is selected', () => {
+    const { container } = renderBoard();
+    const select = screen.getByRole('combobox', { name: '每页显示条数' });
+    fireEvent.change(select, { target: { value: 'all' } });
+    expect(container.querySelectorAll('#live-tasks article')).toHaveLength(7);
+    expect(container.querySelector('.pager-info')?.textContent).toContain('共 7 项');
   });
 
   it('opens 任务协作统计 by default', () => {
@@ -54,10 +62,10 @@ describe('任务进度 board', () => {
     expect(stats?.open).toBe(true);
   });
 
-  it('keeps the 3/6 selector usable when the dataset fits on one page', () => {
+  it('keeps the 3/6/12/24/全部 selector usable when the dataset fits on one page', () => {
     renderBoard(2);
     const select = screen.getByRole('combobox', { name: '每页显示条数' }) as HTMLSelectElement;
     expect(select.value).toBe('3');
-    expect([...select.options].map((option) => option.value)).toEqual(['3', '6']);
+    expect([...select.options].map((option) => option.value)).toEqual(['3', '6', '12', '24', 'all']);
   });
 });

@@ -10,7 +10,10 @@ import { useApi, useSession } from '@/core/session';
 import { commands, paths } from '@/api/endpoints';
 import { checkVerificationResult, errorMessage, type ApiError } from '@/api/client';
 import { useUI } from '@/core/ui';
-import { usePager, Pager, DataTable } from '@/components/Pager';
+import { usePager, Pager, DataTable, slicePage } from '@/components/Pager';
+import { TableScroll } from '@/components/TableScroll';
+import { StatusId } from '@/components/StatusId';
+import { TrustHint } from '@/components/TrustHint';
 import { Badge, useCopy } from '@/components/Tile';
 import { LeanBlock } from '@/components/LeanBlock';
 import { MarkdownBody, MarkdownEditor } from '@/components/MarkdownPreview';
@@ -66,7 +69,7 @@ export function QueuePanel({
 }) {
   const items = dispatch?.queue ?? [];
   const pager = usePager(items.length, { defaultSize: 15, sizes: [15, 30, 50] });
-  const page = items.slice(pager.start, pager.start + pager.pageSize);
+  const page = slicePage(items, pager);
 
   const fit = dispatch
     ? [
@@ -110,7 +113,7 @@ export function QueuePanel({
         </label>
         <small id="queue-fit">{fit}</small>
       </div>
-      <div className="table-wrap">
+      <TableScroll nowrap>
         <table className="queue-table">
           <thead>
             <tr>
@@ -170,7 +173,7 @@ export function QueuePanel({
             )}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       <Pager
         total={items.length}
         page={pager.page}
@@ -491,11 +494,11 @@ export function ProposalsPanel({
 
 export function RunsPanel({ runs }: { runs: VerificationRow[] }) {
   const pager = usePager(runs.length, { defaultSize: 15, sizes: [15, 30, 50] });
-  const page = runs.slice(pager.start, pager.start + pager.pageSize);
+  const page = slicePage(runs, pager);
   return (
     <section>
       <h2>最近验证</h2>
-      <div className="table-wrap">
+      <TableScroll nowrap>
         <table className="runs-table">
           <thead>
             <tr>
@@ -526,7 +529,7 @@ export function RunsPanel({ runs }: { runs: VerificationRow[] }) {
             )}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       <Pager
         total={runs.length}
         page={pager.page}
@@ -674,6 +677,7 @@ export function CreditsPanel({
         <h2>本任务成员贡献</h2>
         <DataTable
           id="task-members"
+          nowrap
           columns={CREDIT_COLUMNS}
           rows={creditRows(credits?.members ?? [])}
           empty="暂无成员贡献"
@@ -694,6 +698,7 @@ export function CreditsPanel({
         </p>
         <DataTable
           id="leaderboard"
+          nowrap
           columns={CREDIT_COLUMNS}
           rows={creditRows(leaderboard?.members ?? [])}
           empty="暂无成员贡献"
@@ -712,7 +717,7 @@ export function CreditsPanel({
 export function PoolPanel({ pool }: { pool: VerifierPool | null }) {
   const workers = pool?.workers ?? [];
   const pager = usePager(workers.length, { defaultSize: 15, sizes: [15, 30, 50] });
-  const page = workers.slice(pager.start, pager.start + pager.pageSize);
+  const page = slicePage(workers, pager);
   const summary = pool
     ? `${pool.verifier_mode === 'local' ? 'local 本机内嵌' : 'remote 独立验证节点池'} · ${Object.entries(
         pool.jobs || {},
@@ -726,12 +731,11 @@ export function PoolPanel({ pool }: { pool: VerifierPool | null }) {
       <p id="pool-summary">
         <span>{summary}</span>
       </p>
-      <div className="table-wrap">
+      <TableScroll nowrap>
         <table>
           <thead>
             <tr>
               <th>验证节点</th>
-              <th>状态</th>
               <th>后端</th>
               <th>运行 / 并发槽</th>
               <th>通过</th>
@@ -745,28 +749,29 @@ export function PoolPanel({ pool }: { pool: VerifierPool | null }) {
               const runs = worker.jobs_completed + worker.jobs_failed;
               return (
                 <tr key={worker.worker_id}>
-                  <td>{worker.worker_id}</td>
-                  <td>{worker.status}</td>
+                  <td>
+                    <StatusId id={worker.worker_id} online={worker.status === 'ONLINE'} />
+                  </td>
                   <td>{worker.backend}</td>
                   <td>{`${worker.active_jobs} / ${worker.max_concurrency}`}</td>
                   <td>{worker.jobs_completed}</td>
                   <td>{worker.jobs_failed}</td>
                   <td>{runs ? Math.round(worker.total_compile_ms / runs) : '—'}</td>
                   <td>
-                    <Badge>
-                      {worker.trusted
-                        ? worker.capabilities?.only_own
-                          ? '可信 · 仅本人'
-                          : '可信 · 共享'
-                        : '仅本人草稿 · 只处理你的草稿；要帮助团队处理共享任务，请联系管理员设为可信算力'}
-                    </Badge>
+                    {worker.trusted ? (
+                      <Badge>
+                        {worker.capabilities?.only_own ? '可信 · 仅本人' : '可信 · 共享'}
+                      </Badge>
+                    ) : (
+                      <TrustHint />
+                    )}
                   </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       <Pager
         total={workers.length}
         page={pager.page}
