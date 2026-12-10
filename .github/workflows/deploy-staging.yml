@@ -79,19 +79,25 @@ jobs:
 
       - name: External frontend & backend health check
         env:
-          STAGING_HOST: ${{ secrets.STAGING_HOST }}
+          STAGING_URL: ${{ vars.STAGING_URL }}
         run: |
           set -euo pipefail
-          host="$(printf '%s' "$STAGING_HOST" | tr -d '\r\n')"
-          html="$(curl -fsS --max-time 15 "http://${host}:8765/")"
+          base="${STAGING_URL:-https://proofmesh.dwknowledge.cloud}"
+          base="${base%/}"
+          deployed_sha="$(curl -fsS --max-time 15 "${base}/release.txt" | tr -d '\r\n')"
+          if [ "$deployed_sha" != "${GITHUB_SHA}" ]; then
+            echo "Release SHA mismatch: expected ${GITHUB_SHA}, got '${deployed_sha}'" >&2
+            exit 1
+          fi
+          html="$(curl -fsS --max-time 15 "${base}/")"
           grep -q '<div id="root"></div>' <<<"$html"
           entry_js="$(grep -m1 -oE '/assets/index-[^"]+\.js' <<<"$html")"
           test -n "$entry_js"
-          curl -fsS --max-time 15 "http://${host}:8765${entry_js}" > /dev/null
+          curl -fsS --max-time 15 "${base}${entry_js}" > /dev/null
           entry_css="$(grep -m1 -oE '/assets/index-[^"]+\.css' <<<"$html")"
           test -n "$entry_css"
-          curl -fsS --max-time 15 "http://${host}:8765${entry_css}" > /dev/null
-          runtime="$(curl -fsS --max-time 15 "http://${host}:8765/api/runtime")"
+          curl -fsS --max-time 15 "${base}${entry_css}" > /dev/null
+          runtime="$(curl -fsS --max-time 15 "${base}/api/runtime")"
           grep -q '"database_backend": "postgresql"' <<<"$runtime"
-          curl -fsS --max-time 15 "http://${host}:8765/api/cluster/live?public=1" > /dev/null
-          echo "External staging React web + backend link health check OK"
+          curl -fsS --max-time 15 "${base}/api/cluster/live?public=1" > /dev/null
+          echo "External staging React web (${base}, ${deployed_sha}) + backend link health check OK"
