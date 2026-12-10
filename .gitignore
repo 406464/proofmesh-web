@@ -1,4 +1,8 @@
-dist/
 node_modules/
-.DS_Store
+dist/
+shots/
 *.log
+.DS_Store
+.vite/
+
+*.tsbuildinfo

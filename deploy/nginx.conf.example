@@ -1,52 +1,49 @@
-# Same-origin route migration example for proofmesh-web + ProofMesh Host
-# See ProofMesh-org/ProofMesh#276 for phased rollout & instant rollback.
-
-upstream proofmesh_host {
-    server 127.0.0.1:8765;
-}
+# ProofMesh Web (React SPA) — same-origin deployment example.
+#
+# The bundle is static: every byte of data comes from the ProofMesh Host REST/MCP
+# surface documented in REPORT.md §5. Serve dist/ from the Host's origin, or
+# reverse-proxy the API paths as below.
+#
+# Atomic switch / rollback: publish each build to /srv/proofmesh-web/<version>/
+# and repoint the `current` symlink; no database or Host restart is involved.
 
 server {
-    listen 443 ssl http2;
-    server_name proofmesh.example.com;
+  listen 443 ssl;
+  http2 on;
+  server_name proofmesh.example;
 
-    # Point this symlink at the active release directory for atomic rollback
-    root /srv/proofmesh-web/current;
+  root /srv/proofmesh-web/current;
+  index index.html;
 
-    # 1. Static assets (immutable per release)
-    location /assets/ {
-        try_files $uri =404;
-        add_header Cache-Control "public, max-age=3600";
-    }
-    location /static/workbench/ {
-        try_files $uri =404;
-        add_header Cache-Control "public, max-age=86400";
-    }
+  # SPA entry points: /, /account, /join, /join/form all render index.html
+  # (react-router resolves the route client-side).
+  location / {
+    try_files $uri /index.html;
+  }
 
-    # 2. Main console SPA routes (Observatory, Workbench, Join Form, Admin)
-    location = /          { try_files /index.html =404; add_header Cache-Control "no-cache"; }
-    location = /live      { try_files /index.html =404; add_header Cache-Control "no-cache"; }
-    location = /status    { try_files /index.html =404; add_header Cache-Control "no-cache"; }
-    location = /admin     { try_files /index.html =404; add_header Cache-Control "no-cache"; }
-    location = /join/form { try_files /index.html =404; add_header Cache-Control "no-cache"; }
+  # Hashed assets are immutable; the shell must never be cached.
+  location ^~ /assets/ {
+    expires 1y;
+    add_header Cache-Control "public, immutable";
+  }
+  location = /index.html {
+    add_header Cache-Control "no-store";
+  }
 
-    # 3. Fetch-friendly Join Guide
-    location = /join      { try_files /join.html =404; add_header Cache-Control "no-cache"; }
+  # Host surface, unchanged from the Engine deployment: REST, MCP, GitHub session,
+  # installer and member client download.
+  location ^~ /api/    { include snippets/proofmesh-host.conf; }
+  location = /mcp      { include snippets/proofmesh-host.conf; }
+  location ^~ /auth/github/ { include snippets/proofmesh-host.conf; }
+  location = /install.sh   { include snippets/proofmesh-host.conf; }
+  location = /install.ps1  { include snippets/proofmesh-host.conf; }
+  location ^~ /client.pyz  { include snippets/proofmesh-host.conf; }
 
-    # 4. GitHub Account page: GET serves static account.html, POST proxies to Host!
-    location = /auth/github/account {
-        if ($request_method = POST) {
-            proxy_pass http://proofmesh_host;
-            break;
-        }
-        try_files /account.html =404;
-        add_header Cache-Control "no-cache";
-    }
-
-    # 5. All other routes (API, MCP, OAuth start/callback/session/logout, installers) -> Host
-    location / {
-        proxy_pass http://proofmesh_host;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
+  # snippets/proofmesh-host.conf:
+  #   proxy_pass http://127.0.0.1:8765;
+  #   proxy_http_version 1.1;
+  #   proxy_set_header Host $host;
+  #   proxy_set_header X-Forwarded-For $remote_addr;
+  #   proxy_set_header X-Forwarded-Proto $scheme;
+  #   proxy_read_timeout 300s;   # draft verification can run for minutes (POST has no client timeout)
 }

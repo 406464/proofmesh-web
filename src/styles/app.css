@@ -1,0 +1,24 @@
+#root {
+  /* Keep the Engine's `body > main` layout semantics: the React mount point must
+     not introduce a box between <body> and <main>. */
+  display: contents;
+}
+
+/* ---------------------------------------------------------------------------
+ * Layout override (the only intentional deviation from the Engine stylesheet)
+ *
+ * The Engine used clamp(16px, 2vw, 36px) of side padding, which leaves content
+ * hugging the viewport on wide screens. Widening `--gutter` on <main> scales the
+ * page padding *and* every full-bleed bar that negates it (`margin-inline:
+ * calc(var(--gutter) * -1)`), so the metro bars stay edge-to-edge.
+ * ------------------------------------------------------------------------- */
+main {
+  --gutter: clamp(24px, 3.2vw, 64px);
+}
+
+/* Readable line length on very wide displays without changing the grid columns. */
+@media (min-width: 1920px) {
+  main {
+    --gutter: clamp(64px, 5vw, 140px);
+  }
+}
