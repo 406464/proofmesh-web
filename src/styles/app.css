@@ -387,3 +387,14 @@ button.section-link.feed-more {
     font-size: 0.8rem;
   }
 }
+/* 移动端 KPI 磁贴是链接：长按不要触发文字选择/链接预览，否则系统的高亮层会
+   盖在深色磁贴上，看起来像“字被深色背景吃掉”。 */
+@media (pointer: coarse) {
+  #kpis .tile,
+  #kpis .tile * {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+}

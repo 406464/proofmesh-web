@@ -79,23 +79,49 @@ export function LiveView({ sub }: { sub: string }) {
     }
   }, [tierGuide]);
 
-  /* The hero uses viewport variables; keep them in sync on resize, like sizeOverview(). */
+  /* The hero uses viewport variables; keep them in sync, like sizeOverview().
+   * On a coarse pointer (phones) freeze --overview-viewport: iOS Edge resizes the
+   * WKWebView while the toolbar collapses, so recomputing it on every height-only
+   * resize makes the board breathe. Recompute only on mount, width or orientation
+   * changes; a fine pointer still follows every window resize. */
   useEffect(() => {
     const hero = document.querySelector<HTMLElement>('.overview-hero');
     if (!hero) return;
-    const apply = () => {
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    let lastWidth = window.innerWidth;
+    let lastOrientation = window.matchMedia('(orientation: portrait)').matches ? 'portrait' : 'landscape';
+
+    const applyTop = () => {
       const top = hero.getBoundingClientRect().top + window.scrollY;
       hero.style.setProperty('--overview-top', `${top}px`);
-      hero.style.setProperty('--overview-viewport', `${Math.round(window.innerHeight)}px`);
     };
-    apply();
-    window.addEventListener('resize', apply);
-    const observer = new ResizeObserver(apply);
+    const applyViewport = (force = false) => {
+      const width = window.innerWidth;
+      const orientation = window.matchMedia('(orientation: portrait)').matches
+        ? 'portrait'
+        : 'landscape';
+      if (!force && coarse && width === lastWidth && orientation === lastOrientation) return;
+      hero.style.setProperty('--overview-viewport', `${Math.round(window.innerHeight)}px`);
+      lastWidth = width;
+      lastOrientation = orientation;
+    };
+    const onResize = () => {
+      applyTop();
+      applyViewport();
+    };
+
+    applyTop();
+    applyViewport(true);
+    window.addEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
+    /* Header height changes move the hero; they must not unfreeze the viewport. */
+    const observer = new ResizeObserver(applyTop);
     for (const part of document.querySelectorAll('.masthead,.destinations,#site-notices,#update-banner,#message')) {
       observer.observe(part);
     }
     return () => {
-      window.removeEventListener('resize', apply);
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
       observer.disconnect();
     };
   }, []);
