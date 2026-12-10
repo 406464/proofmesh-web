@@ -92,3 +92,15 @@ button.section-link.feed-more {
     font-size: 2.55rem;
   }
 }
+
+/* 成员 ID 输入框下的灰色格式提示（1–32 ASCII，与后端一致）。 */
+.member-id-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-transform: none;
+}

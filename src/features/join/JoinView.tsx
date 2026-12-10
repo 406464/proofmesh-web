@@ -19,6 +19,7 @@ import { DataTable } from '@/components/Pager';
 import { formatTimestamp } from '@/core/format';
 import { CLIENT_ADAPTERS } from './clients.generated';
 import { joinPrompt } from './prompts.generated';
+import { MEMBER_ID_ERROR, MEMBER_ID_HINT, isValidMemberId } from './memberId';
 import {
   buildLegacyCommands,
   cmdQuote,
@@ -186,8 +187,8 @@ export function JoinView({ query }: { query: URLSearchParams | null }) {
       const onInstallerHost = Boolean(installerOrigin) && url === installerOrigin;
       const useWizard = onInstallerHost && (!participant || automatic);
       const usingInvite = !onInstallerHost && credential === 'invite';
-      if (!/^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,79}$/u.test(memberValue)) {
-        throw new Error('成员 ID 可使用字母、数字、点、下划线和短横线');
+      if (!isValidMemberId(memberValue)) {
+        throw new Error(MEMBER_ID_ERROR);
       }
       if (participant && modelValue && !/^[A-Za-z0-9][A-Za-z0-9 ._:/+\-]{0,95}$/.test(modelValue)) {
         throw new Error('请输入有效的模型 ID');
@@ -354,6 +355,10 @@ export function JoinView({ query }: { query: URLSearchParams | null }) {
     event.preventDefault();
     setRedeemError('');
     setRedeemed(null);
+    if (!isValidMemberId(memberId)) {
+      setRedeemError(MEMBER_ID_ERROR);
+      return;
+    }
     const picked: string[] = [];
     const proving = redeemRoles.prover;
     if (scope !== 'prover' && redeemRoles.planner) picked.push('planner');
@@ -367,7 +372,7 @@ export function JoinView({ query }: { query: URLSearchParams | null }) {
     try {
       const result = await commands.redeemInvite(api, {
         code,
-        member_id: memberId,
+        member_id: memberId.trim(),
         roles: picked,
       });
       setCode('');
@@ -476,10 +481,12 @@ export function JoinView({ query }: { query: URLSearchParams | null }) {
                 <input
                   required
                   id="redeem-member"
-                  maxLength={80}
+                  placeholder="例如 bob 或 alice_01"
+                  maxLength={32}
                   value={memberId}
                   onChange={(event) => setMemberId(event.target.value)}
                 />
+                <small className="member-id-hint">{MEMBER_ID_HINT}</small>
               </label>
             </div>
             <div className="row" id="redeem-roles">
@@ -766,11 +773,12 @@ export function JoinView({ query }: { query: URLSearchParams | null }) {
             成员 ID
             <input
               id="invite-member"
-              placeholder="bob"
-              maxLength={80}
+              placeholder="例如 bob 或 alice_01"
+              maxLength={32}
               value={member}
               onChange={(event) => setMember(event.target.value)}
             />
+            <small className="member-id-hint">{MEMBER_ID_HINT}</small>
           </label>
           <div id="model-field" className="invite-model-field" hidden={!built.participant}>
             <label htmlFor="invite-model">模型 ID</label>
