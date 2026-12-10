@@ -113,7 +113,10 @@ function ConsoleApp() {
   return (
     <main>
       <UpdateBanner version={health?.version} />
-      <Masthead hostVersion={health?.version} showAuthForm={!bootstrap.github_enabled} />
+      <Masthead
+        hostVersion={health?.version}
+        showAuthForm={!bootstrap.github_enabled && route.tab !== 'admin'}
+      />
       <SiteNotices />
       <DestinationNav route={route} />
       <StatusMessage />

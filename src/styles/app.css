@@ -208,6 +208,90 @@ button.section-link.feed-more {
   }
 }
 
+/* 动态磁贴：数据属性驱动动画（原生 checkbox 的 checked 会提前翻转，无法做滑回）。 */
+@media (prefers-reduced-motion: no-preference) {
+  #live-board[data-tile-motion='on'] #kpis .tile:not(:focus-visible) .tile-track:has(.tile-peek:not(:empty)) {
+    animation: tile-peek 16s var(--content-slide-easing) var(--peek-delay, 2s) infinite;
+  }
+  #workspace[data-tile-motion='on'] #counts .state-tile .tile-track:has(.tile-peek:not(:empty)) {
+    animation: tile-peek 18s var(--content-slide-easing) var(--peek-delay, 1.5s) infinite;
+  }
+}
+.tile-motion-switch {
+  position: relative;
+  width: 36px;
+  height: 18px;
+  min-height: 18px;
+  max-height: 18px;
+  padding: 0;
+  box-sizing: border-box;
+  border: var(--control-border) solid var(--field-border);
+  background: transparent;
+  display: inline-block;
+  vertical-align: middle;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.tile-motion-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  margin: 0;
+  border: 0;
+  background: var(--muted);
+  transform: translateX(0);
+  transition:
+    transform 140ms var(--content-slide-easing),
+    background-color 110ms ease;
+}
+.tile-motion-switch[aria-checked='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.tile-motion-switch[aria-checked='true']::after {
+  background: var(--accent-ink);
+  transform: translateX(18px);
+}
+.tile-motion-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  #live-board #kpis article,
+  #workspace #counts .state-tile:not(:disabled) {
+    transition:
+      transform 180ms var(--content-slide-easing),
+      box-shadow 180ms ease,
+      background-color 110ms ease;
+  }
+  /* KPI 的底色/overflow 在 <article> 上，必须移动 article，否则内层 .tile 的
+     放大与外投影会被 article 的 overflow:hidden 裁掉。 */
+  #live-board[data-tile-motion='on'] #kpis article:hover,
+  #workspace[data-tile-motion='on'] #counts .state-tile:not(:disabled):hover {
+    transform: translateY(-4px) scale(1.02);
+    z-index: 2;
+    will-change: transform;
+    box-shadow:
+      0 14px 30px rgb(0 0 0 / 18%),
+      0 2px 6px rgb(0 0 0 / 10%);
+  }
+}
+
+/* 管理访问深色卡片里的次要按钮适配（只作用于 #admin-signin）。 */
+#admin-signin #auth #forget-token {
+  color: inherit;
+  border-color: color-mix(in srgb, currentColor 42%, transparent);
+}
+#admin-signin #auth #forget-token:not(:disabled):hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border-color: currentColor;
+  color: inherit;
+}
+
 /* 成员 ID 输入框下的灰色格式提示（1–32 ASCII，与后端一致）。 */
 .member-id-hint {
   display: block;

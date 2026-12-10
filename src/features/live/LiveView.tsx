@@ -12,9 +12,10 @@ import { errorMessage } from '@/api/client';
 import { useQuery, useTick } from '@/core/hooks';
 import { formatClock, formatCompactTokens, formatInteger } from '@/core/format';
 import { focusSection } from '@/core/router';
-import { useTileMotion, playStartEntrance } from '@/core/theme';
+import { playStartEntrance } from '@/core/theme';
 import { useUI } from '@/core/ui';
 import { Tile, MergedTileIcon } from '@/components/Tile';
+import { TileMotionSwitch } from '@/components/TileMotionSwitch';
 import { TaskProgress } from './TaskProgress';
 import { TierGuide } from './TierGuide';
 import { Observatory } from './Observatory';
@@ -45,7 +46,8 @@ export function LiveView({ sub }: { sub: string }) {
   const api = useApi();
   const { connected, authEpoch } = useSession();
   const { setStatus } = useUI();
-  const { enabled: tileMotion, setEnabled: setTileMotion } = useTileMotion();
+  /* 点击“查看待重规划任务”时递增，TaskProgress 收到后自动勾选筛选。 */
+  const [needsReplanSignal, setNeedsReplanSignal] = useState(0);
 
   const { data: live, error } = useQuery<LiveSnapshot>({
     key: `cluster-live:${connected ? 'auth' : 'public'}:${authEpoch}`,
@@ -194,15 +196,12 @@ export function LiveView({ sub }: { sub: string }) {
                   ? `更新于 ${new Date(nowSeconds * 1000).toLocaleTimeString('zh-CN', { hour12: false })}`
                   : ''}
               </small>
-              <label className="tile-motion">
-                <input
-                  type="checkbox"
-                  id="tile-motion"
-                  checked={tileMotion}
-                  onChange={(event) => setTileMotion(event.target.checked)}
-                />
-                动态磁贴
-              </label>
+              <TileMotionSwitch
+                id="tile-motion"
+                label="动态磁贴"
+                scopeRef={boardRef}
+                trackSelector="#kpis .tile-track"
+              />
             </div>
           </div>
           <div id="alerts" aria-live="polite" hidden={!alerts.length}>
@@ -215,7 +214,13 @@ export function LiveView({ sub }: { sub: string }) {
                 {alert.code === 'NEEDS_REPLAN' ? (
                   <>
                     {' '}
-                    <button type="button" onClick={() => focusSection(document.getElementById('task-progress'))}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNeedsReplanSignal((value) => value + 1);
+                        focusSection(document.getElementById('task-progress'));
+                      }}
+                    >
                       查看待重规划任务
                     </button>
                   </>
@@ -419,6 +424,7 @@ export function LiveView({ sub }: { sub: string }) {
           <TaskProgress
             tasks={tasks}
             canOpenWorkbench={connected}
+            needsReplanSignal={needsReplanSignal}
             sourceTaskProgress={
               outcomes
                 ? `已验证 ${outcomes.verified_leaves} 个叶节点 · 已采纳 ${outcomes.accepted_decompositions} 次拆分 · 验证代码 ${outcomes.verified_lines} 行`

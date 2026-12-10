@@ -26,6 +26,8 @@ export interface TaskProgressProps {
   canOpenWorkbench: boolean;
   sourceTaskProgress: string;
   sourceHandoffs: string;
+  /** 递增时自动勾选“仅显示待重规划任务”（来自概览告警按钮）。 */
+  needsReplanSignal?: number;
 }
 
 export function TaskProgress({
@@ -33,10 +35,15 @@ export function TaskProgress({
   canOpenWorkbench,
   sourceTaskProgress,
   sourceHandoffs,
+  needsReplanSignal = 0,
 }: TaskProgressProps) {
   const [needsReplanOnly, setNeedsReplanOnly] = useState(false);
   const [readyTasksOnly, setReadyTasksOnly] = useState(false);
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (needsReplanSignal > 0) setNeedsReplanOnly(true);
+  }, [needsReplanSignal]);
 
   const visible = useMemo(() => {
     const needle = search.trim().toLowerCase();

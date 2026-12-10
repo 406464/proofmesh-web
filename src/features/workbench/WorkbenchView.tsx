@@ -5,7 +5,7 @@
  * the leaderboard, all refreshed on a 15s poll.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApi, useSession, canManageTask } from '@/core/session';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
@@ -14,8 +14,8 @@ import { useQuery, useNow } from '@/core/hooks';
 import { useUI } from '@/core/ui';
 import { navigateHash, taskHash, focusSection } from '@/core/router';
 import { formatInteger } from '@/core/format';
-import { useTileMotion } from '@/core/theme';
 import { Badge } from '@/components/Tile';
+import { TileMotionSwitch } from '@/components/TileMotionSwitch';
 import { SolvabilityDetail } from '@/components/Solvability';
 import { Nodes, activeLease } from './Nodes';
 import { GuidanceDialog, type GuidanceRequest } from './GuidanceDialog';
@@ -68,7 +68,7 @@ export function WorkbenchView({ taskId }: { taskId: string }) {
   const session = useSession();
   const { health, isVerifierRole, canOpenWorkbench, authEpoch, connected } = session;
   const { setStatus, toast, prompt } = useUI();
-  const { enabled: tileMotion, setEnabled: setTileMotion } = useTileMotion();
+  const workspaceRef = useRef<HTMLDivElement>(null);
 
   const [queueModel, setQueueModel] = useState('unknown');
   const [queueReadyOnly, setQueueReadyOnly] = useState(false);
@@ -322,7 +322,7 @@ export function WorkbenchView({ taskId }: { taskId: string }) {
         </button>
       </div>
       <output id="guidance-notice" aria-live="polite" />
-      <div id="workspace" hidden={!task}>
+      <div id="workspace" ref={workspaceRef} hidden={!task}>
         {task ? (
           <>
             <section className="task-summary" aria-label="任务进度">
@@ -369,15 +369,12 @@ export function WorkbenchView({ taskId }: { taskId: string }) {
             <section>
               <div className="row heading">
                 <h2>节点状态</h2>
-                <label className="tile-motion">
-                  <input
-                    type="checkbox"
-                    id="workbench-tile-motion"
-                    checked={tileMotion}
-                    onChange={(event) => setTileMotion(event.target.checked)}
-                  />
-                  工作台动态磁贴
-                </label>
+                <TileMotionSwitch
+                  id="workbench-tile-motion"
+                  label="工作台动态磁贴"
+                  scopeRef={workspaceRef}
+                  trackSelector="#counts .state-tile .tile-track"
+                />
               </div>
               <div className="row" id="counts" role="group" aria-label="按节点状态筛选">
                 {STATES.map((state, index) => {
