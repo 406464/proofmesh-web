@@ -6,6 +6,11 @@
 #
 # Atomic switch / rollback: publish each build to /srv/proofmesh-web/<version>/
 # and repoint the `current` symlink; no database or Host restart is involved.
+#
+# Non-root base deployments: build with the matching vite --base so the
+# pre-paint bootstrap reference (public/bootstrap.js) carries the prefix and
+# keeps resolving under the served directory; scripts/check_base_bootstrap.mjs
+# verifies the rewrite in CI.
 
 server {
   listen 443 ssl;
