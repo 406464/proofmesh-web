@@ -15,7 +15,11 @@ import { dirname, resolve } from 'node:path';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 8798;
 const BASE = `http://127.0.0.1:${PORT}`;
+/* BRK-5：另起一个 MOCK_LEGACY_HEALTH=1 的实例，验证旧 Host 响应形状仍可被覆盖。 */
+const LEGACY_PORT = 8797;
+const LEGACY_BASE = `http://127.0.0.1:${LEGACY_PORT}`;
 let child;
+let legacyChild;
 
 async function startMockServer(port, extraEnv = {}) {
   const proc = spawn(process.execPath, ['mock/server.mjs', '--port', String(port)], {
@@ -37,10 +41,10 @@ async function startMockServer(port, extraEnv = {}) {
   throw new Error(`mock server on port ${port} did not start`);
 }
 
-async function waitForServer() {
+async function waitForServer(base = BASE) {
   for (let attempt = 0; attempt < 60; attempt += 1) {
     try {
-      const response = await fetch(`${BASE}/api/web/bootstrap`);
+      const response = await fetch(`${base}/api/web/bootstrap`);
       if (response.ok) return;
     } catch {
       /* not up yet */
@@ -71,10 +75,18 @@ before(async () => {
     cwd: ROOT,
     stdio: 'ignore',
   });
-  await waitForServer();
+  legacyChild = spawn(process.execPath, ['mock/server.mjs', '--port', String(LEGACY_PORT)], {
+    cwd: ROOT,
+    stdio: 'ignore',
+    env: { ...process.env, MOCK_LEGACY_HEALTH: '1' },
+  });
+  await Promise.all([waitForServer(), waitForServer(LEGACY_BASE)]);
 });
 
-after(() => child?.kill());
+after(() => {
+  child?.kill();
+  legacyChild?.kill();
+});
 
 describe('bootstrap & public reads', () => {
   it('exposes the deployment flags the console needs', async () => {
@@ -107,17 +119,83 @@ describe('bootstrap & public reads', () => {
   });
 
   it('supports conditional reads with ETag', async () => {
-    const first = await fetch(`${BASE}/api/cluster/live`);
-    const etag = first.headers.get('etag');
-    assert.ok(etag);
-    const second = await fetch(`${BASE}/api/cluster/live`, { headers: { 'If-None-Match': etag } });
-    assert.equal(second.status, 304);
+    // ETag 是响应体的 sha256，而 clusterSnapshot() 把秒级 now() 塞进
+    // runtime.server_time：跨过整秒边界重取就会换 ETag（这不是 bug，真实 Host
+    // 的 server_time 同样在动）。所以在同一秒内取一对重试几次，避免用例随机红。
+    let reused = null;
+    for (let attempt = 0; attempt < 5 && !reused; attempt += 1) {
+      const first = await fetch(`${BASE}/api/cluster/live`);
+      const etag = first.headers.get('etag');
+      await first.arrayBuffer();
+      assert.ok(etag, 'cluster/live must advertise an ETag');
+      const second = await fetch(`${BASE}/api/cluster/live`, { headers: { 'If-None-Match': etag } });
+      await second.arrayBuffer();
+      if (second.status === 304) reused = second;
+    }
+    assert.ok(reused, 'a matching If-None-Match must answer 304');
+  });
+
+  it('never carries hardware in the anonymous cluster snapshot (HW-4)', async () => {
+    // 红线回归：匿名大屏一个 hardware 字样都不能有。硬件是设备指纹，只能出现在
+    // /api/verifiers（按 scope 裁剪）里，不能漏进公开快照。
+    const response = await fetch(`${BASE}/api/cluster/live`);
+    const raw = await response.text();
+    assert.equal(response.status, 200);
+    assert.ok(!raw.includes('hardware'), 'anonymous cluster snapshot leaked a hardware key');
+    assert.ok(!raw.includes('hardware_at'), 'anonymous cluster snapshot leaked hardware_at');
+
+    const snapshot = JSON.parse(raw);
+    // 结构上也再查一遍：worker 明细挂在 leaderboards.verifiers，而不是
+    // online.verifiers.workers（那个键不存在）。
+    assert.ok(Array.isArray(snapshot.leaderboards?.verifiers));
+    assert.ok(!('workers' in (snapshot.online?.verifiers ?? {})));
+    for (const worker of snapshot.leaderboards.verifiers) {
+      assert.ok(!('hardware' in worker), `${worker.worker_id} exposed hardware anonymously`);
+      assert.ok(!('hardware_at' in worker), `${worker.worker_id} exposed hardware_at anonymously`);
+    }
+    // 匿名读不到受保护的 pool 端点。
+    const denied = await get('/api/verifiers', null);
+    assert.equal(denied.status, 401);
   });
 
   it('rejects protected reads without a token', async () => {
     const { status, body } = await get('/api/health', null);
     assert.equal(status, 401);
     assert.ok(body.error);
+  });
+
+  it('serves the BRK-5 approval flag and keeps the legacy switch', async () => {
+    const current = await get('/api/health');
+    assert.equal(current.status, 200);
+    assert.equal(current.body.planner_can_approve_replan, true);
+    assert.equal('allow_agent_approve_replan' in current.body, false);
+    /* 取值是部署级 replan_approval（Engine `server.py`: `replan_approval != "host"`），
+       不是成员角色；#49 引入 MOCK_REPLAN_APPROVAL 后，默认 'planner' 部署对任何成员都为 true。 */
+    const prover = await get('/api/health', 'dev-prover');
+    assert.equal(prover.body.planner_can_approve_replan, true);
+    assert.equal('allow_agent_approve_replan' in prover.body, false);
+
+    const legacyResponse = await fetch(`${LEGACY_BASE}/api/health`, {
+      headers: { Authorization: 'Bearer dev-admin' },
+    });
+    const legacy = await legacyResponse.json();
+    assert.equal(legacy.allow_agent_approve_replan, true);
+    assert.equal('planner_can_approve_replan' in legacy, false);
+  });
+
+  it('keeps the deployment-level switch behind the renamed field', async () => {
+    /* MOCK_REPLAN_APPROVAL=host（审批在 Host 侧）时，新字段名同样要如实降为 false。 */
+    const host = await startMockServer(8794, { MOCK_REPLAN_APPROVAL: 'host' });
+    try {
+      const response = await fetch(`${host.base}/api/health`, {
+        headers: { Authorization: 'Bearer dev-admin' },
+      });
+      const body = await response.json();
+      assert.equal(body.planner_can_approve_replan, false);
+      assert.equal('allow_agent_approve_replan' in body, false);
+    } finally {
+      host.proc.kill();
+    }
   });
 
   it('returns the catalog for the tier guide', async () => {
@@ -154,6 +232,36 @@ describe('workbench reads', () => {
     assert.ok(Array.isArray(queue.body.queue));
     const pool = await get('/api/verifiers');
     assert.ok(pool.body.workers.length > 0);
+    // HW-5：节点详情要能拿到 hardware / hardware_at，同时保留一条老 Host 形态的节点
+    // （没有 hardware 键）来演示整节隐藏。
+    const detailed = pool.body.workers.find((worker) => worker.hardware);
+    assert.ok(detailed, 'mock needs a worker with hardware for the node detail block');
+    assert.equal(typeof detailed.hardware_at, 'number');
+    assert.ok(detailed.hardware.memory.total_bytes > 0);
+    assert.ok('memory_max_bytes' in detailed.hardware.container);
+    assert.ok(
+      pool.body.workers.some((worker) => !('hardware' in worker)),
+      'mock keeps an old-Host worker without hardware',
+    );
+  });
+
+  it('scopes node hardware to the caller like verifier_pool.hardware_visible', async () => {
+    // 管理员看全部；成员只看自己节点的硬件；别人的节点连键都不发（不是 null）。
+    const admin = await get('/api/verifiers');
+    assert.deepEqual(
+      admin.body.workers.map((worker) => (worker.hardware ? worker.worker_id : null)),
+      ['worker-01', 'worker-02', null],
+    );
+
+    const own = await get('/api/verifiers', 'dev-verifier'); // vera 拥有 worker-01
+    const byId = new Map(own.body.workers.map((worker) => [worker.worker_id, worker]));
+    assert.ok(byId.get('worker-01').hardware, 'a member must still see their own hardware');
+    assert.equal(typeof byId.get('worker-01').hardware_at, 'number');
+    assert.ok(!('hardware' in byId.get('worker-02')), 'a member must not see another member hardware');
+    assert.ok(!('hardware_at' in byId.get('worker-02')));
+
+    const stranger = await get('/api/verifiers', 'dev-prover'); // bob 不拥有任何 worker
+    assert.ok(stranger.body.workers.every((worker) => !('hardware' in worker)));
   });
 
   it('hides merged proofs from non-planners', async () => {

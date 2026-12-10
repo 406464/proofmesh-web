@@ -9,12 +9,19 @@
  * Run:  node mock/server.mjs [--port 8799]
  * Auth: any request with `Authorization: Bearer <token>` is accepted.
  *       `dev-admin` → admin+planner, `dev-prover` → prover, `dev-verifier` → verifier.
+ *
+ * BRK-5: `/api/health` serves `planner_can_approve_replan` (the Engine's new name).
+ *       `MOCK_LEGACY_HEALTH=1 node mock/server.mjs` serves the pre-BRK-5
+ *       `allow_agent_approve_replan` instead, to exercise the console's
+ *       one-release compatibility path against an "unupgraded Host".
  */
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 
 const PORT = Number(process.argv.includes('--port') ? process.argv[process.argv.indexOf('--port') + 1] : process.env.PORT || 8799);
+/** BRK-5 旧字段模式：模拟尚未升级、仍返回 allow_agent_approve_replan 的 Host。 */
+const LEGACY_HEALTH_FIELD = process.env.MOCK_LEGACY_HEALTH === '1';
 const HOST_STARTED_AT = Math.floor(Date.now() / 1000) - 5 * 3600 - 17 * 60;
 const MOCK_VERSION = '3.0.0-mock';
 const MOCK_CLIENT_VERSION = '2.15.0';
@@ -285,6 +292,53 @@ function canManageTask(me, summary) {
 
 function isVerifierOnly(me) {
   return Boolean(me && me.roles.every((role) => VERIFIER_ROLES.has(role)));
+}
+
+/* HW-1..HW-5：节点自报的硬件快照（宿主机总量）与容器 cgroup 额度。
+ *
+ * `memory.total_bytes` / `disk.total_bytes` 是机器总量，`container.*` 是容器实际
+ * 拿到的额度；前端把两者分列展示，任意一方都不参与调度决策。 */
+function sampleHardware() {
+  return {
+    collected_at: now() - 45,
+    cpu: { model: 'AMD EPYC 7B13 64-Core Processor', arch: 'x86_64', logical_cores: 16, physical_cores: 8, mhz: 2445 },
+    memory: { total_bytes: 68719476736, available_bytes: 44564480000 },
+    container: { memory_max_bytes: 34359738368, cpu_quota: 800000, cpu_period: 100000, pids_max: 4096 },
+    cpu_throttle: { nr_throttled: 21736, throttled_usec: 48900000 },
+    disk: { total_bytes: 549755813888, free_bytes: 223338299392 },
+    system: { kernel: '6.8.0-45-generic', os: 'Ubuntu 24.04.1 LTS' },
+  };
+}
+
+/* 容器没有任何 cgroup 上限时的样子：null 必须显示成“未限制/未知”，不能显示成 0。 */
+function unlimitedHardware() {
+  return {
+    collected_at: now() - 900,
+    cpu: { model: 'Apple M3 Pro', arch: 'aarch64', logical_cores: 12, physical_cores: null, mhz: null },
+    memory: { total_bytes: 38654705664, available_bytes: null },
+    container: { memory_max_bytes: null, cpu_quota: null, cpu_period: null, pids_max: null },
+    cpu_throttle: { nr_throttled: 0, throttled_usec: 0 },
+    disk: { total_bytes: 1099511627776, free_bytes: 751619276800 },
+    system: { kernel: '6.6.0-31-generic', os: 'Debian 12 (bookworm)' },
+  };
+}
+
+/* HW-4：硬件是设备指纹，引擎按 scope 裁剪（verifier_pool.hardware_visible）：
+ * 匿名/公开视角一个 hardware 键都没有，管理员看全部，普通成员只看自己的节点。
+ * mock 按同一规则裁剪，否则任何 token 都能看到别人的机器规格，开发时看不出
+ * 「无权限 → 整节隐藏」这条真实路径。 */
+function hardwareVisible(worker, me) {
+  if (!me) return false;
+  if (me.role === 'admin') return true;
+  return worker.member_id != null && worker.member_id === me.member_id;
+}
+
+/** 看不见的节点连键都不发（不是 null），与引擎一致。 */
+function withoutHardware(worker) {
+  const visible = { ...worker };
+  delete visible.hardware;
+  delete visible.hardware_at;
+  return visible;
 }
 
 function clusterSnapshot() {
@@ -617,7 +671,13 @@ function route(request, response, url, body) {
       role: me.role,
       roles: me.roles,
       member_id: me.member_id,
-      allow_agent_approve_replan: MOCK_REPLAN_APPROVAL !== 'host',
+      /* BRK-5：Engine 把字段改名为 planner_can_approve_replan 且不留别名。
+         MOCK_LEGACY_HEALTH=1 时按旧 Host 的字段名返回，用于验证客户端回退分支。
+         取值沿用 #49 的 replan_approval 口径（Engine: `replan_approval != "host"`），
+         即「部署是否允许在控制台审批」，与成员角色无关。 */
+      ...(LEGACY_HEALTH_FIELD
+        ? { allow_agent_approve_replan: MOCK_REPLAN_APPROVAL !== 'host' }
+        : { planner_can_approve_replan: MOCK_REPLAN_APPROVAL !== 'host' }),
       allow_planner_adopt: MOCK_ALLOW_PLANNER_ADOPT,
       planner_configures_exploration: me.roles.includes('admin') || me.roles.includes('planner'),
     });
@@ -639,6 +699,9 @@ function route(request, response, url, body) {
       ...(modelId ? { classification: { model_id: modelId, tier } } : {}),
     });
   }
+  /* 大屏快照按「匿名公开视角」的形态回：worker 明细在 leaderboards.verifiers，
+   * 且不含任何硬件字段（HW-4 红线）。真实 Host 对已认证管理员会把硬件随
+   * leaderboards.verifiers 下发，但 mock 一律按公开形态回，宁少不漏。 */
   if (path === '/api/cluster/live') {
     const publicRequested = url.searchParams.get('public') !== '0';
     if (!me && (!publicRequested || !MOCK_PUBLIC_DASHBOARD)) {
@@ -660,13 +723,18 @@ function route(request, response, url, body) {
   }
   if (path === '/api/verifiers') {
     if (!me && !MOCK_TOKENLESS_WORKBENCH) return json(response, 401, { error: '缺少 Bearer 令牌' });
+    const workers = [
+      { worker_id: 'worker-01', status: 'ONLINE', backend: 'mock', member_id: 'vera', active_jobs: 1, max_concurrency: 4, jobs_completed: 120, jobs_failed: 3, total_compile_ms: 112800, trusted: true, capabilities: { only_own: false }, hardware: sampleHardware(), hardware_at: now() - 45 },
+      { worker_id: 'worker-02', status: 'ONLINE', backend: 'lean', member_id: 'chen', active_jobs: 0, max_concurrency: 2, jobs_completed: 41, jobs_failed: 6, total_compile_ms: 86100, trusted: false, capabilities: { only_own: true }, hardware: unlimitedHardware(), hardware_at: now() - 900 },
+      /* 老 Host / 匿名视角：没有 hardware 键，前端必须整节隐藏。 */
+      { worker_id: 'worker-03', status: 'STALE', backend: 'lean', member_id: 'lin', active_jobs: 0, max_concurrency: 1, jobs_completed: 0, jobs_failed: 0, total_compile_ms: 0, trusted: false, capabilities: { only_own: true } },
+    ];
     return json(response, 200, {
       verifier_mode: 'local',
       jobs: { QUEUED: 2, CLAIMED: 1, DONE: 42, FAILED: 3, EXPIRED: 0 },
-      workers: [
-        { worker_id: 'worker-01', status: 'ONLINE', backend: 'mock', active_jobs: 1, max_concurrency: 4, jobs_completed: 120, jobs_failed: 3, total_compile_ms: 112800, trusted: true, capabilities: { only_own: false } },
-        { worker_id: 'worker-02', status: 'ONLINE', backend: 'lean', active_jobs: 0, max_concurrency: 2, jobs_completed: 41, jobs_failed: 6, total_compile_ms: 86100, trusted: false, capabilities: { only_own: true } },
-      ],
+      // 用 dev-admin（ada）看全部；dev-verifier（vera）只看到 worker-01；
+      // dev-prover（bob）一个都看不到，用来复现「无权限 → 整节隐藏」。
+      workers: workers.map((worker) => (hardwareVisible(worker, me) ? worker : withoutHardware(worker))),
     });
   }
 

@@ -19,6 +19,7 @@ import { LeanBlock } from '@/components/LeanBlock';
 import { MarkdownBody, MarkdownEditor } from '@/components/MarkdownPreview';
 import { solvabilityTitle } from '@/components/Solvability';
 import { formatInteger, formatTimestamp, utf8Bytes } from '@/core/format';
+import { NodeHardwarePanel } from './NodeHardware';
 import type {
   Credits,
   DispatchQueue,
@@ -781,6 +782,9 @@ export function PoolPanel({ pool }: { pool: VerifierPool | null }) {
         onPage={pager.setPage}
         onSize={pager.changeSize}
       />
+      {/* 传 page 而不是 workers：表格只画当前页，硬件块必须同页，否则 20 个节点时
+          表格 15 行、硬件 20 张卡，两边对不上。 */}
+      <NodeHardwarePanel workers={page} />
     </section>
   );
 }
