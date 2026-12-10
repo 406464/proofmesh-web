@@ -3227,16 +3227,15 @@ if (el('github-logout')) el('github-logout').onclick=async()=>{
   catch(e){el('message').textContent=e.message;}
 };
 async function syncGithubLogin(){
+  if (!window.__PM_RUNTIME__?.hydrated) return;
   try {
-    const res=await fetch('/auth/github/session');
+    const res=await fetch('/auth/github/session', {credentials:'same-origin'});
     if(res.ok){
       const session=await res.json();
-      if((session.login || '') !== githubUsername || session.bound !== githubBound) location.reload();
+      if((session.login || '') !== githubUsername || Boolean(session.bound) !== Boolean(githubBound)) location.reload();
     }
   } catch { /* Retry when the tab becomes active again. */ }
 }
-window.addEventListener('focus',syncGithubLogin);
-window.addEventListener('pageshow',syncGithubLogin);
 
 function changeToken(value) {
   el('site-notices').replaceChildren();
@@ -3328,7 +3327,7 @@ for (const client of PM_CLIENTS) {
   el('invite-client').appendChild(option);
 }
 if (el('join-host')) el('join-host').textContent = installerOrigin || hostBase;
-el('invite-url').value = installerOrigin || hostBase;
+if (el('invite-url')) el('invite-url').value = installerOrigin || hostBase;
 if (!installerOrigin && history.state?.workerCredential === 'invite') el('worker-credential').value = 'invite';
 el('invite-fields').oninput = buildInvite;
 el('refresh-model-options').onclick = async event => {
@@ -3510,9 +3509,10 @@ async function startProofMeshApp() {
     githubUsername = rt.github_username || '';
     githubBound = Boolean(rt.github_bound);
     installerOrigin = rt.installer_origin || null;
+    if (githubUsername) writeStoredToken('');
     if (el('join-host')) el('join-host').textContent = installerOrigin || hostBase;
     if (el('invite-url')) el('invite-url').value = installerOrigin || hostBase;
-    if (githubUsername) writeStoredToken('');
+    for (const b of document.querySelectorAll('[data-copy]')) b.onclick = () => copy(el(b.dataset.copy));
     const logout = el('github-logout');
     if (logout) {
       logout.onclick = async () => {
@@ -3529,9 +3529,13 @@ async function startProofMeshApp() {
         const link = el(id);
         if (!link) continue;
         link.onclick = () => {
+          const code = el('redeem-code')?.value;
+          if (code) try { sessionStorage.setItem('proofmesh_github_invite', code); } catch {}
           if (location.hash) try { sessionStorage.setItem('proofmesh_return_hash', location.hash); } catch {}
         };
       }
+      window.addEventListener('focus', syncGithubLogin);
+      window.addEventListener('pageshow', syncGithubLogin);
     }
   }
   buildInvite();
