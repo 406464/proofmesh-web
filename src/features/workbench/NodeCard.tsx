@@ -221,6 +221,12 @@ export function NodeCard({
           {depth ? (
             <span className="node-meta-item node-parent-ref">{`父节点 ${node.parent_node_id}`}</span>
           ) : null}
+          {/* #69: the visual indent caps at 6 levels (--depth), so deeper
+              hierarchies pile up at the same offset and cannot be told apart;
+              an L-level tag restores the true depth information. */}
+          {depth >= 4 ? (
+            <span className="node-meta-item node-depth-tag" title={`第 ${depth} 层`}>{`L${depth}`}</span>
+          ) : null}
           {activeLease && node.claimed_by ? (
             <span className="node-lease" title={`证明中 · ${node.claimed_by}`}>
               <b>证明中</b>

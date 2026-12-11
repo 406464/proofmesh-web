@@ -2487,6 +2487,12 @@ th {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* #69: true-depth tag for deep nodes (the indent caps at 6 levels). */
+.node-depth-tag {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  letter-spacing: 0.03em;
+}
 .node-lease {
   display: none;
   align-items: center;
