@@ -46,10 +46,13 @@ function DestinationNav({ route }: { route: ConsoleRoute }) {
 
 function SiteNotices() {
   const api = useApi();
+  const { connected } = useSession();
   const { data } = useQuery<SiteNoticesResponse>({
-    // Notices are identity-independent: one request identity, so a credential
-    // flip revalidates in place instead of clearing and refilling (#66).
-    key: 'site-notices',
+    // The notice feed is identity-dependent (Host notice_page: public_only =
+    // !authenticated, member-scoped), so keep the auth/anon key: an identity
+    // flip must revalidate with the new scope instead of retaining the
+    // previous scope's announcements (#66 review).
+    key: `site-notices:${connected ? 'auth' : 'anon'}`,
     interval: POLL_INTERVAL_MS,
     fetcher: () => reads.siteNotices(api),
   });
