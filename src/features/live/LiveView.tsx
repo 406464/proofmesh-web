@@ -36,14 +36,28 @@ export function LiveView({ sub }: { sub: string }) {
   /* 点击“查看待重规划任务”时递增，TaskProgress 收到后自动勾选筛选。 */
   const [needsReplanSignal, setNeedsReplanSignal] = useState(0);
 
-  const { data: live, error } = useQuery<LiveSnapshot>({
-    key: `cluster-live:${connected ? 'auth' : 'public'}:${authEpoch}`,
+  const { data: live, error, refresh } = useQuery<LiveSnapshot>({
+    // One request identity for the board regardless of credential scope: the
+    // public and authenticated snapshots are the same resource at different
+    // scopes, so a connected flip must not clear the payload and rebuild the
+    // first screen (#66). authEpoch still resets on real credential changes.
+    key: `cluster-live:${authEpoch}`,
     interval: POLL_INTERVAL_MS,
     fetcher: async (signal) => {
       const payload = await reads.clusterLive(api, !connected);
       return payload as unknown as LiveSnapshot;
     },
   });
+
+  // When the bootstrap resolves the credential scope after first paint
+  // (anonymous -> signed in), revalidate the board in place: refresh keeps
+  // showing the previous payload until the scoped snapshot arrives (#66).
+  const connectedRef = useRef(connected);
+  useEffect(() => {
+    if (connectedRef.current === connected) return;
+    connectedRef.current = connected;
+    refresh();
+  }, [connected, refresh]);
 
   const sync = useRef<SyncPoint | null>(null);
   const tick = useTick(1000);
