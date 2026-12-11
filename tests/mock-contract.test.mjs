@@ -8,32 +8,54 @@
 import { createHash } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const mockProcesses = new Set();
+const suiteCleanups = [];
 let base;
 let legacyBase;
 
-async function startMockServer(extraEnv = {}) {
+function startMockServer(extraEnv = {}, registerCleanup = (stop) => suiteCleanups.push(stop)) {
   const proc = fork(resolve(ROOT, 'mock/server.mjs'), ['--port', '0'], {
     cwd: ROOT,
     env: { ...process.env, ...extraEnv, MOCK_HOST: '127.0.0.1' },
     execArgv: [],
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   });
-  mockProcesses.add(proc);
-  proc.once('close', () => mockProcesses.delete(proc));
+  return mockServerOrigin(proc, registerCleanup);
+}
+
+async function mockServerOrigin(proc, registerCleanup) {
+  const closed = new Promise((done) => {
+    proc.once('close', (code, signal) => done({ code, signal }));
+  });
+  const stop = async () => {
+    if (!proc.killed && proc.exitCode === null && proc.signalCode === null) proc.kill();
+    await closed;
+  };
+  registerCleanup(stop);
+
+  const startup = new AbortController();
+  const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(6_000)]);
   try {
-    const [{ port }] = await once(proc, 'message', { signal: AbortSignal.timeout(6_000) });
+    const [{ port }] = await Promise.race([
+      once(proc, 'message', { signal }),
+      closed.then(({ code, signal }) => {
+        const reason = signal ? `signal ${signal}` : `exit code ${code}`;
+        throw new Error(`child exited with ${reason} before publishing its listening port`);
+      }),
+    ]);
     assert.ok(Number.isInteger(port) && port > 0, 'mock must report its assigned port');
     return `http://127.0.0.1:${port}`;
   } catch (cause) {
-    proc.kill();
-    throw new Error('mock server did not report a listening port', { cause });
+    await stop();
+    const reason = cause.name === 'AbortError' ? 'timed out waiting for a listening port' : cause.message;
+    throw new Error(`Mock server startup failed: ${reason}`, { cause });
+  } finally {
+    startup.abort();
   }
 }
 
@@ -58,11 +80,18 @@ before(async () => {
 });
 
 after(async () => {
-  await Promise.all([...mockProcesses].map(async (proc) => {
-    const closed = once(proc, 'close');
-    proc.kill();
-    await closed;
-  }));
+  await Promise.all(suiteCleanups.map((stop) => stop()));
+});
+
+it('reports a mock child exiting before it publishes its port', async (t) => {
+  const proc = spawn(process.execPath, ['-e', 'process.exit(23)'], {
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  await assert.rejects(
+    mockServerOrigin(proc, (stop) => t.after(stop)),
+    /exit code 23 before publishing its listening port/,
+  );
+  assert.equal(proc.exitCode, 23);
 });
 
 describe('bootstrap & public reads', () => {
@@ -160,9 +189,9 @@ describe('bootstrap & public reads', () => {
     assert.equal('planner_can_approve_replan' in legacy, false);
   });
 
-  it('keeps the deployment-level switch behind the renamed field', async () => {
+  it('keeps the deployment-level switch behind the renamed field', async (t) => {
     /* MOCK_REPLAN_APPROVAL=host（审批在 Host 侧）时，新字段名同样要如实降为 false。 */
-    const hostBase = await startMockServer({ MOCK_REPLAN_APPROVAL: 'host' });
+    const hostBase = await startMockServer({ MOCK_REPLAN_APPROVAL: 'host' }, (stop) => t.after(stop));
     const response = await fetch(`${hostBase}/api/health`, {
       headers: { Authorization: 'Bearer dev-admin' },
     });
@@ -544,10 +573,11 @@ describe('itemized multi-role contract acceptance (#1)', () => {
     assert.equal(manifest.files['client.pyz'].size, pyzBytes.length);
   });
 
-  it('verifies OAuth redirects (enabled mode) and GitHub-disabled headless fallback (disabled mode)', async () => {
+  it('verifies OAuth redirects (enabled mode) and GitHub-disabled headless fallback (disabled mode)', async (t) => {
+    const registerCleanup = (stop) => t.after(stop);
     const [enabledBase, disabledBase] = await Promise.all([
-      startMockServer({ MOCK_GITHUB_MODE: 'enabled' }),
-      startMockServer({ MOCK_GITHUB_MODE: 'disabled', MOCK_DISABLE_BOOTSTRAP: '1' }),
+      startMockServer({ MOCK_GITHUB_MODE: 'enabled' }, registerCleanup),
+      startMockServer({ MOCK_GITHUB_MODE: 'disabled', MOCK_DISABLE_BOOTSTRAP: '1' }, registerCleanup),
     ]);
     // GitHub-enabled OAuth start (303) & callback (303 -> /auth/github/account#welcome + 403 on bad state)
     const startRes = await fetch(`${enabledBase}/auth/github/start`, { redirect: 'manual' });
