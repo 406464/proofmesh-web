@@ -31,7 +31,17 @@ export function MergedProofTab({ task }: MergedProofTabProps) {
 
   const { data, error, loading, refresh } = useQuery<MergedProof>({
     key: `wb-merged:${task.task_id}:${authEpoch}`,
-    fetcher: (signal) => reads.taskMerged(client, task.task_id, signal),
+    fetcher: async (signal) => {
+      try {
+        return await reads.taskMerged(client, task.task_id, signal);
+      } catch (error) {
+        // Some Hosts expose the planner source only on the full task overview.
+        if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+        const full = await reads.task(client, task.task_id, signal);
+        if (!('merged_source' in full)) throw error;
+        return full;
+      }
+    },
   });
 
   const forbidden = error instanceof ApiError && error.status === 403;

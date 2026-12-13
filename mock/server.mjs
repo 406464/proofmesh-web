@@ -1399,7 +1399,15 @@ function getModelTiers(ctx) {
 function getClusterLive(ctx) {
   const publicRequested = ctx.url.searchParams.get('public') !== '0';
   if (!ctx.me && (!publicRequested || !MOCK_PUBLIC_DASHBOARD)) fail(401, 'bearer token required');
-  return send(ctx, 200, clusterSnapshot(ctx.me));
+  const snapshot = clusterSnapshot(ctx.me);
+  if (ctx.url.searchParams.get('view') === 'online') {
+    const { total_nodes, window_seconds } = snapshot.online;
+    return send(ctx, 200, { online: { total_nodes, window_seconds } });
+  }
+  const omit = (ctx.url.searchParams.get('omit') || '').split(',');
+  if (omit.includes('leaderboards')) delete snapshot.leaderboards;
+  if (omit.includes('tasks_summary')) delete snapshot.tasks_summary;
+  return send(ctx, 200, snapshot);
 }
 
 function getLeaderboard(ctx) {
@@ -1667,7 +1675,9 @@ function createTask(ctx, { catalogue }) {
 
 function getTaskOverview(ctx) {
   const me = requireTasksRead(ctx);
-  return send(ctx, 200, taskOverview(requireTask(ctx.params[0]), me));
+  const task = taskOverview(requireTask(ctx.params[0]), me);
+  if (ctx.url.searchParams.get('include_proofs') === '0') delete task.merged_source;
+  return send(ctx, 200, task);
 }
 
 function getMerged(ctx) {

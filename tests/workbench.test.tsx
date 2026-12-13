@@ -247,7 +247,7 @@ function authRoutes(
     'GET /api/web/bootstrap': { body: { github_enabled: false, tokenless_workbench: false } },
     'GET /api/health': { body: healthMap[role] },
     'GET /api/tasks': { body: SAMPLE_TASKS },
-    'GET /api/tasks/L-deep-tree-069': { body: makeDeepTaskDetail() },
+    'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: makeDeepTaskDetail() },
     ...extra,
   };
 }
@@ -311,7 +311,7 @@ describe('WorkbenchPage · task directory & creation', () => {
     const { calls } = mockHost(
       authRoutes('admin', {
         'POST /api/tasks': { status: 201, body: createdTask },
-        'GET /api/tasks/L-new-demo': { body: createdTask },
+        'GET /api/tasks/L-new-demo?include_proofs=0': { body: createdTask },
       }),
     );
 
@@ -624,6 +624,20 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
 });
 
 describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, explorations, verifications, draft, toolkit)', () => {
+  it('loads planner source only when opening the proof tab on an overview-only Host', async () => {
+    writeStoredToken('tok-admin');
+    const full = '/api/tasks/L-deep-tree-069';
+    const { calls } = mockHost(authRoutes('admin', {
+      [full]: { body: { ...makeDeepTaskDetail(), merged_source: 'example : True := trivial' } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    const tab = await screen.findByRole('tab', { name: /合并证明/ });
+    expect(calls.some((call) => call.path === full)).toBe(false);
+    fireEvent.click(tab);
+    expect(await screen.findByRole('button', { name: '下载 .lean' })).toBeInTheDocument();
+    expect(calls.filter((call) => call.path === full)).toHaveLength(1);
+  });
+
   it('renders merged proof with LeanCode & download, and handles 403 calmly', async () => {
     writeStoredToken('tok-admin');
     mockHost(
@@ -778,7 +792,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
         body: { ok: true, role: 'planner', roles: ['planner'], member_id: 'lin', planner_can_approve_replan: false },
       },
       'GET /api/tasks': { body: SAMPLE_TASKS },
-      'GET /api/tasks/L-deep-tree-069': { body: makeDeepTaskDetail() },
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: makeDeepTaskDetail() },
     });
 
     renderWorkbench('/workbench/L-deep-tree-069');

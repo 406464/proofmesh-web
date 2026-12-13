@@ -9,7 +9,8 @@ function host(extra: Record<string, Route> = {}) {
     'GET /api/web/bootstrap': { status: 401, body: {} },
     '/api/runtime': { body: { github_login: true, version: '3.0.0' } },
     '/auth/github/session': { body: { login: null, bound: false } },
-    '/api/cluster/live?public=1': { body: sampleSnapshot() },
+    '/api/cluster/live?public=1&view=online': { body: sampleSnapshot() },
+    '/api/cluster/live?public=1&omit=leaderboards': { body: sampleSnapshot() },
     '/client-bundle.json': { status: 404, body: { error: 'not hosted' } },
     'POST /auth/github/account': { status: 403, body: { error: 'GitHub session expired' } },
     ...extra,
@@ -59,10 +60,10 @@ describe('routes', () => {
     const { calls } = host({
       '/api/runtime': { body: { github_login: false, auth_required: false } },
       '/api/tasks': { body: [] },
-      '/api/tasks/percent%25': { status: 404, body: { error: 'unknown task' } },
+      '/api/tasks/percent%25?include_proofs=0': { status: 404, body: { error: 'unknown task' } },
     });
     renderAt('/workbench/percent%25');
-    await waitFor(() => expect(calls.some((call) => call.path === '/api/tasks/percent%25')).toBe(true));
+    await waitFor(() => expect(calls.some((call) => call.path === '/api/tasks/percent%25?include_proofs=0')).toBe(true));
   });
 
   it('redirects legacy /#workbench and /#workbench/<task> bookmarks into /workbench', async () => {
@@ -170,7 +171,8 @@ describe('routes', () => {
         },
       },
       '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } },
-      '/api/cluster/live': { body: sampleSnapshot() },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
     });
     renderAt('/monitor');
     const nav = screen.getByRole('navigation', { name: '主导航' });
@@ -196,8 +198,10 @@ describe('routes', () => {
         },
       },
       '/api/health': { body: { ok: true, role: 'admin', roles: ['admin', 'planner'], member_id: 'ada' } },
-      '/api/cluster/live': { body: sampleSnapshot() },
-      '/api/cluster/live?public=1': { body: sampleSnapshot() },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
+      '/api/cluster/live?public=1&view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?public=1&omit=leaderboards': { body: sampleSnapshot() },
       '/api/admin/overview': {
         body: {
           config: { metacognition: false, reload_status: 'idle', persistent: {}, controls: [], deployment: [] },

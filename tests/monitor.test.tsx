@@ -13,7 +13,9 @@ function anonymousHost(live: { status?: number; body?: unknown }, extra: Record<
     'GET /api/web/bootstrap': { status: 401, body: {} },
     '/api/runtime': { body: { github_login: true } },
     '/auth/github/session': { body: { login: null, bound: false } },
-    '/api/cluster/live?public=1': live,
+    '/api/cluster/live?public=1&omit=leaderboards': live,
+    '/api/cluster/live?public=1&omit=tasks_summary': live,
+    '/api/cluster/live?public=1&omit=tasks_summary%2Cleaderboards': live,
     ...extra,
   };
 }
@@ -29,8 +31,12 @@ function authenticatedHost(live: { status?: number; body?: unknown }, extra: Rec
       },
     },
     '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } },
-    '/api/cluster/live?public=1': live,
-    '/api/cluster/live': live,
+    '/api/cluster/live?public=1&omit=leaderboards': live,
+    '/api/cluster/live?public=1&omit=tasks_summary': live,
+    '/api/cluster/live?public=1&omit=tasks_summary%2Cleaderboards': live,
+    '/api/cluster/live?omit=leaderboards': live,
+    '/api/cluster/live?omit=tasks_summary': live,
+    '/api/cluster/live?omit=tasks_summary%2Cleaderboards': live,
     ...extra,
   };
 }

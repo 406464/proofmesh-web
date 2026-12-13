@@ -78,7 +78,7 @@ export function WorkbenchPage() {
   const taskQuery = useQuery<TaskDetail>({
     key: canLoadWorkbench && taskId ? `wb-task:${taskId}:${session.authEpoch}` : null,
     enabled: canLoadWorkbench && Boolean(taskId),
-    fetcher: (signal) => reads.task(session.client, taskId!, signal),
+    fetcher: (signal) => reads.taskSummary(session.client, taskId!, signal),
   });
 
   const tasks = tasksQuery.data ?? [];

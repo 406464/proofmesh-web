@@ -21,12 +21,19 @@ import '@/styles/monitor-join.css';
 
 export { alertLabel, parseMonitorTab, taskStatusCounts, type MonitorTab };
 
+const liveViews = {
+  overview: 'tasks',
+  tasks: 'tasks',
+  models: 'summary',
+  leaderboard: 'rankings',
+} as const;
+
 export function MonitorPage() {
-  const { data, error, refresh } = useLiveSnapshot();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabsId = useId();
 
   const activeTab = parseMonitorTab(searchParams.get('tab'));
+  const { data, error, refresh } = useLiveSnapshot(liveViews[activeTab]);
 
   useEffect(() => {
     document.title = '集群监控 · ProofMesh';
