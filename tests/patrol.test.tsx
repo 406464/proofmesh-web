@@ -38,7 +38,7 @@ function makeCandidate(over: Partial<PatrolCandidate> = {}): PatrolCandidate {
     node_id: '',
     status_class: 'goldbach_proved',
     statement: 'theorem erdos_p953_area : area_bound R := by exact classical.area_bound',
-    merged_source: 'proofs/erdos_p953.lean',
+    has_merged_source: true,
     merge_version: 2,
     depends_on: [],
     first_seen_at: 1733900000,
@@ -59,7 +59,7 @@ const SAMPLE_CANDIDATES: PatrolCandidate[] = [
     task_id: 'L-gamma',
     status_class: 'preflight_passed',
     statement: 'theorem gamma_case : gamma := by exact trivial',
-    merged_source: null,
+    has_merged_source: false,
     merge_version: null,
     review_state: 'reviewed',
     seen_count: 3,
@@ -84,12 +84,13 @@ const SAMPLE_DIGEST: PatrolDigest = {
 };
 
 function patrolRoutes(
-  role: 'admin' | 'verifier',
+  role: 'admin' | 'verifier' | 'prover',
   extra: Record<string, MockRoute> = {},
 ): Record<string, MockRoute> {
   const healthMap = {
     admin: { ok: true, role: 'admin', roles: ['admin', 'planner'], member_id: 'ada' },
     verifier: { ok: true, role: 'verifier', roles: ['verifier'], member_id: 'vera' },
+    prover: { ok: true, role: 'prover', roles: ['prover'], member_id: 'ada' },
   };
   return {
     'GET /api/web/bootstrap': { body: { github_enabled: false, tokenless_workbench: false } },
@@ -109,9 +110,9 @@ afterEach(() => {
 
 describe('PatrolPage · queue rendering', () => {
   it('renders candidates in Host order with status and review badges', async () => {
-    writeStoredToken('tok-verifier');
+    writeStoredToken('tok-prover');
     mockHost(
-      patrolRoutes('verifier', {
+      patrolRoutes('prover', {
         'GET /api/patrol/candidates': { body: SAMPLE_CANDIDATES },
         'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
       }),
@@ -134,9 +135,9 @@ describe('PatrolPage · queue rendering', () => {
   });
 
   it('renders digest counts, alert count and status upgrades', async () => {
-    writeStoredToken('tok-verifier');
+    writeStoredToken('tok-prover');
     mockHost(
-      patrolRoutes('verifier', {
+      patrolRoutes('prover', {
         'GET /api/patrol/candidates': { body: SAMPLE_CANDIDATES },
         'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
       }),
@@ -151,13 +152,58 @@ describe('PatrolPage · queue rendering', () => {
     expect(within(panel).getByText(/预检通过 → 已合并/)).toBeInTheDocument();
     expect(within(panel).getByText(/新增高影响提醒 1 条/)).toBeInTheDocument();
   });
+
+  it('forwards the filter dropdowns as queue query params', async () => {
+    // #99 review round 2 (non-blocking): pin that the dropdowns actually
+    // reach the wire as review_state / status_class query params.
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(
+      patrolRoutes('prover', {
+        'GET /api/patrol/candidates': { body: SAMPLE_CANDIDATES },
+        'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
+      }),
+    );
+
+    renderPatrol();
+    await screen.findByText('L-gamma');
+    fireEvent.change(screen.getByLabelText(/审阅状态/), { target: { value: 'reviewed' } });
+    fireEvent.change(screen.getByLabelText(/状态类别/), { target: { value: 'merged' } });
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.method === 'GET' &&
+            call.path.startsWith('/api/patrol/candidates?') &&
+            call.path.includes('review_state=reviewed') &&
+            call.path.includes('status_class=merged'),
+        ),
+      ).toBe(true);
+    });
+  });
 });
 
 describe('PatrolPage · role boundaries', () => {
-  it('hides review and run controls for verifier-only credentials', async () => {
+  it('shows a role notice and fires no queue queries for verifier-only credentials', async () => {
+    // #99 review round 2: the Host answers 403 to verifier-only reads, so the
+    // page must show a clean role notice instead of firing doomed requests.
     writeStoredToken('tok-verifier');
-    mockHost(
+    const { calls } = mockHost(
       patrolRoutes('verifier', {
+        'GET /api/patrol/candidates': { body: SAMPLE_CANDIDATES },
+        'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
+      }),
+    );
+
+    renderPatrol();
+    expect(await screen.findByText(/不对验证者专属凭据开放/)).toBeInTheDocument();
+    expect(screen.queryByText('L-gamma')).toBeNull();
+    expect(calls.some((call) => call.path.startsWith('/api/patrol/'))).toBe(false);
+  });
+
+  it('hides review and run controls for prover members', async () => {
+    writeStoredToken('tok-prover');
+    mockHost(
+      patrolRoutes('prover', {
         'GET /api/patrol/candidates': { body: SAMPLE_CANDIDATES },
         'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
       }),
@@ -240,13 +286,43 @@ describe('PatrolPage · review flow', () => {
     ).toBeInTheDocument();
     expect(calls.some((call) => call.method === 'POST' && call.path === '/api/patrol/run')).toBe(true);
   });
+
+  it('submits a real conclusion when the dialog opens on a pending candidate', async () => {
+    // #99 review round 2 regression: 'pending' is not reviewable — the dialog
+    // must default to a real option and never post 'pending'.
+    writeStoredToken('tok-admin');
+    const { calls } = mockHost(
+      patrolRoutes('admin', {
+        'GET /api/patrol/candidates': { body: [makeCandidate({ review_state: 'pending' })] },
+        'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
+        'POST /api/patrol/candidates/review': {
+          body: { ok: true, task_id: 'L-alpha', node_id: '', review_state: 'reviewed', reviewed_at: 1734000100 },
+        },
+      }),
+    );
+
+    renderPatrol();
+    fireEvent.click(await screen.findByRole('button', { name: '记录审阅' }));
+    expect(screen.getByLabelText('审阅结论')).toHaveValue('reviewed');
+    fireEvent.click(screen.getByRole('button', { name: '记录结论' }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.method === 'POST' &&
+            call.path === '/api/patrol/candidates/review' &&
+            (call.body as { state?: string }).state === 'reviewed',
+        ),
+      ).toBe(true);
+    });
+  });
 });
 
 describe('PatrolPage · degraded Host', () => {
-  it('shows an empty state when the patrol route group is not enabled (404)', async () => {
-    writeStoredToken('tok-verifier');
+  it('shows an empty state and hides the run button when the route group is off (404)', async () => {
+    writeStoredToken('tok-admin');
     mockHost(
-      patrolRoutes('verifier', {
+      patrolRoutes('admin', {
         'GET /api/patrol/candidates': { status: 404, body: { error: 'not found' } },
         'GET /api/patrol/digest': { status: 404, body: { error: 'not found' } },
       }),
@@ -255,12 +331,14 @@ describe('PatrolPage · degraded Host', () => {
     renderPatrol();
     expect(await screen.findByText('巡检路由未启用')).toBeInTheDocument();
     expect(screen.queryByText(/队列加载失败/)).not.toBeInTheDocument();
+    // #99 review round 2: no run button while the route group is off.
+    expect(screen.queryByRole('button', { name: '立即巡检' })).not.toBeInTheDocument();
   });
 
   it('shows the same empty state on 503 while the Host is unwired', async () => {
-    writeStoredToken('tok-verifier');
+    writeStoredToken('tok-prover');
     mockHost(
-      patrolRoutes('verifier', {
+      patrolRoutes('prover', {
         'GET /api/patrol/candidates': { status: 503, body: { error: 'unavailable' } },
         'GET /api/patrol/digest': { status: 503, body: { error: 'unavailable' } },
       }),
@@ -274,20 +352,22 @@ describe('PatrolPage · degraded Host', () => {
 describe('PatrolPage · auth gate and state isolation (#99 review)', () => {
   it('shows a sign-in prompt for anonymous visitors without error or empty state', async () => {
     // No stored token: session.connected stays false, so the page must not
-    // render a 401 error notice or the empty-state card alongside anything.
-    mockHost(patrolRoutes('verifier'));
+    // render a 401 error notice or the empty-state card alongside anything,
+    // and it must fire no patrol requests at all (#99 review round 2).
+    const { calls } = mockHost(patrolRoutes('verifier'));
     renderPatrol();
     await waitFor(() => {
       expect(screen.getByText('需要登录')).toBeInTheDocument();
     });
     expect(screen.queryByText(/队列加载失败/)).toBeNull();
     expect(screen.queryByText(/暂无巡检候选/)).toBeNull();
+    expect(calls.some((call) => call.path.startsWith('/api/patrol/'))).toBe(false);
   });
 
   it('keeps the error notice and the empty state mutually exclusive', async () => {
-    writeStoredToken('tok-verifier');
+    writeStoredToken('tok-prover');
     mockHost(
-      patrolRoutes('verifier', {
+      patrolRoutes('prover', {
         'GET /api/patrol/candidates': { status: 500, body: { error: 'boom' } },
         'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
       }),

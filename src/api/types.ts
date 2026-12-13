@@ -1106,7 +1106,8 @@ export interface PatrolCandidate {
   node_id: string;
   status_class: PatrolStatusClass;
   statement: string;
-  merged_source: string | null;
+  /** #687 contract: raw merged source never leaves the controlled routes. */
+  has_merged_source: boolean;
   merge_version: number | null;
   depends_on: string[];
   first_seen_at: number;

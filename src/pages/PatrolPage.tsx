@@ -26,6 +26,7 @@ import {
   patrolReviewInfo,
   patrolStatusInfo,
 } from '@/features/patrol/patrol-meta';
+import { isVerifierOnlyRoles } from '@/features/workbench/utils';
 import '@/styles/patrol.css';
 
 const DIGEST_ORDER = [
@@ -43,13 +44,23 @@ export function PatrolPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [reviewTarget, setReviewTarget] = useState<PatrolCandidate | null>(null);
   const [running, setRunning] = useState(false);
+  // #99 review round 2: the Host answers 403 to verifier-only credentials on
+  // the patrol reads (same boundary as the task queue), so those callers must
+  // not fire the queries at all — they get a role notice instead of an error.
+  // bootstrapReady holds the gate until /api/health has resolved the roles,
+  // so no request fires in the gap before verifier-only roles are known.
+  const canRead =
+    session.bootstrapReady && session.connected && !isVerifierOnlyRoles(session.roles);
 
   useEffect(() => {
     document.title = '成果巡检 · ProofMesh';
   }, []);
 
   const candidatesQuery = useQuery<PatrolCandidate[]>({
-    key: `patrol-candidates:${session.authEpoch}:${reviewFilter}:${statusFilter}`,
+    key: canRead
+      ? `patrol-candidates:${session.authEpoch}:${reviewFilter}:${statusFilter}`
+      : null,
+    enabled: canRead,
     fetcher: (signal) =>
       reads.patrolCandidates(
         session.client,
@@ -62,7 +73,8 @@ export function PatrolPage() {
   });
 
   const digestQuery = useQuery<PatrolDigest>({
-    key: `patrol-digest:${session.authEpoch}`,
+    key: canRead ? `patrol-digest:${session.authEpoch}` : null,
+    enabled: canRead,
     fetcher: (signal) => reads.patrolDigest(session.client, signal),
   });
 
@@ -76,6 +88,9 @@ export function PatrolPage() {
   };
 
   const runPatrol = async () => {
+    // #99 review round 2: re-entry guard before React re-renders the disabled
+    // button, so a fast double click cannot stack two runs.
+    if (running) return;
     setRunning(true);
     try {
       const report = await commands.patrolRun(session.client);
@@ -109,11 +124,28 @@ export function PatrolPage() {
     );
   }
 
+  // #99 review round 2: verifier-only credentials are refused server-side
+  // (403), so show a clean role-boundary notice instead of an error storm.
+  if (isVerifierOnlyRoles(session.roles)) {
+    return (
+      <div className="patrol">
+        <div className="page-head">
+          <h1>成果巡检</h1>
+        </div>
+        <div className="card patrol-empty" role="status">
+          <h2>角色不可用</h2>
+          <p>成果巡检队列不对验证者专属凭据开放（与任务读取同界）。如需查阅，请换用具备其他角色的成员凭据。</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="patrol">
       <div className="page-head">
         <h1>成果巡检</h1>
-        {session.isPlanner ? (
+        {/* #99 review round 2: no run button while the route group is off. */}
+        {session.isPlanner && !unavailable ? (
           <button
             type="button"
             className="button button-small button-primary"
@@ -139,8 +171,9 @@ export function PatrolPage() {
 
           <div className="patrol-filters">
             <label className="field">
-              审阅状态
+              <span className="field-label">审阅状态</span>
               <select
+                className="select"
                 value={reviewFilter}
                 onChange={(event) => setReviewFilter(event.target.value)}
               >
@@ -153,8 +186,9 @@ export function PatrolPage() {
               </select>
             </label>
             <label className="field">
-              状态类别
+              <span className="field-label">状态类别</span>
               <select
+                className="select"
                 value={statusFilter}
                 onChange={(event) => setStatusFilter(event.target.value)}
               >

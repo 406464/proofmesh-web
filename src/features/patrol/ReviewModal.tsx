@@ -25,14 +25,23 @@ export function ReviewModal({
 }) {
   const session = useSession();
   const toast = useToast();
-  // #99 review: the dialog opens on the candidate's current conclusion,
-  // not a hardcoded default that would silently reset it.
-  const [state, setState] = useState<PatrolReviewState>(candidate.review_state);
+  // #99 review: the dialog opens on the candidate's current conclusion.
+  // 'pending' is not a reviewable option, so an unreviewed candidate defaults
+  // to 'reviewed' — otherwise the select shows no matching option and
+  // submitting would silently post the unusable 'pending' state.
+  const [state, setState] = useState<PatrolReviewState>(
+    PATROL_REVIEW_CHOICES.includes(candidate.review_state)
+      ? candidate.review_state
+      : 'reviewed',
+  );
   const [note, setNote] = useState(candidate.review_note || '');
   const [busy, setBusy] = useState(false);
   const current = patrolReviewInfo(candidate.review_state);
 
   const submit = async () => {
+    // #99 review round 2: re-entry guard before React re-renders the disabled
+    // button; a fast double click must not post the review twice.
+    if (busy) return;
     setBusy(true);
     try {
       await commands.patrolReview(session.client, {
@@ -76,12 +85,14 @@ export function ReviewModal({
         </>
       }
     >
-      <div className="form-grid">
+      {/* #99 review round 2: .stack instead of the two-column .form-grid, so
+          the hint paragraph keeps full width and no field needs field-wide. */}
+      <div className="stack">
         <p className="field-hint">
           当前状态：{current.label}。结论只对巡检队列生效，后续摘要会尊重它，不再重复提醒。
         </p>
-        <div className="field field-wide">
-          <label htmlFor="patrol-review-state">审阅结论</label>
+        <div className="field">
+          <label className="field-label" htmlFor="patrol-review-state">审阅结论</label>
           <select
             className="select"
             id="patrol-review-state"
@@ -96,8 +107,8 @@ export function ReviewModal({
             ))}
           </select>
         </div>
-        <div className="field field-wide">
-          <label htmlFor="patrol-review-note">备注（可选）</label>
+        <div className="field">
+          <label className="field-label" htmlFor="patrol-review-note">备注（可选）</label>
           <textarea
             className="textarea"
             id="patrol-review-note"
