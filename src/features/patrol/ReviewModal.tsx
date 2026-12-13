@@ -25,7 +25,9 @@ export function ReviewModal({
 }) {
   const session = useSession();
   const toast = useToast();
-  const [state, setState] = useState<PatrolReviewState>('reviewed');
+  // #99 review: the dialog opens on the candidate's current conclusion,
+  // not a hardcoded default that would silently reset it.
+  const [state, setState] = useState<PatrolReviewState>(candidate.review_state);
   const [note, setNote] = useState(candidate.review_note || '');
   const [busy, setBusy] = useState(false);
   const current = patrolReviewInfo(candidate.review_state);
@@ -52,7 +54,11 @@ export function ReviewModal({
   return (
     <Modal
       open
-      onClose={onClose}
+      // #99 review: mask/Esc close is blocked while a submit is in flight so
+      // the refresh callback cannot race an unmounted dialog.
+      onClose={() => {
+        if (!busy) onClose();
+      }}
       title={`记录审阅结论 · ${candidate.task_id}${candidate.node_id ? ` / ${candidate.node_id}` : ''}`}
       footer={
         <>
@@ -74,9 +80,10 @@ export function ReviewModal({
         <p className="field-hint">
           当前状态：{current.label}。结论只对巡检队列生效，后续摘要会尊重它，不再重复提醒。
         </p>
-        <div className="field">
+        <div className="field field-wide">
           <label htmlFor="patrol-review-state">审阅结论</label>
           <select
+            className="select"
             id="patrol-review-state"
             value={state}
             onChange={(event) => setState(event.target.value as PatrolReviewState)}
@@ -89,9 +96,10 @@ export function ReviewModal({
             ))}
           </select>
         </div>
-        <div className="field">
+        <div className="field field-wide">
           <label htmlFor="patrol-review-note">备注（可选）</label>
           <textarea
+            className="textarea"
             id="patrol-review-note"
             value={note}
             onChange={(event) => setNote(event.target.value)}

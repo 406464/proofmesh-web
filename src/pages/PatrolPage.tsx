@@ -92,6 +92,23 @@ export function PatrolPage() {
     }
   };
 
+  // The patrol surface is authenticated-only (#99 review): anonymous
+  // visitors get a sign-in prompt instead of a request that 401s and a
+  // simultaneously rendered error and empty state.
+  if (!session.connected) {
+    return (
+      <div className="patrol">
+        <div className="page-head">
+          <h1>成果巡检</h1>
+        </div>
+        <div className="card patrol-empty" role="status">
+          <h2>需要登录</h2>
+          <p>成果巡检队列仅对已认证成员开放。请先登录后再回到本页。</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="patrol">
       <div className="page-head">
@@ -157,7 +174,10 @@ export function PatrolPage() {
             </p>
           ) : null}
 
-          {candidates.length === 0 && !candidatesQuery.loading ? (
+          {candidates.length === 0 &&
+          !candidatesQuery.loading &&
+          !candidatesQuery.error &&
+          !unavailable ? (
             <div className="card patrol-empty" role="status">
               <p>暂无巡检候选。运行一次巡检或稍后再来。</p>
             </div>

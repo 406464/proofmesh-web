@@ -270,3 +270,45 @@ describe('PatrolPage · degraded Host', () => {
     expect(await screen.findByText('巡检路由未启用')).toBeInTheDocument();
   });
 });
+
+describe('PatrolPage · auth gate and state isolation (#99 review)', () => {
+  it('shows a sign-in prompt for anonymous visitors without error or empty state', async () => {
+    // No stored token: session.connected stays false, so the page must not
+    // render a 401 error notice or the empty-state card alongside anything.
+    mockHost(patrolRoutes('verifier'));
+    renderPatrol();
+    await waitFor(() => {
+      expect(screen.getByText('需要登录')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/队列加载失败/)).toBeNull();
+    expect(screen.queryByText(/暂无巡检候选/)).toBeNull();
+  });
+
+  it('keeps the error notice and the empty state mutually exclusive', async () => {
+    writeStoredToken('tok-verifier');
+    mockHost(
+      patrolRoutes('verifier', {
+        'GET /api/patrol/candidates': { status: 500, body: { error: 'boom' } },
+        'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
+      }),
+    );
+    renderPatrol();
+    expect(await screen.findByText(/队列加载失败/)).toBeInTheDocument();
+    expect(screen.queryByText(/暂无巡检候选/)).toBeNull();
+  });
+
+  it('opens the review dialog on the candidate current state, not a reset default', async () => {
+    writeStoredToken('tok-admin');
+    mockHost(
+      patrolRoutes('admin', {
+        'GET /api/patrol/candidates': {
+          body: [makeCandidate({ task_id: 'L-need', review_state: 'needs_recheck' })],
+        },
+        'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
+      }),
+    );
+    renderPatrol();
+    fireEvent.click(await screen.findByRole('button', { name: '记录审阅' }));
+    expect(screen.getByLabelText('审阅结论')).toHaveValue('needs_recheck');
+  });
+});
