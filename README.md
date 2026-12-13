@@ -10,7 +10,7 @@ React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Ho
 | `/` | 极简首页：项目说明、按系统切换的一键安装命令、QQ 社群、在线参与人数 |
 | `/welcome` | 公开新手指南，含角色、接入步骤、常见问题与文档。顶栏帮助在新标签页打开，首次提示可关闭。 |
 | `/monitor` | 集群监控（`?tab=overview\|tasks\|models\|leaderboard`）：集群总览、任务进度、模型分级与派发队列、排行榜与动态（公开态仅展示聚合脱敏数据） |
-| `/workbench`、`/workbench/:taskId` | 证明工作台：任务目录与创建、证明树（视觉缩进封顶 4 级，兼容深度 ≥ 8 树）、节点详检与 6 项操控、合并证明、笔记与公告、提案与策略、探索工单采纳、MCP 草稿验证、工具库检索 |
+| `/workbench`、`/workbench/:taskId` | 证明工作台：任务目录与创建、证明树（视觉缩进封顶 4 级，兼容深度 ≥ 8 树）、节点详检与 6 项操控、合并证明、笔记与公告（Markdown/LaTeX 预览）、提案与策略、探索工单采纳、MCP 草稿验证、工具库检索 |
 | `/join`、`/join/form` | 接入指南：一键安装与制品校验、容器化 Verifier 节点注册（`worker enroll` + `deploy/verifier/.env`）、邀请码兑换（`#invite?code=`）、官方社群 |
 | `/auth/github/account`、`/account` | 个人中心（GitHub OAuth 落地 `#welcome` 与成员令牌双模式）：账号摘要、积分来源、并行 Agent 控制与撤销、设备撤销、旧令牌防回显绑定与邀请加入 |
 | `/admin` | 管理员控制台（`?tab=overview\|access\|config\|verifiers\|github\|goldbach`，具名管理员和 Host 管理令牌可见）：运维与维护模式、邀请/令牌治理、公告与乐观锁配置、验证节点健康与冷静期、GitHub 团队审批、Goldbach 同步目录 |
@@ -78,7 +78,8 @@ tests/                   单元测试、全页面集成测试与 mock 契约测�
 
 ## 配置与安全
 
-- **社群**：`src/config/site.ts` 的 `community`。QQ 群号取自 ProofMesh 主仓 README「联系我们与支持」；二维码 `src/assets/qq-group-qr.png` 随构建同源发布（部署 CSP 仅允许 `img-src 'self' data:`）。
+- **社群**：QQ 群号和链接配置在 `src/config/site.ts` 的 `community` 中。二维码使用内置的 `src/assets/qq-group-qr-standardized.svg`。
+- **GitHub 头像**：部署示例的 `img-src` 允许同源、数据图片、`https://github.com` 和 `https://avatars.githubusercontent.com`。头像加载失败时显示用户名首字母。
 - **品牌**：`src/assets/proofmesh-logo.png` 与 `public/favicon.png` 取自 ProofMesh-org 官方标志。
 - **安装命令**：优先使用 Host 公布的安装器地址（bootstrap `installer_origin`，或 `/api/runtime.client_artifacts_hosted` 时的同源地址），否则使用 `fallbackInstallerOrigin`；严格校验纯 `http(s)` 来源。
 - **页脚反馈**：页脚「问题反馈」链接为静态模板 URL（`SITE.feedbackUrl`），不拼接当前路由、查询串或凭据。

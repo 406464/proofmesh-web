@@ -5,6 +5,7 @@ import { errorMessage } from '@/api/client';
 import { commands, reads } from '@/api/endpoints';
 import type { TaskDetail, TaskNote, TaskNotesResponse } from '@/api/types';
 import { Badge, useToast } from '@/components/ui';
+import { MarkdownBody, MarkdownEditor } from '@/components/MarkdownPreview';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
 import {
@@ -37,6 +38,7 @@ export function NotesTab({ task, onJumpNode, onNotePosted }: NotesTabProps) {
   const [kind, setKind] = useState('proof_idea');
   const [nodeId, setNodeId] = useState('');
   const [content, setContent] = useState('');
+  const [editorRevision, setEditorRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -57,6 +59,7 @@ export function NotesTab({ task, onJumpNode, onNotePosted }: NotesTabProps) {
         content: trimmed,
       });
       setContent('');
+      setEditorRevision((value) => value + 1);
       setNodeId('');
       toast.show('笔记已发布', { tone: 'success' });
       refresh();
@@ -111,7 +114,7 @@ export function NotesTab({ task, onJumpNode, onNotePosted }: NotesTabProps) {
                     </div>
                     <time className="hint wb-mono">{formatTimestamp(note.created_at)}</time>
                   </div>
-                  <p className="wb-note-body">{note.content}</p>
+                  <MarkdownBody source={note.content} className="wb-note-body" />
                 </li>
               );
             })}
@@ -169,14 +172,16 @@ export function NotesTab({ task, onJumpNode, onNotePosted }: NotesTabProps) {
               <label className="field-label" htmlFor="wb-note-content">
                 内容 *
               </label>
-              <textarea
-                id="wb-note-content"
-                className="textarea"
+              <MarkdownEditor
+                key={editorRevision}
+                idPrefix="wb-note"
+                ariaLabel="笔记 Markdown 编辑"
+                textareaId="wb-note-content"
                 rows={5}
                 required
                 placeholder="记录证明思路、Mathlib 引理提示、阻塞点或协作广播…"
                 value={content}
-                onChange={(event) => setContent(event.target.value)}
+                onChange={setContent}
               />
             </div>
 

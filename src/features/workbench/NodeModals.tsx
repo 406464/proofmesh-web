@@ -13,6 +13,7 @@ import type {
   SetNodeDispatchResult,
 } from '@/api/types';
 import { Modal, useToast } from '@/components/ui';
+import { MarkdownEditor } from '@/components/MarkdownPreview';
 import { useSession } from '@/core/session';
 import { DISPATCH_PAUSE_CATEGORIES, parseListInput } from './utils';
 
@@ -76,6 +77,7 @@ export function GuidanceModal({
 
   return (
     <Modal
+      key={nodeId}
       open={open && Boolean(node)}
       onClose={onClose}
       title={node ? `数学指引 · ${node.node_id}` : '数学指引'}
@@ -118,14 +120,15 @@ export function GuidanceModal({
           <label className="field-label" htmlFor="wb-guidance-input">
             权威数学指引（Planner Guidance）
           </label>
-          <textarea
-            ref={textareaRef}
-            id="wb-guidance-input"
-            className="textarea"
+          <MarkdownEditor
+            idPrefix="wb-guidance"
+            ariaLabel="数学指引编辑"
+            textareaId="wb-guidance-input"
+            textareaRef={textareaRef}
             rows={6}
             placeholder="输入给 Prover 的关键引理、拆解策略或避坑提示（留空并保存可清除指引）…"
             value={guidance}
-            onChange={(event) => setGuidance(event.target.value)}
+            onChange={setGuidance}
           />
           <span className="field-hint">
             限 4096 字节（当前 {utf8ByteLength(guidance)} 字节）。此指引会作为权威提示展示给认领该节点的 Prover。
