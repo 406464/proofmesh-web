@@ -47,6 +47,11 @@ import type {
   NodeAction,
   NodeActionBodies,
   NodeActionResults,
+  PatrolCandidate,
+  PatrolDigest,
+  PatrolReviewBody,
+  PatrolReviewResponse,
+  PatrolRunReport,
   PostNoteBody,
   PostNoteResult,
   ProposalReviewBody,
@@ -145,6 +150,17 @@ export const paths = {
   taskPolicy: (taskId: string) => `${paths.task(taskId)}/policy`,
   mcp: () => '/mcp',
 
+  /* result patrol (#642 slice 3) */
+  patrolCandidates: (params: { review_state?: string; status_class?: string; limit?: number } = {}) =>
+    withQuery('/api/patrol/candidates', {
+      review_state: params.review_state,
+      status_class: params.status_class,
+      limit: params.limit,
+    }),
+  patrolDigest: () => '/api/patrol/digest',
+  patrolReview: () => '/api/patrol/candidates/review',
+  patrolRun: () => '/api/patrol/run',
+
   /* admin console */
   adminOverview: () => '/api/admin/overview',
   adminMaintenance: () => '/api/admin/maintenance',
@@ -227,6 +243,15 @@ export const reads = {
     signal?: Signal,
   ) => api.get<ExplorationFeed>(paths.taskExplorations(taskId, params), { signal }),
 
+  /* result patrol (#642 slice 3) */
+  patrolCandidates: (
+    api: Reader,
+    params: { review_state?: string; status_class?: string; limit?: number },
+    signal?: Signal,
+  ) => api.get<PatrolCandidate[]>(paths.patrolCandidates(params), { signal }),
+  patrolDigest: (api: Reader, signal?: Signal) =>
+    api.get<PatrolDigest>(paths.patrolDigest(), { signal }),
+
   /* admin console */
   adminOverview: (api: Reader, signal?: Signal) => api.get<AdminOverview>(paths.adminOverview(), { signal }),
   invites: (api: Reader, signal?: Signal) => api.get<InviteRecord[]>(paths.adminInvites(), { signal }),
@@ -272,6 +297,11 @@ export const commands = {
     api.post<ProposalReviewResult>(paths.taskProposalReview(taskId, proposalId), body),
   updatePolicy: (api: Writer, taskId: string, body: TaskPolicyBody) =>
     api.post<TaskPolicyResult>(paths.taskPolicy(taskId), body),
+
+  /* result patrol (#642 slice 3) */
+  patrolReview: (api: Writer, body: PatrolReviewBody) =>
+    api.post<PatrolReviewResponse>(paths.patrolReview(), body),
+  patrolRun: (api: Writer) => api.post<PatrolRunReport>(paths.patrolRun(), {}),
   /** MCP over HTTP (`tools/call`), e.g. `verify_draft`, `set_node_dispatch`. */
   callMcpTool: (api: Writer, name: string, args: Json) =>
     api.post<McpCallResponse>(paths.mcp(), {

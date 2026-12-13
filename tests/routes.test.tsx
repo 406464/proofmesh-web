@@ -178,6 +178,7 @@ describe('routes', () => {
       '首页',
       '监控',
       '工作台',
+      '巡检',
       '接入',
     ]);
     expect(nav.querySelector('[aria-current="page"]')).toHaveTextContent('监控');
@@ -215,6 +216,7 @@ describe('routes', () => {
       '首页',
       '监控',
       '工作台',
+      '巡检',
       '接入',
       '管理',
     ]);
