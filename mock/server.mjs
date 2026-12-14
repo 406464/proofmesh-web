@@ -2773,7 +2773,31 @@ const PATROL_REVIEW_STATES = ['pending', 'reviewed', 'literature_covered', 'need
 const PATROL_STATUS_CLASSES = ['goldbach_proved', 'merged', 'preflight_passed', 'closed_subtree'];
 const PATROL_HIGH_IMPACT_CLASSES = ['goldbach_proved', 'merged'];
 const PATROL_REVIEW_KEYS = ['task_id', 'node_id', 'state', 'note'];
-const PATROL_SECRET_PREFIXES = ['pmi_', 'pm_device_', 'pm_dev_', 'pm_setup_', 'pm_recovery_', 'pm_web_', 'pm_agent_'];
+/* Mirrors pm_domain::contains_proofmesh_secret: every prefix must be followed by
+ * exactly `suffixLen` [A-Za-z0-9_-] characters. A bare substring match would
+ * false-positive on prose that merely mentions a prefix and false-negative on
+ * the Host's real token shape, so the mock checks the same prefix+length rule. */
+const PATROL_SECRET_PREFIXES = [
+  ['pmi_', 24], ['pm_device_', 43], ['pm_dev_', 43], ['pm_setup_', 43],
+  ['pm_recovery_', 43], ['pm_web_', 43], ['pm_agent_', 43], ['pm_inst_', 43],
+  ['pmx_', 43], ['pm_', 43],
+];
+
+function containsProofMeshSecret(text) {
+  const tailIsSecret = (start, len) => {
+    for (let i = start; i < start + len; i += 1) {
+      if (!/^[A-Za-z0-9_-]$/.test(text[i])) return false;
+    }
+    return true;
+  };
+  for (const [prefix, suffixLen] of PATROL_SECRET_PREFIXES) {
+    const total = prefix.length + suffixLen;
+    for (let idx = 0; idx + total <= text.length; idx += 1) {
+      if (text.startsWith(prefix, idx) && tailIsSecret(idx + prefix.length, suffixLen)) return true;
+    }
+  }
+  return false;
+}
 
 function seedPatrolCandidates() {
   const base = STARTED - 3600;
@@ -2845,7 +2869,7 @@ function patrolStatusWeight(statusClass) {
 function sortPatrolQueue(rows) {
   rows.sort((a, b) =>
     patrolStatusWeight(a.status_class) - patrolStatusWeight(b.status_class)
-    || Number(b.review_state !== 'pending') - Number(a.review_state !== 'pending')
+    || Number(a.review_state !== 'pending') - Number(b.review_state !== 'pending')
     || b.last_seen_at - a.last_seen_at
     || (a.task_id < b.task_id ? -1 : a.task_id > b.task_id ? 1 : 0)
     || (a.node_id < b.node_id ? -1 : a.node_id > b.node_id ? 1 : 0));
@@ -2924,7 +2948,13 @@ function getPatrolDigest(ctx) {
 
 function postPatrolReview(ctx) {
   requirePlanner(ctx);
+  /* The Host checks Content-Type before parsing the body; a cross-site form POST
+   * cannot set it, so this also closes the no-preflight CSRF path. */
+  const ct = (ctx.request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (ct !== 'application/json') fail(415, 'expected application/json');
   const body = ctx.body;
+  if (body === INVALID_JSON) fail(400, 'invalid JSON body');
+  if (!isObj(body)) fail(400, 'expected JSON object');
   rejectUnknown(body, PATROL_REVIEW_KEYS);
   if (typeof body.task_id !== 'string') fail(400, 'task_id must be a string');
   const taskId = body.task_id.trim();
@@ -2941,7 +2971,7 @@ function postPatrolReview(ctx) {
     if (typeof body.note !== 'string') fail(400, 'note must be a string or null');
     note = body.note;
   }
-  if (PATROL_SECRET_PREFIXES.some((prefix) => note.includes(prefix))) {
+  if (containsProofMeshSecret(note)) {
     fail(400, 'note cannot contain credentials');
   }
   const candidate = STATE.patrolCandidates.find((row) => row.task_id === taskId && row.node_id === nodeId);
@@ -2960,6 +2990,10 @@ function postPatrolReview(ctx) {
 
 function postPatrolRun(ctx) {
   requirePlanner(ctx);
+  /* The Host checks Content-Type before the (bodyless) pass; a cross-site form
+   * POST cannot set it, so this also closes the no-preflight CSRF path. */
+  const ct = (ctx.request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (ct !== 'application/json') fail(415, 'expected application/json');
   /* One manual pass over the known candidate set: nothing new appears in the
    * mock corpus, but every candidate is re-seen (seen_count / last_seen_at). */
   const stamp = now();
@@ -2996,8 +3030,8 @@ const ROUTES = [
 
   ['GET', /^\/api\/patrol\/candidates$/, getPatrolCandidates],
   ['GET', /^\/api\/patrol\/digest$/, getPatrolDigest],
-  ['POST', /^\/api\/patrol\/candidates\/review$/, postPatrolReview],
-  ['POST', /^\/api\/patrol\/run$/, postPatrolRun],
+  ['POST', /^\/api\/patrol\/candidates\/review$/, postPatrolReview, { rawBody: true }],
+  ['POST', /^\/api\/patrol\/run$/, postPatrolRun, { rawBody: true }],
 
   ['GET', /^\/api\/tasks$/, getTasks],
   ['POST', /^\/api\/tasks$/, (ctx) => createTask(ctx, { catalogue: false })],

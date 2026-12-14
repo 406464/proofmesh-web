@@ -1399,6 +1399,11 @@ describe('result patrol routes (#642)', () => {
       assert.ok(rank[list.body[i - 1].status_class] <= rank[list.body[i].status_class],
         'queue must stay urgency-ordered');
     }
+    const preflight = list.body.filter((row) => row.status_class === 'preflight_passed');
+    const pendingIdx = preflight.findIndex((row) => row.review_state === 'pending');
+    const reviewedIdx = preflight.findIndex((row) => row.review_state !== 'pending');
+    assert.ok(pendingIdx >= 0 && reviewedIdx >= 0 && pendingIdx < reviewedIdx,
+      'pending must sort before reviewed within the same status_class');
   });
 
   it('filters and validates the query surface', async () => {
@@ -1420,11 +1425,31 @@ describe('result patrol routes (#642)', () => {
 
   it('gates reads and writes by role', async () => {
     assert.equal((await get('/api/patrol/candidates', null)).status, 401);
+    assert.equal((await get('/api/patrol/digest', null)).status, 401);
     assert.equal((await get('/api/patrol/candidates', 'dev-verifier')).status, 403);
     assert.equal((await get('/api/patrol/digest', 'dev-verifier')).status, 403);
     assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed' }, null)).status, 401);
+    assert.equal((await post('/api/patrol/run', {}, null)).status, 401);
+    assert.equal((await post('/api/patrol/candidates/review',
       { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed' }, 'dev-prover')).status, 403);
     assert.equal((await post('/api/patrol/run', {}, 'dev-prover')).status, 403);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed' }, 'dev-verifier')).status, 403);
+    assert.equal((await post('/api/patrol/run', {}, 'dev-verifier')).status, 403);
+  });
+
+  it('rejects patrol writes without a JSON content type', async () => {
+    const noCt = await fetch(base + '/api/patrol/run', {
+      method: 'POST', headers: { Authorization: 'Bearer dev-planner' },
+    });
+    assert.equal(noCt.status, 415);
+    const textPlain = await fetch(base + '/api/patrol/candidates/review', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer dev-planner', 'Content-Type': 'text/plain' },
+      body: '{}',
+    });
+    assert.equal(textPlain.status, 415);
   });
 
   it('reports digest counts, suppressed repeats and upgrades', async () => {
@@ -1467,8 +1492,12 @@ describe('result patrol routes (#642)', () => {
       { task_id: 'L-task-999', state: 'reviewed' }, 'dev-planner')).status, 404);
     assert.equal((await post('/api/patrol/candidates/review',
       { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed', bogus: 1 }, 'dev-planner')).status, 400);
+    // A bare prefix mention is prose, not a credential — the Host accepts it.
     assert.equal((await post('/api/patrol/candidates/review',
-      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed', note: 'token pmi_abc' }, 'dev-planner')).status, 400);
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed', note: 'token pmi_abc' }, 'dev-planner')).status, 200);
+    // A real-length token must be rejected, matching pm_domain::contains_proofmesh_secret.
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed', note: 'leaked pmi_abcdefghijklmnopqrstuvwx' }, 'dev-planner')).status, 400);
   });
 
   it('runs a manual pass and bumps seen counts', async () => {
@@ -1482,5 +1511,15 @@ describe('result patrol routes (#642)', () => {
     assert.deepEqual(report.body.new_candidates, []);
     const after = await get('/api/patrol/candidates?review_state=literature_covered', 'dev-prover');
     assert.equal(after.body.find((row) => row.task_id === 'L-task-005').seen_count, seenBefore + 1);
+  });
+
+  it('lets admins record reviews and trigger passes', async () => {
+    const review = await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-001', node_id: '', state: 'reviewed', note: 'admin triage' }, 'dev-admin');
+    assert.equal(review.status, 200);
+    assert.equal(review.body.ok, true);
+    const run = await post('/api/patrol/run', {}, 'dev-admin');
+    assert.equal(run.status, 200);
+    assert.ok(run.body.total >= 4);
   });
 });
