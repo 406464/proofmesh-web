@@ -125,6 +125,7 @@ export const paths = {
     }),
 
   /* onboarding & artifacts */
+  v3InstallerBase: () => '/client/v3',
   installSh: () => '/install.sh',
   installPs1: () => '/install.ps1',
   clientArchive: () => '/client.pyz',
