@@ -623,6 +623,7 @@ const STATE = {
   verifierCooldown: { 'worker-02': STARTED + 600 },
   healthEvents: seedHealthEvents(),
   tasks: seedTasks(),
+  patrolCandidates: seedPatrolCandidates(),
   nodes: {},
   runtime: {},
   agents: seedAgents(),
@@ -2765,6 +2766,255 @@ function getArtifact(ctx) {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                        result patrol (#642 slice 3)                        */
+/* -------------------------------------------------------------------------- */
+
+/* Queue, digest, review and manual run for proved-result patrol. Response
+ * shapes mirror the Rust Host contract (pm-service patrol.rs): candidate JSON
+ * carries `has_merged_source` instead of the raw source, digest counts cover
+ * every review state, and writes are planner/admin only. */
+
+const PATROL_REVIEW_STATES = ['pending', 'reviewed', 'literature_covered', 'needs_recheck', 'hold_publication'];
+const PATROL_STATUS_CLASSES = ['goldbach_proved', 'merged', 'preflight_passed', 'closed_subtree'];
+const PATROL_HIGH_IMPACT_CLASSES = ['goldbach_proved', 'merged'];
+const PATROL_REVIEW_KEYS = ['task_id', 'node_id', 'state', 'note'];
+/* Mirrors pm_domain::contains_proofmesh_secret: every prefix must be followed by
+ * exactly `suffixLen` [A-Za-z0-9_-] characters. A bare substring match would
+ * false-positive on prose that merely mentions a prefix and false-negative on
+ * the Host's real token shape, so the mock checks the same prefix+length rule. */
+const PATROL_SECRET_PREFIXES = [
+  ['pmi_', 24], ['pm_device_', 43], ['pm_dev_', 43], ['pm_setup_', 43],
+  ['pm_recovery_', 43], ['pm_web_', 43], ['pm_agent_', 43], ['pm_inst_', 43],
+  ['pmx_', 43], ['pm_', 43],
+];
+
+function containsProofMeshSecret(text) {
+  const tailIsSecret = (start, len) => {
+    for (let i = start; i < start + len; i += 1) {
+      if (!/^[A-Za-z0-9_-]$/.test(text[i])) return false;
+    }
+    return true;
+  };
+  for (const [prefix, suffixLen] of PATROL_SECRET_PREFIXES) {
+    const total = prefix.length + suffixLen;
+    for (let idx = 0; idx + total <= text.length; idx += 1) {
+      if (text.startsWith(prefix, idx) && tailIsSecret(idx + prefix.length, suffixLen)) return true;
+    }
+  }
+  return false;
+}
+
+function seedPatrolCandidates() {
+  const base = STARTED - 3600;
+  return [
+    {
+      task_id: 'L-task-006', node_id: 'leaf-01', status_class: 'goldbach_proved',
+      statement: 'Goldbach kernel: short-two-power variance bound (proved leaf).',
+      has_merged_source: true, merge_version: 3, depends_on: [],
+      first_seen_at: base, last_seen_at: base, seen_count: 1,
+      status_history: [{ status: 'goldbach_proved', at: base }],
+      review_state: 'pending', review_note: '', reviewed_at: null,
+    },
+    {
+      task_id: 'L-task-001', node_id: 'leaf-07', status_class: 'merged',
+      statement: 'Prime distribution in short intervals (merged proof).',
+      has_merged_source: true, merge_version: 7, depends_on: ['leaf-03'],
+      first_seen_at: base - 7200, last_seen_at: base - 600, seen_count: 3,
+      status_history: [
+        { status: 'preflight_passed', at: base - 7200 },
+        { status: 'merged', at: base - 600 },
+      ],
+      review_state: 'pending', review_note: '', reviewed_at: null,
+    },
+    {
+      task_id: 'L-task-001', node_id: '', status_class: 'merged',
+      statement: 'Binary energy estimate for the Goldbach kernel (whole task).',
+      has_merged_source: false, merge_version: null, depends_on: [],
+      first_seen_at: base - 5400, last_seen_at: base - 5400, seen_count: 1,
+      status_history: [{ status: 'merged', at: base - 5400 }],
+      review_state: 'pending', review_note: '', reviewed_at: null,
+    },
+    {
+      task_id: 'L-task-003', node_id: 'leaf-02', status_class: 'preflight_passed',
+      statement: 'Minor-arc peak bound rehearsal (re-seen without upgrade).',
+      has_merged_source: false, merge_version: null, depends_on: [],
+      first_seen_at: base - 10800, last_seen_at: base - 1800, seen_count: 2,
+      status_history: [{ status: 'preflight_passed', at: base - 10800 }],
+      review_state: 'pending', review_note: '', reviewed_at: null,
+    },
+    {
+      task_id: 'L-task-004', node_id: '', status_class: 'closed_subtree',
+      statement: 'Closed subtree archived after refutation.',
+      has_merged_source: false, merge_version: null, depends_on: [],
+      first_seen_at: base - 14400, last_seen_at: base - 14400, seen_count: 1,
+      status_history: [{ status: 'closed_subtree', at: base - 14400 }],
+      review_state: 'reviewed', review_note: 'Refuted leaf, closed on purpose.', reviewed_at: base - 900,
+    },
+    {
+      task_id: 'L-task-005', node_id: 'leaf-11', status_class: 'preflight_passed',
+      statement: 'Residue Fourier transfer leaf.',
+      has_merged_source: false, merge_version: null, depends_on: ['leaf-09'],
+      first_seen_at: base - 18000, last_seen_at: base - 2400, seen_count: 4,
+      status_history: [{ status: 'preflight_passed', at: base - 18000 }],
+      review_state: 'literature_covered', review_note: 'Covered by the 2024 survey.', reviewed_at: base - 1200,
+    },
+  ];
+}
+
+function patrolStatusWeight(statusClass) {
+  if (statusClass === 'goldbach_proved') return 0;
+  if (statusClass === 'merged') return 1;
+  if (statusClass === 'preflight_passed') return 2;
+  if (statusClass === 'closed_subtree') return 3;
+  return 4;
+}
+
+/* Queue order mirrors the Host: status-class weight, pending before reviewed
+ * in place, then last_seen_at descending, then ids ascending. */
+function sortPatrolQueue(rows) {
+  rows.sort((a, b) =>
+    patrolStatusWeight(a.status_class) - patrolStatusWeight(b.status_class)
+    || Number(a.review_state !== 'pending') - Number(b.review_state !== 'pending')
+    || b.last_seen_at - a.last_seen_at
+    || (a.task_id < b.task_id ? -1 : a.task_id > b.task_id ? 1 : 0)
+    || (a.node_id < b.node_id ? -1 : a.node_id > b.node_id ? 1 : 0));
+}
+
+function isHighImpactPatrol(candidate) {
+  return PATROL_HIGH_IMPACT_CLASSES.includes(candidate.status_class) || candidate.seen_count === 1;
+}
+
+/* A repeated verification without a status upgrade must not remind again. */
+function repeatWithoutUpgrade(candidate) {
+  return candidate.seen_count > 1 && candidate.status_history.length <= 1;
+}
+
+function patrolUpgradeJson(candidate) {
+  const history = candidate.status_history;
+  const from = history.length >= 2 ? history[history.length - 2].status : '';
+  const to = history.length ? history[history.length - 1].status : candidate.status_class;
+  const at = history.length ? history[history.length - 1].at : candidate.last_seen_at;
+  return { task_id: candidate.task_id, node_id: candidate.node_id, from, to, at };
+}
+
+function requirePatrolRead(ctx) {
+  const me = requireAuth(ctx);
+  if (isVerifierOnly(me)) fail(403, 'verifier role restricted to worker endpoints');
+  return me;
+}
+
+function getPatrolCandidates(ctx) {
+  requirePatrolRead(ctx);
+  const params = {};
+  const seen = new Set();
+  for (const [key, value] of queryPairs(ctx.url)) {
+    if (seen.has(key) || !['review_state', 'status_class', 'limit'].includes(key)) {
+      fail(400, 'invalid patrol queue query');
+    }
+    seen.add(key);
+    params[key] = value;
+  }
+  if (params.review_state !== undefined && !PATROL_REVIEW_STATES.includes(params.review_state)) {
+    fail(400, 'invalid review_state');
+  }
+  if (params.status_class !== undefined && !PATROL_STATUS_CLASSES.includes(params.status_class)) {
+    fail(400, 'invalid status_class');
+  }
+  let limit = 50;
+  if (params.limit !== undefined) {
+    if (!/^[0-9]+$/.test(params.limit)) fail(400, 'limit must be a positive integer');
+    limit = Number(params.limit);
+    if (limit < 1 || limit > 200) fail(400, 'limit must be in 1..=200');
+  }
+  const rows = clone(STATE.patrolCandidates).filter((row) =>
+    (params.review_state === undefined || row.review_state === params.review_state)
+    && (params.status_class === undefined || row.status_class === params.status_class));
+  sortPatrolQueue(rows);
+  return send(ctx, 200, rows.slice(0, limit));
+}
+
+function getPatrolDigest(ctx) {
+  requirePatrolRead(ctx);
+  const counts = {};
+  for (const state of PATROL_REVIEW_STATES) {
+    counts[state] = STATE.patrolCandidates.filter((row) => row.review_state === state).length;
+  }
+  const pending = STATE.patrolCandidates.filter((row) => row.review_state === 'pending');
+  const alerts = clone(pending.filter((row) => isHighImpactPatrol(row) || !repeatWithoutUpgrade(row)));
+  sortPatrolQueue(alerts);
+  const upgrades = pending
+    .filter((row) => row.status_history.length > 1)
+    .map(patrolUpgradeJson)
+    .sort((a, b) => b.at - a.at
+      || (a.task_id < b.task_id ? -1 : a.task_id > b.task_id ? 1 : 0)
+      || (a.node_id < b.node_id ? -1 : a.node_id > b.node_id ? 1 : 0));
+  return send(ctx, 200, { counts, alerts, upgrades });
+}
+
+function postPatrolReview(ctx) {
+  requirePlanner(ctx);
+  /* The Host checks Content-Type before parsing the body; a cross-site form POST
+   * cannot set it, so this also closes the no-preflight CSRF path. */
+  const ct = (ctx.request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (ct !== 'application/json') fail(415, 'expected application/json');
+  const body = ctx.body;
+  if (body === INVALID_JSON) fail(400, 'invalid JSON body');
+  if (!isObj(body)) fail(400, 'expected JSON object');
+  rejectUnknown(body, PATROL_REVIEW_KEYS);
+  if (typeof body.task_id !== 'string') fail(400, 'task_id must be a string');
+  const taskId = body.task_id.trim();
+  if (!taskId) fail(400, 'task_id must not be empty');
+  let nodeId = '';
+  if (body.node_id !== undefined && body.node_id !== null) {
+    if (typeof body.node_id !== 'string') fail(400, 'node_id must be a string or null');
+    nodeId = body.node_id;
+  }
+  if (typeof body.state !== 'string') fail(400, 'state must be a string');
+  if (!PATROL_REVIEW_STATES.includes(body.state)) fail(400, `invalid state: ${body.state}`);
+  let note = '';
+  if (body.note !== undefined && body.note !== null) {
+    if (typeof body.note !== 'string') fail(400, 'note must be a string or null');
+    note = body.note;
+  }
+  if (containsProofMeshSecret(note)) {
+    fail(400, 'note cannot contain credentials');
+  }
+  const candidate = STATE.patrolCandidates.find((row) => row.task_id === taskId && row.node_id === nodeId);
+  if (!candidate) fail(404, `patrol candidate not found: ${taskId}/${nodeId}`);
+  candidate.review_state = body.state;
+  candidate.review_note = note;
+  candidate.reviewed_at = now();
+  return send(ctx, 200, {
+    ok: true,
+    task_id: taskId,
+    node_id: nodeId,
+    review_state: body.state,
+    reviewed_at: candidate.reviewed_at,
+  });
+}
+
+function postPatrolRun(ctx) {
+  requirePlanner(ctx);
+  /* The Host checks Content-Type before the (bodyless) pass; a cross-site form
+   * POST cannot set it, so this also closes the no-preflight CSRF path. */
+  const ct = (ctx.request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (ct !== 'application/json') fail(415, 'expected application/json');
+  /* One manual pass over the known candidate set: nothing new appears in the
+   * mock corpus, but every candidate is re-seen (seen_count / last_seen_at). */
+  const stamp = now();
+  for (const candidate of STATE.patrolCandidates) {
+    candidate.seen_count += 1;
+    candidate.last_seen_at = stamp;
+  }
+  return send(ctx, 200, {
+    total: STATE.patrolCandidates.length,
+    new_candidates: [],
+    reappeared: STATE.patrolCandidates.length,
+    status_upgrades: [],
+  });
+}
+
+/* -------------------------------------------------------------------------- */
 /*                                route table                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -2782,6 +3032,11 @@ const ROUTES = [
   ['GET', /^\/api\/verifiers$/, getVerifiers],
   ['GET', /^\/api\/dispatch\/queue$/, getDispatchQueue],
   ['GET', /^\/api\/toolkit\/search$/, getToolkitSearch],
+
+  ['GET', /^\/api\/patrol\/candidates$/, getPatrolCandidates],
+  ['GET', /^\/api\/patrol\/digest$/, getPatrolDigest],
+  ['POST', /^\/api\/patrol\/candidates\/review$/, postPatrolReview, { rawBody: true }],
+  ['POST', /^\/api\/patrol\/run$/, postPatrolRun, { rawBody: true }],
 
   ['GET', /^\/api\/tasks$/, getTasks],
   ['POST', /^\/api\/tasks$/, (ctx) => createTask(ctx, { catalogue: false })],

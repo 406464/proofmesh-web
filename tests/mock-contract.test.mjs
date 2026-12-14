@@ -1391,3 +1391,147 @@ describe('v2 · MCP JSON-RPC', () => {
     assert.equal(runs[0].ok, false);
   });
 });
+
+describe('result patrol routes (#642)', () => {
+  const CANDIDATE_KEYS = ['task_id', 'node_id', 'status_class', 'statement', 'has_merged_source',
+    'merge_version', 'depends_on', 'first_seen_at', 'last_seen_at', 'seen_count',
+    'status_history', 'review_state', 'review_note', 'reviewed_at'];
+
+  it('serves the queue in the #687 wire shape without raw source', async () => {
+    const list = await get('/api/patrol/candidates', 'dev-prover');
+    assert.equal(list.status, 200);
+    assert.ok(Array.isArray(list.body) && list.body.length >= 4);
+    for (const candidate of list.body) {
+      for (const key of CANDIDATE_KEYS) assert.ok(key in candidate, `candidate must carry ${key}`);
+      assert.equal('merged_source' in candidate, false, 'raw merged source must never leave the controlled routes');
+      assert.equal(typeof candidate.has_merged_source, 'boolean');
+    }
+    const rank = { goldbach_proved: 0, merged: 1, preflight_passed: 2, closed_subtree: 3 };
+    for (let i = 1; i < list.body.length; i += 1) {
+      assert.ok(rank[list.body[i - 1].status_class] <= rank[list.body[i].status_class],
+        'queue must stay urgency-ordered');
+    }
+    const preflight = list.body.filter((row) => row.status_class === 'preflight_passed');
+    const pendingIdx = preflight.findIndex((row) => row.review_state === 'pending');
+    const reviewedIdx = preflight.findIndex((row) => row.review_state !== 'pending');
+    assert.ok(pendingIdx >= 0 && reviewedIdx >= 0 && pendingIdx < reviewedIdx,
+      'pending must sort before reviewed within the same status_class');
+  });
+
+  it('filters and validates the query surface', async () => {
+    const pending = await get('/api/patrol/candidates?review_state=pending', 'dev-planner');
+    assert.equal(pending.status, 200);
+    assert.ok(pending.body.length >= 1 && pending.body.every((row) => row.review_state === 'pending'));
+    const merged = await get('/api/patrol/candidates?status_class=merged', 'dev-planner');
+    assert.equal(merged.status, 200);
+    assert.ok(merged.body.every((row) => row.status_class === 'merged'));
+    const limited = await get('/api/patrol/candidates?limit=2', 'dev-planner');
+    assert.equal(limited.body.length, 2);
+    assert.equal((await get('/api/patrol/candidates?review_state=bogus', 'dev-planner')).status, 400);
+    assert.equal((await get('/api/patrol/candidates?status_class=bogus', 'dev-planner')).status, 400);
+    assert.equal((await get('/api/patrol/candidates?limit=0', 'dev-planner')).status, 400);
+    assert.equal((await get('/api/patrol/candidates?limit=201', 'dev-planner')).status, 400);
+    assert.equal((await get('/api/patrol/candidates?limit=2&limit=3', 'dev-planner')).status, 400);
+    assert.equal((await get('/api/patrol/candidates?bogus=1', 'dev-planner')).status, 400);
+  });
+
+  it('gates reads and writes by role', async () => {
+    assert.equal((await get('/api/patrol/candidates', null)).status, 401);
+    assert.equal((await get('/api/patrol/digest', null)).status, 401);
+    assert.equal((await get('/api/patrol/candidates', 'dev-verifier')).status, 403);
+    assert.equal((await get('/api/patrol/digest', 'dev-verifier')).status, 403);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed' }, null)).status, 401);
+    assert.equal((await post('/api/patrol/run', {}, null)).status, 401);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed' }, 'dev-prover')).status, 403);
+    assert.equal((await post('/api/patrol/run', {}, 'dev-prover')).status, 403);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed' }, 'dev-verifier')).status, 403);
+    assert.equal((await post('/api/patrol/run', {}, 'dev-verifier')).status, 403);
+  });
+
+  it('rejects patrol writes without a JSON content type', async () => {
+    const noCt = await fetch(base + '/api/patrol/run', {
+      method: 'POST', headers: { Authorization: 'Bearer dev-planner' },
+    });
+    assert.equal(noCt.status, 415);
+    const textPlain = await fetch(base + '/api/patrol/candidates/review', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer dev-planner', 'Content-Type': 'text/plain' },
+      body: '{}',
+    });
+    assert.equal(textPlain.status, 415);
+  });
+
+  it('reports digest counts, suppressed repeats and upgrades', async () => {
+    const digest = await get('/api/patrol/digest', 'dev-planner');
+    assert.equal(digest.status, 200);
+    assert.deepEqual(Object.keys(digest.body.counts).sort(),
+      ['hold_publication', 'literature_covered', 'needs_recheck', 'pending', 'reviewed']);
+    assert.ok(digest.body.counts.pending >= 1);
+    const alertIds = digest.body.alerts.map((row) => `${row.task_id}/${row.node_id}`);
+    assert.ok(alertIds.includes('L-task-006/leaf-01'), 'high-impact pending must keep alerting');
+    assert.equal(alertIds.includes('L-task-003/leaf-02'), false,
+      'low-impact repeat without upgrade must be suppressed');
+    assert.ok(digest.body.alerts.every((row) => row.review_state === 'pending'));
+    assert.ok(digest.body.upgrades.length >= 1);
+    const upgrade = digest.body.upgrades[0];
+    assert.deepEqual(Object.keys(upgrade).sort(), ['at', 'from', 'node_id', 'task_id', 'to']);
+    assert.equal(upgrade.from, 'preflight_passed');
+    assert.equal(upgrade.to, 'merged');
+  });
+
+  it('records, persists and validates review conclusions', async () => {
+    const done = await post('/api/patrol/candidates/review',
+      { task_id: ' L-task-006 ', node_id: 'leaf-01', state: 'needs_recheck', note: 'checked against the survey' },
+      'dev-planner');
+    assert.equal(done.status, 200);
+    assert.equal(done.body.ok, true);
+    assert.equal(done.body.task_id, 'L-task-006');
+    assert.equal(done.body.review_state, 'needs_recheck');
+    assert.equal(typeof done.body.reviewed_at, 'number');
+    const after = await get('/api/patrol/candidates?review_state=needs_recheck', 'dev-prover');
+    assert.ok(after.body.some((row) => row.task_id === 'L-task-006' && row.node_id === 'leaf-01'
+      && row.review_note === 'checked against the survey'));
+    const gone = await get('/api/patrol/candidates?review_state=pending', 'dev-prover');
+    assert.equal(gone.body.some((row) => row.task_id === 'L-task-006' && row.node_id === 'leaf-01'), false);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'bogus' }, 'dev-planner')).status, 400);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: '   ', state: 'reviewed' }, 'dev-planner')).status, 400);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-999', state: 'reviewed' }, 'dev-planner')).status, 404);
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed', bogus: 1 }, 'dev-planner')).status, 400);
+    // A bare prefix mention is prose, not a credential — the Host accepts it.
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed', note: 'token pmi_abc' }, 'dev-planner')).status, 200);
+    // A real-length token must be rejected, matching pm_domain::contains_proofmesh_secret.
+    assert.equal((await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-006', node_id: 'leaf-01', state: 'reviewed', note: 'leaked pmi_abcdefghijklmnopqrstuvwx' }, 'dev-planner')).status, 400);
+  });
+
+  it('runs a manual pass and bumps seen counts', async () => {
+    const before = await get('/api/patrol/candidates?review_state=literature_covered', 'dev-prover');
+    const seenBefore = before.body.find((row) => row.task_id === 'L-task-005').seen_count;
+    const report = await post('/api/patrol/run', {}, 'dev-planner');
+    assert.equal(report.status, 200);
+    assert.deepEqual(Object.keys(report.body).sort(), ['new_candidates', 'reappeared', 'status_upgrades', 'total']);
+    assert.equal(report.body.total, report.body.reappeared);
+    assert.ok(report.body.total >= 4);
+    assert.deepEqual(report.body.new_candidates, []);
+    const after = await get('/api/patrol/candidates?review_state=literature_covered', 'dev-prover');
+    assert.equal(after.body.find((row) => row.task_id === 'L-task-005').seen_count, seenBefore + 1);
+  });
+
+  it('lets admins record reviews and trigger passes', async () => {
+    const review = await post('/api/patrol/candidates/review',
+      { task_id: 'L-task-001', node_id: '', state: 'reviewed', note: 'admin triage' }, 'dev-admin');
+    assert.equal(review.status, 200);
+    assert.equal(review.body.ok, true);
+    const run = await post('/api/patrol/run', {}, 'dev-admin');
+    assert.equal(run.status, 200);
+    assert.ok(run.body.total >= 4);
+  });
+});
