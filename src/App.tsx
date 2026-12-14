@@ -4,6 +4,7 @@
  *   /monitor                cluster monitor (?tab=overview|tasks|models|leaderboard)
  *   /workbench              proof workbench directory
  *   /workbench/:taskId      proof workbench task detail
+ *   /patrol                 result patrol queue (#642 slice 3)
  *   /join, /join/form       onboarding wizard, verifier enrollment & invite redeem
  *   /auth/github/account    account page (GitHub OAuth landing, `#welcome`)
  *   /account                same page under a short alias
@@ -39,6 +40,9 @@ const MonitorPage = lazy(() =>
 );
 const WorkbenchPage = lazy(() =>
   import('@/pages/WorkbenchPage').then((module) => ({ default: module.WorkbenchPage })),
+);
+const PatrolPage = lazy(() =>
+  import('@/pages/PatrolPage').then((module) => ({ default: module.PatrolPage })),
 );
 const JoinPage = lazy(() =>
   import('@/pages/JoinPage').then((module) => ({ default: module.JoinPage })),
@@ -164,6 +168,7 @@ export default function App() {
           <Route path="monitor" element={<MonitorPage />} />
           <Route path="workbench" element={<WorkbenchPage />} />
           <Route path="workbench/:taskId" element={<WorkbenchPage />} />
+          <Route path="patrol" element={<PatrolPage />} />
           <Route path="tasks" element={<Navigate to="/workbench" replace />} />
           <Route path="tasks/:taskId" element={<TaskAliasRedirect />} />
           <Route path="join" element={<JoinPage />} />

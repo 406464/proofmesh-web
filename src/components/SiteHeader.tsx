@@ -29,6 +29,7 @@ export function SiteHeader() {
         </NavLink>
         <NavLink to="/monitor">监控</NavLink>
         <NavLink to="/workbench">工作台</NavLink>
+        <NavLink to="/patrol">巡检</NavLink>
         <NavLink to="/join">接入</NavLink>
         {isAdmin ? <NavLink to="/admin">管理</NavLink> : null}
       </nav>

@@ -1076,3 +1076,76 @@ export interface ClientBundleManifest {
   url?: string;
   [key: string]: unknown;
 }
+
+/* ------------------------------ result patrol ------------------------------ */
+
+/** Impact class of a patrol candidate (issue #642), strongest first. */
+export type PatrolStatusClass =
+  | 'goldbach_proved'
+  | 'merged'
+  | 'preflight_passed'
+  | 'closed_subtree';
+
+/** Human review conclusion of a patrol candidate (issue #642 item 5). */
+export type PatrolReviewState =
+  | 'pending'
+  | 'reviewed'
+  | 'literature_covered'
+  | 'needs_recheck'
+  | 'hold_publication';
+
+/** One status transition kept in a candidate's change history. */
+export interface PatrolStatusChange {
+  status: string;
+  at: number;
+}
+
+/** `GET /api/patrol/candidates` row (issue #642 slice 3). */
+export interface PatrolCandidate {
+  task_id: string;
+  node_id: string;
+  status_class: PatrolStatusClass;
+  statement: string;
+  /** #687 contract: raw merged source never leaves the controlled routes. */
+  has_merged_source: boolean;
+  merge_version: number | null;
+  depends_on: string[];
+  first_seen_at: number;
+  last_seen_at: number;
+  seen_count: number;
+  status_history: PatrolStatusChange[];
+  review_state: PatrolReviewState;
+  review_note: string;
+  reviewed_at: number | null;
+}
+
+/** `GET /api/patrol/digest` payload. */
+export interface PatrolDigest {
+  counts: Record<PatrolReviewState, number>;
+  alerts: PatrolCandidate[];
+  upgrades: Array<{ task_id: string; node_id: string; from: string; to: string; at: number }>;
+}
+
+/** `POST /api/patrol/candidates/review` body and reply. */
+export interface PatrolReviewBody {
+  task_id: string;
+  node_id?: string;
+  state: PatrolReviewState;
+  note?: string;
+}
+
+export interface PatrolReviewResponse {
+  ok: boolean;
+  task_id: string;
+  node_id: string;
+  review_state: PatrolReviewState;
+  reviewed_at: number;
+}
+
+/** `POST /api/patrol/run` report. */
+export interface PatrolRunReport {
+  total: number;
+  new_candidates: PatrolCandidate[];
+  reappeared: number;
+  status_upgrades: Array<{ task_id: string; node_id: string; from: string; to: string }>;
+}
