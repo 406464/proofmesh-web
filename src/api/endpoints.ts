@@ -84,6 +84,14 @@ function withQuery(path: string, params: Record<string, string | number | boolea
   return query ? `${path}?${query}` : path;
 }
 
+export type LiveView = 'full' | 'online' | 'tasks' | 'rankings' | 'summary';
+
+const omittedSections = {
+  tasks: 'leaderboards',
+  rankings: 'tasks_summary',
+  summary: 'tasks_summary,leaderboards',
+};
+
 export const paths = {
   /* deployment & identity */
   bootstrap: () => '/api/web/bootstrap',
@@ -91,7 +99,12 @@ export const paths = {
   health: () => '/api/health',
 
   /* public & observability */
-  clusterLive: (publicView = false) => `/api/cluster/live${publicView ? '?public=1' : ''}`,
+  clusterLive: (publicView = false, view: LiveView = 'full') =>
+    withQuery('/api/cluster/live', {
+      public: publicView ? 1 : undefined,
+      view: view === 'online' ? 'online' : undefined,
+      omit: view === 'full' || view === 'online' ? undefined : omittedSections[view],
+    }),
   siteNotices: () => '/api/site-notices',
   agentNotices: () => '/api/notices',
   leaderboard: () => '/api/leaderboard',
@@ -190,8 +203,8 @@ export const reads = {
   githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession()),
 
   /* public & observability */
-  clusterLive: (api: Reader, publicView: boolean, signal?: Signal) =>
-    api.get<LiveSnapshot>(paths.clusterLive(publicView), { signal }),
+  clusterLive: (api: Reader, publicView: boolean, signal?: Signal, view: LiveView = 'full') =>
+    api.get<LiveSnapshot>(paths.clusterLive(publicView, view), { signal }),
   siteNotices: (api: Reader, signal?: Signal) => api.get<SiteNoticesResponse>(paths.siteNotices(), { signal }),
   agentNotices: (api: Reader, signal?: Signal) => api.get<AgentNoticesResponse>(paths.agentNotices(), { signal }),
   leaderboard: (api: Reader, signal?: Signal) => api.get<Leaderboard>(paths.leaderboard(), { signal }),
@@ -212,6 +225,8 @@ export const reads = {
   /* tasks & workbench */
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
   task: (api: Reader, taskId: string, signal?: Signal) => api.get<TaskDetail>(paths.task(taskId), { signal }),
+  taskSummary: (api: Reader, taskId: string, signal?: Signal) =>
+    api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 0 }), { signal }),
   taskMerged: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<MergedProof>(paths.taskMerged(taskId), { signal }),
   taskCredits: (api: Reader, taskId: string, signal?: Signal) =>

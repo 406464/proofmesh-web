@@ -10,7 +10,8 @@ const signedInBootstrap = {
     body: { github_enabled: true, github_username: 'octocat', github_bound: true, installer_origin: null },
   },
   '/api/health': { body: { ok: true, role: 'prover', roles: ['prover', 'planner'], member_id: 'octo' } },
-  '/api/cluster/live': { body: sampleSnapshot() },
+  '/api/cluster/live?view=online': { body: sampleSnapshot() },
+  '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
   '/api/site-notices': { body: { notices: [] } },
 };
 

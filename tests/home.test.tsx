@@ -9,7 +9,8 @@ const anonymousHost = (live: unknown = { status: 200, body: sampleSnapshot() }) 
   'GET /api/web/bootstrap': { status: 401, body: { error: 'bearer token required' } },
   '/api/runtime': { body: { github_login: true, client_artifacts_hosted: true, version: '3.0.0' } },
   '/auth/github/session': { body: { login: null, bound: false } },
-  '/api/cluster/live?public=1': live as { status: number; body: unknown },
+  '/api/cluster/live?public=1&view=online': live as { status: number; body: unknown },
+  '/api/cluster/live?public=1&omit=leaderboards': live as { status: number; body: unknown },
 });
 
 function renderAt(path: string) {
@@ -33,7 +34,8 @@ describe('landing page', () => {
         body: { github_enabled: true, github_username: 'octocat', github_bound: true },
       },
       '/api/health': { body: { ok: true, member_id: 'octo', roles: ['prover'] } },
-      '/api/cluster/live': { body: sampleSnapshot() },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
       'POST /auth/github/logout': { status: 503, body: { error: 'temporarily unavailable' } },
     });
     renderAt('/monitor');
@@ -134,7 +136,8 @@ describe('landing page', () => {
         },
       },
       '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
-      '/api/cluster/live': { body: sampleSnapshot() },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
     });
     renderAt('/');
     expect(screen.queryByRole('link', { name: 'GitHub 登录' })).not.toBeInTheDocument();
@@ -152,7 +155,7 @@ describe('landing page', () => {
        snapshot is revalidated in place with the member scope (#66). */
     await waitFor(() =>
       expect(calls.filter((call) => call.path.startsWith('/api/cluster/live')).at(-1)?.path).toBe(
-        '/api/cluster/live',
+        '/api/cluster/live?view=online',
       ),
     );
   });
@@ -161,8 +164,10 @@ describe('landing page', () => {
     const { fetchMock } = mockHost({
       'GET /api/web/bootstrap': { status: 404, body: {} },
       '/api/runtime': { body: { github_login: false } },
-      '/api/cluster/live?public=1': { body: sampleSnapshot() },
-      '/api/cluster/live': { body: sampleSnapshot() },
+      '/api/cluster/live?public=1&view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?public=1&omit=leaderboards': { body: sampleSnapshot() },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
       '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'alice' } },
     });
     renderAt('/');

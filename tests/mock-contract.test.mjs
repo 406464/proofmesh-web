@@ -124,6 +124,17 @@ describe('bootstrap & public reads', () => {
     assert.ok(Array.isArray(body.model_tiers_summary.sources));
   });
 
+  it('isolates the online count and omits unrequested dashboard sections', async () => {
+    const badge = await get('/api/cluster/live?public=1&view=online', null);
+    assert.deepEqual(Object.keys(badge.body), ['online']);
+    assert.equal(typeof badge.body.online.total_nodes, 'number');
+    assert.ok(!('provers' in badge.body.online));
+    const slim = await get('/api/cluster/live?omit=tasks_summary%2Cleaderboards', null);
+    assert.ok(!('tasks_summary' in slim.body));
+    assert.ok(!('leaderboards' in slim.body));
+    assert.ok(slim.body.runtime);
+  });
+
   it('supports conditional reads with ETag', async () => {
     // ETag 是响应体的 sha256，而 clusterSnapshot() 把秒级 now() 塞进
     // runtime.server_time：跨过整秒边界重取就会换 ETag（这不是 bug，真实 Host

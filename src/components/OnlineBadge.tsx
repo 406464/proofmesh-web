@@ -3,7 +3,7 @@ import { formatInteger } from '@/core/format';
 
 /** Live count of distinct members active within the Host's presence window. */
 export function OnlineBadge() {
-  const { data, error, refresh } = useLiveSnapshot();
+  const { data, error, refresh } = useLiveSnapshot('online');
   const online = data?.online;
   const total = online?.total_nodes;
   const windowMinutes = Math.round((online?.window_seconds ?? 300) / 60);
