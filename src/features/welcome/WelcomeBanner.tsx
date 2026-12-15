@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ProofMeshMark } from '@/components/icons';
 import './welcome.css';
 
 const SEEN_KEY = 'proofmesh_welcome_seen';
@@ -14,7 +15,7 @@ export function markSeen() {
 export function WelcomeLink({ banner = false }: { banner?: boolean }) {
   return (
     <a
-      className={banner ? undefined : 'welcome-help'}
+      className={banner ? 'welcome-banner-link' : 'welcome-help'}
       href="/welcome"
       target="_blank"
       rel="noreferrer"
@@ -38,17 +39,25 @@ export function WelcomeBanner() {
   if (!visible) return null;
   return (
     <aside className="welcome-banner" aria-label="首次使用提示">
-      <span>第一次使用 ProofMesh？</span>
+      <span className="welcome-banner-mark" aria-hidden="true">
+        <ProofMeshMark size={36} />
+      </span>
+      <div className="welcome-banner-copy">
+        <p className="welcome-banner-kicker">FIRST VISIT</p>
+        <p className="welcome-banner-title">第一次来 ProofMesh？</p>
+        <p className="welcome-banner-text">先花两分钟看看新手指南，再选择你的角色开始。</p>
+      </div>
       <WelcomeLink banner />
       <button
         type="button"
+        className="welcome-banner-close"
         aria-label="关闭新手指南提示"
         onClick={() => {
           markSeen();
           setVisible(false);
         }}
       >
-        ×
+        <span aria-hidden="true">×</span>
       </button>
     </aside>
   );

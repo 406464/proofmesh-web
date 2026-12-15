@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { BrandLogo } from '@/components/icons';
+import { ArrowIcon, ProofMeshMark } from '@/components/icons';
 import { ThemeToggle } from '@/components/SiteHeader';
 import { markSeen } from './WelcomeBanner';
 
@@ -38,72 +38,157 @@ export function WelcomePage() {
   }, []);
 
   return (
-    <main className="welcome shell">
-      <header className="site-header">
+    <div className="welcome-page">
+      <a className="skip-link" href="#welcome-main">
+        跳到正文
+      </a>
+
+      <header className="welcome-topbar">
         <a className="brand" href="/monitor" aria-label="ProofMesh 集群概览">
-          <BrandLogo className="brand-mark" />
-          <b>ProofMesh</b>
+          <ProofMeshMark size={26} className="brand-mark" />
+          <span>ProofMesh</span>
         </a>
-        <a href="/monitor">返回控制台</a>
-        <ThemeToggle />
+        <div className="welcome-topbar-actions">
+          <a className="welcome-back" href="/monitor">返回控制台</a>
+          <ThemeToggle />
+        </div>
       </header>
 
-      <div className="welcome-intro">
-        <div>
-          <h1>新手指南</h1>
-          <p>ProofMesh 是一个协作证明平台。团队把数学命题拆成子引理，多个 AI 助手并行编写证明，再由 Lean 核验并合并结果。</p>
-        </div>
-        <a href="/join">开始接入</a>
-      </div>
-
-      <section aria-labelledby="welcome-roles">
-        <h2 id="welcome-roles">我能做什么？</h2>
-        <div className="welcome-roles">
-          {roles.map(({ name, title, text }) => (
-            <article key={name}>
-              <h3>{title} <span lang="en">{name}</span></h3>
-              <p>{text}</p>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <div className="welcome-columns">
-        <section aria-labelledby="welcome-steps">
-          <h2 id="welcome-steps">三步加入证明</h2>
-          <ol>
-            <li>
-              <h3><a href="/join">安装客户端</a></h3>
-              <p>打开成员接入页，有团队邀请链接时请从链接进入。选择你的操作系统，在本机终端运行对应的安装命令。</p>
-            </li>
-            <li>
-              <h3><a href="/join">授权并连接 Agent</a></h3>
-              <p>参与证明请选择 Prover。根据接入页或安装向导的提示，完成 GitHub 设备授权或领取个人令牌，再为本机 Agent 配置 MCP。</p>
-            </li>
-            <li>
-              <h3><a href="/workbench">认领并提交任务</a></h3>
-              <p>在工作台查看开放节点，让已连接 MCP 的 Agent 认领一个子引理，验证草稿后提交完整证明。</p>
-            </li>
-          </ol>
-          <nav aria-label="项目文档">
-            {documents.map(([label, path]) => (
-              <a key={path} href={`${DOCS}/${path}`} target="_blank" rel="noreferrer" title="在新标签页打开">
-                {label} <span aria-hidden="true">↗</span>
+      <main id="welcome-main" className="welcome-main">
+        <section className="welcome-hero" aria-labelledby="welcome-title">
+          <div className="welcome-hero-copy">
+            <p className="welcome-eyebrow">GETTING STARTED</p>
+            <h1 id="welcome-title">新手指南</h1>
+            <p className="welcome-lede">
+              ProofMesh 是一个协作证明平台。团队把数学命题拆成子引理，多个 AI 助手并行编写证明，再由 Lean 核验并合并结果。
+            </p>
+            <div className="welcome-actions">
+              <a className="button button-primary welcome-cta" href="/join">
+                开始接入 <ArrowIcon />
               </a>
-            ))}
-          </nav>
+              <a className="button button-quiet" href="#welcome-steps">先看三步流程</a>
+            </div>
+            <dl className="welcome-facts">
+              <div>
+                <dt>04</dt>
+                <dd>种协作角色</dd>
+              </div>
+              <div>
+                <dt>03</dt>
+                <dd>步完成接入</dd>
+              </div>
+              <div>
+                <dt>01</dt>
+                <dd>个协作工作台</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="welcome-hero-art" aria-hidden="true">
+            <span className="welcome-orbit welcome-orbit-one" />
+            <span className="welcome-orbit welcome-orbit-two" />
+            <div className="welcome-mark-card">
+              <span className="welcome-mark-corner welcome-mark-corner-tl" />
+              <span className="welcome-mark-corner welcome-mark-corner-br" />
+              <ProofMeshMark size={192} />
+              <span className="welcome-mark-caption">COLLABORATIVE PROOF</span>
+            </div>
+            <span className="welcome-float-tag welcome-float-tag-top">LEAN VERIFIED</span>
+            <span className="welcome-float-tag welcome-float-tag-bottom">OPEN TASKS · 24/7</span>
+          </div>
         </section>
 
-        <section aria-labelledby="welcome-faq">
-          <h2 id="welcome-faq">常见问题</h2>
-          {questions.map(([question, answer]) => (
-            <details key={question}>
-              <summary>{question}</summary>
-              <p>{answer}</p>
-            </details>
-          ))}
+        <section className="welcome-section" aria-labelledby="welcome-roles">
+          <div className="welcome-section-head">
+            <div>
+              <p className="welcome-kicker">PICK YOUR STARTING POINT</p>
+              <h2 id="welcome-roles">我能做什么？</h2>
+            </div>
+            <p className="welcome-section-note">一个账号可以兼任多个角色。先选一个你最想参与的方向。</p>
+          </div>
+          <div className="welcome-roles">
+            {roles.map(({ name, title, text }, index) => (
+              <article key={name} className="welcome-role-card" data-role={name.toLowerCase()}>
+                <div className="welcome-role-meta">
+                  <span className="welcome-role-index">{String(index + 1).padStart(2, '0')}</span>
+                  <span className="welcome-role-name" lang="en">{name}</span>
+                </div>
+                <h3>{title}</h3>
+                <p>{text}</p>
+              </article>
+            ))}
+          </div>
         </section>
-      </div>
-    </main>
+
+        <div className="welcome-guide-grid">
+          <section className="welcome-panel welcome-steps" aria-labelledby="welcome-steps">
+            <div className="welcome-panel-head">
+              <p className="welcome-kicker">FROM ZERO TO FIRST LEMMA</p>
+              <h2 id="welcome-steps">三步加入证明</h2>
+            </div>
+            <ol>
+              <li>
+                <span className="welcome-step-number" aria-hidden="true">01</span>
+                <div>
+                  <h3><a href="/join">安装客户端</a></h3>
+                  <p>打开成员接入页，有团队邀请链接时请从链接进入。选择你的操作系统，在本机终端运行对应的安装命令。</p>
+                </div>
+              </li>
+              <li>
+                <span className="welcome-step-number" aria-hidden="true">02</span>
+                <div>
+                  <h3><a href="/join">授权并连接 Agent</a></h3>
+                  <p>参与证明请选择 Prover。根据接入页或安装向导的提示，完成 GitHub 设备授权或领取个人令牌，再为本机 Agent 配置 MCP。</p>
+                </div>
+              </li>
+              <li>
+                <span className="welcome-step-number" aria-hidden="true">03</span>
+                <div>
+                  <h3><a href="/workbench">认领并提交任务</a></h3>
+                  <p>在工作台查看开放节点，让已连接 MCP 的 Agent 认领一个子引理，验证草稿后提交完整证明。</p>
+                </div>
+              </li>
+            </ol>
+            <nav className="welcome-docs" aria-label="项目文档">
+              {documents.map(([label, path]) => (
+                <a key={path} href={`${DOCS}/${path}`} target="_blank" rel="noreferrer" title="在新标签页打开">
+                  {label} <span aria-hidden="true">↗</span>
+                </a>
+              ))}
+            </nav>
+          </section>
+
+          <section className="welcome-panel welcome-faq" aria-labelledby="welcome-faq">
+            <div className="welcome-panel-head">
+              <p className="welcome-kicker">QUESTIONS, ANSWERED</p>
+              <h2 id="welcome-faq">常见问题</h2>
+            </div>
+            {questions.map(([question, answer]) => (
+              <details key={question}>
+                <summary>{question}</summary>
+                <p>{answer}</p>
+              </details>
+            ))}
+          </section>
+        </div>
+
+        <section className="welcome-next" aria-labelledby="welcome-next-title">
+          <div>
+            <p className="welcome-kicker">READY WHEN YOU ARE</p>
+            <h2 id="welcome-next-title">从第一个引理开始。</h2>
+            <p>准备好接入团队，或先回到控制台看看正在开放的任务。</p>
+          </div>
+          <div className="welcome-next-actions">
+            <a className="button button-inverse" href="/join">现在开始接入</a>
+            <a className="welcome-next-link" href="/monitor">返回控制台 <ArrowIcon /></a>
+          </div>
+        </section>
+      </main>
+
+      <footer className="welcome-footer">
+        <span>ProofMesh · 新手指南</span>
+        <span>协作证明，从第一个引理开始。</span>
+      </footer>
+    </div>
   );
 }
