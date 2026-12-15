@@ -1,8 +1,9 @@
 /* Models & Dispatch tab:
  *   1. Model tier guide + interactive model_id classification lookup (`reads.modelTiers`).
  *   2. Dispatch queue view (`reads.dispatchQueue`, auth-gated with graceful 401 prompt).
- *   3. Verifier cluster health summary (`reads.verifiers` when signed in, anonymized —
- *      raw `worker_id` is NEVER rendered in public or overview monitor views).
+ *   3. Verifier cluster health summary (`reads.verifiers` when signed in; raw
+ *      `worker_id` is shown only to signed-in members and never in anonymous
+ *      public or overview monitor views).
  */
 
 import { useMemo, useState, type FormEvent } from 'react';
@@ -449,41 +450,23 @@ function DispatchQueueSection() {
 
 /* ------------------------- 3. verifier health summary --------------------- */
 
-interface SanitizedWorkerRow {
-  key: string;
-  label: string;
-  status: string;
-  backend: string;
-  trusted: boolean;
-  onlyOwn: boolean;
-  sharedDrafts: boolean;
-  activeJobs: number;
-  maxConcurrency: number;
-  jobsCompleted: number;
-  jobsFailed: number;
-  totalCompileMs?: number;
-  workerVersion: string;
-  hardwareText: string;
-}
-
-/** Strips raw `worker_id` and `member_id` for anonymized cluster health summary. */
-function sanitizeWorker(worker: PoolWorker, index: number): SanitizedWorkerRow {
-  return {
-    key: `verifier-slot-${index + 1}`,
-    label: `验证节点 #${index + 1}`,
-    status: worker.status || 'UNKNOWN',
-    backend: worker.backend || '—',
-    trusted: Boolean(worker.trusted),
-    sharedDrafts: worker.capabilities?.participant_shared_drafts === true,
-    onlyOwn: Boolean(worker.capabilities?.only_own),
-    activeJobs: worker.active_jobs,
-    maxConcurrency: worker.max_concurrency,
-    jobsCompleted: worker.jobs_completed,
-    jobsFailed: worker.jobs_failed,
-    totalCompileMs: worker.total_compile_ms,
-    workerVersion: worker.worker_version || '—',
-    hardwareText: hardwareSummary(worker.hardware),
-  };
+/**
+ * Default verifier ordering: online workers first, then by completed jobs
+ * (descending). Equal rows keep the Host's original order so the table is
+ * stable until the user picks an explicit column sort.
+ */
+function orderWorkersByDefault(workers: PoolWorker[]): PoolWorker[] {
+  return workers
+    .map((worker, index) => ({ worker, index }))
+    .sort((a, b) => {
+      const onlineDelta =
+        Number(b.worker.status === 'ONLINE') - Number(a.worker.status === 'ONLINE');
+      if (onlineDelta !== 0) return onlineDelta;
+      const completedDelta = b.worker.jobs_completed - a.worker.jobs_completed;
+      if (completedDelta !== 0) return completedDelta;
+      return a.index - b.index;
+    })
+    .map(({ worker }) => worker);
 }
 
 function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) {
@@ -495,18 +478,18 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
     fetcher: (signal) => reads.verifiers(client, signal),
   });
 
-  const sanitizedRows = useMemo(
-    () => (poolQuery.data?.workers ?? []).map((worker, index) => sanitizeWorker(worker, index)),
+  const workerRows = useMemo(
+    () => orderWorkersByDefault(poolQuery.data?.workers ?? []),
     [poolQuery.data],
   );
 
-  const columns = useMemo<Array<DataColumn<SanitizedWorkerRow>>>(
+  const columns = useMemo<Array<DataColumn<PoolWorker>>>(
     () => [
       {
-        key: 'label',
-        header: '节点（已脱敏）',
+        key: 'worker_id',
+        header: '节点 ID',
         mono: true,
-        render: (row) => row.label,
+        render: (row) => row.worker_id || '—',
       },
       {
         key: 'status',
@@ -522,25 +505,29 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
         key: 'backend',
         header: '后端',
         mono: true,
-        render: (row) => row.backend,
+        render: (row) => row.backend || '—',
       },
       {
         key: 'mode',
         header: '算力范围',
-        render: (row) => (
-          <div className="badge-group">
-            <Badge tone={row.trusted ? 'skin' : 'muted'}>{row.trusted ? '可信算力' : '普通'}</Badge>
-            <Badge tone="muted">{row.onlyOwn ? '仅本人草稿' : row.sharedDrafts ? '共享草稿' : '共享池'}</Badge>
-          </div>
-        ),
+        render: (row) => {
+          const onlyOwn = row.capabilities?.only_own === true;
+          const sharedDrafts = row.capabilities?.participant_shared_drafts === true;
+          return (
+            <div className="badge-group">
+              <Badge tone={row.trusted ? 'skin' : 'muted'}>{row.trusted ? '可信算力' : '普通'}</Badge>
+              <Badge tone="muted">{onlyOwn ? '仅本人草稿' : sharedDrafts ? '共享草稿' : '共享池'}</Badge>
+            </div>
+          );
+        },
       },
       {
         key: 'slots',
         header: '槽位占用',
         align: 'right',
         mono: true,
-        sortValue: (row) => row.activeJobs,
-        render: (row) => `${formatInteger(row.activeJobs)} / ${formatInteger(row.maxConcurrency)}`,
+        sortValue: (row) => row.active_jobs,
+        render: (row) => `${formatInteger(row.active_jobs)} / ${formatInteger(row.max_concurrency)}`,
       },
       {
         key: 'jobs',
@@ -548,8 +535,8 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
         align: 'right',
         mono: true,
         hideOnMobile: true,
-        sortValue: (row) => row.jobsCompleted,
-        render: (row) => `${formatInteger(row.jobsCompleted)} / ${formatInteger(row.jobsFailed)}`,
+        sortValue: (row) => row.jobs_completed,
+        render: (row) => `${formatInteger(row.jobs_completed)} / ${formatInteger(row.jobs_failed)}`,
       },
       {
         key: 'compile',
@@ -557,14 +544,14 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
         align: 'right',
         mono: true,
         hideOnMobile: true,
-        sortValue: (row) => row.totalCompileMs ?? -1,
-        render: (row) => formatMillis(row.totalCompileMs),
+        sortValue: (row) => row.total_compile_ms ?? -1,
+        render: (row) => formatMillis(row.total_compile_ms),
       },
       {
         key: 'hardware',
         header: '硬件规格',
         hideOnMobile: true,
-        render: (row) => row.hardwareText,
+        render: (row) => hardwareSummary(row.hardware),
       },
     ],
     [],
@@ -579,7 +566,7 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
         <div>
           <h2 id="verifier-health-heading">验证集群健康摘要</h2>
           <p className="section-intro">
-            展示验证节点池的聚合吞吐与脱敏健康状态，不公开节点原始标识符。
+            展示验证节点池的聚合吞吐与节点健康状态；未登录公共视图不公开节点原始标识符。
           </p>
         </div>
         <span className="card-meta">
@@ -621,7 +608,7 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
             </div>
           </dl>
           <p className="hint">
-            未登录公共视图仅展示集群聚合计数。登录后可查看各验证节点的脱敏健康状态与负载分布。
+            未登录公共视图仅展示集群聚合计数。登录后可查看各验证节点的健康状态、真实节点 ID 与负载分布。
           </p>
         </div>
       ) : poolQuery.error ? (
@@ -639,16 +626,16 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
                 <dt>在线节点</dt>
                 <dd>
                   <span className="stat-value">
-                    {formatInteger(sanitizedRows.filter((row) => row.status === 'ONLINE').length)}
+                    {formatInteger(workerRows.filter((row) => row.status === 'ONLINE').length)}
                   </span>
-                  <small>共 {formatInteger(sanitizedRows.length)} 个</small>
+                  <small>共 {formatInteger(workerRows.length)} 个</small>
                 </dd>
               </div>
               <div className="stat">
                 <dt>可信算力</dt>
                 <dd>
                   <span className="stat-value">
-                    {formatInteger(sanitizedRows.filter((row) => row.trusted).length)}
+                    {formatInteger(workerRows.filter((row) => Boolean(row.trusted)).length)}
                   </span>
                 </dd>
               </div>
@@ -672,10 +659,10 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
           ) : null}
 
           <DataTable
-            rows={sanitizedRows}
+            rows={workerRows}
             columns={columns}
-            rowKey={(row) => row.key}
-            label="脱敏验证节点状态"
+            rowKey={(row) => row.worker_id}
+            label="验证节点状态"
             loading={poolQuery.loading && !poolQuery.data}
             pageSize={10}
             empty="当前没有登记的验证节点"

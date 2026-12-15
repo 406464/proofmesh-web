@@ -120,7 +120,7 @@ export function VerifierEnrollSection({ origin, v3 }: { origin: string; v3: bool
             <CopyButton text={VERIFIER_COMPOSE_COMMAND} label="Docker Compose 启动命令" />
           </div>
           <p className="hint">
-            在 <code className="code-inline">deploy/verifier</code> 目录下执行启动命令，确认容器健康后即可在「集群监控 → 模型与调度」查看脱敏运行摘要。
+            在 <code className="code-inline">deploy/verifier</code> 目录下执行启动命令，确认容器健康后即可在「集群监控 → 模型与调度」查看运行摘要。
           </p>
         </li>
       </ol>

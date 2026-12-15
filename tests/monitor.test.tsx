@@ -406,7 +406,7 @@ describe('monitor models & dispatch tab', () => {
     expect(await screen.findByText('gpt-6.2-astra')).toBeInTheDocument();
     expect(screen.getByText('登录后可按指定模型查看实时调度队列与档位阻塞情况。')).toBeInTheDocument();
     expect(
-      screen.getByText('未登录公共视图仅展示集群聚合计数。登录后可查看各验证节点的脱敏健康状态与负载分布。'),
+      screen.getByText('未登录公共视图仅展示集群聚合计数。登录后可查看各验证节点的健康状态、真实节点 ID 与负载分布。'),
     ).toBeInTheDocument();
 
     // Must not call protected endpoints or leak worker_id when anonymous
@@ -424,7 +424,7 @@ describe('monitor models & dispatch tab', () => {
     expect(screen.getByText('匹配来源：catalog')).toBeInTheDocument();
   });
 
-  it('loads dispatch queue and anonymized verifier health without exposing raw worker_id when signed in', async () => {
+  it('loads dispatch queue and verifier health with real worker_id when signed in', async () => {
     const { calls } = mockHost(
       authenticatedHost(
         { body: sampleSnapshot() },
@@ -516,13 +516,13 @@ describe('monitor models & dispatch tab', () => {
 
     const { container } = renderMonitorIsolated('/monitor?tab=models');
     expect(await screen.findByText('L-q-01')).toBeInTheDocument();
-    expect(await screen.findByText('验证节点 #1')).toBeInTheDocument();
-    expect(screen.getByText('验证节点 #2')).toBeInTheDocument();
+    expect(await screen.findByText('DESKTOP-SECRET-4569e074')).toBeInTheDocument();
+    expect(screen.getByText('worker-secret-02')).toBeInTheDocument();
     expect(screen.getByText('16 核 · 32 GiB 内存')).toBeInTheDocument();
+    expect(screen.queryByText('验证节点 #1')).not.toBeInTheDocument();
+    expect(screen.queryByText('验证节点 #2')).not.toBeInTheDocument();
 
-    // Raw worker_id and member_id must never appear even in authenticated monitor view
-    expect(container.innerHTML).not.toContain('DESKTOP-SECRET-4569e074');
-    expect(container.innerHTML).not.toContain('worker-secret-02');
+    // Signed-in views show real worker IDs, but member_id is never a monitor column
     expect(container.innerHTML).not.toContain('secret-worker-erin');
 
     // Apply model_id + ready_only filter
@@ -538,6 +538,150 @@ describe('monitor models & dispatch tab', () => {
         true,
       ),
     );
+  });
+
+  it('orders verifier rows online-first by completed jobs before paging and restores the default order after clearing a sort', async () => {
+    const workers = [
+      {
+        worker_id: 'worker-offline-high',
+        status: 'STALE',
+        jobs_completed: 999,
+      },
+      {
+        worker_id: 'worker-online-a',
+        status: 'ONLINE',
+        jobs_completed: 50,
+      },
+      {
+        worker_id: 'worker-online-tie-first',
+        status: 'ONLINE',
+        jobs_completed: 80,
+      },
+      {
+        worker_id: 'worker-online-tie-second',
+        status: 'ONLINE',
+        jobs_completed: 80,
+      },
+      {
+        worker_id: 'worker-online-low',
+        status: 'ONLINE',
+        jobs_completed: 10,
+      },
+      {
+        worker_id: 'worker-offline-mid',
+        status: 'OFFLINE',
+        jobs_completed: 200,
+      },
+      {
+        worker_id: 'worker-online-b',
+        status: 'ONLINE',
+        jobs_completed: 60,
+      },
+      {
+        worker_id: 'worker-online-c',
+        status: 'ONLINE',
+        jobs_completed: 70,
+      },
+      {
+        worker_id: 'worker-online-d',
+        status: 'ONLINE',
+        jobs_completed: 40,
+      },
+      {
+        worker_id: 'worker-online-e',
+        status: 'ONLINE',
+        jobs_completed: 30,
+      },
+      {
+        worker_id: 'worker-online-f',
+        status: 'ONLINE',
+        jobs_completed: 20,
+      },
+      {
+        worker_id: 'worker-online-g',
+        status: 'ONLINE',
+        jobs_completed: 15,
+      },
+      {
+        worker_id: 'worker-offline-low',
+        status: 'STALE',
+        jobs_completed: 1,
+      },
+    ].map((worker) => ({
+      backend: 'lean',
+      active_jobs: 0,
+      max_concurrency: 4,
+      jobs_failed: 0,
+      trusted: false,
+      capabilities: { only_own: false },
+      hardware: null,
+      ...worker,
+    }));
+
+    mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/models/tiers': { body: { tiers: {}, labels: {} } },
+          '/api/dispatch/queue?model_id=unknown': {
+            body: { caller_tier: 'U', blocked_by_min_tier: 0, paused_count: 0, queue: [] },
+          },
+          '/api/verifiers': {
+            body: { verifier_mode: 'remote', jobs: {}, workers },
+          },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=models');
+    expect(await screen.findByText('worker-online-tie-first')).toBeInTheDocument();
+
+    const region = screen.getByRole('region', { name: '验证节点状态' });
+    const rowIds = () =>
+      within(region)
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => within(row).getAllByRole('cell')[0].textContent);
+
+    const defaultFirstPage = [
+      'worker-online-tie-first',
+      'worker-online-tie-second',
+      'worker-online-c',
+      'worker-online-b',
+      'worker-online-a',
+      'worker-online-d',
+      'worker-online-e',
+      'worker-online-f',
+      'worker-online-g',
+      'worker-online-low',
+    ];
+
+    // Default order is applied before DataTable paging: online-first wins over
+    // a higher jobs_completed count on offline workers, and ties stay stable.
+    expect(rowIds()).toEqual(defaultFirstPage);
+    expect(screen.queryByText('worker-offline-high')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    expect(rowIds()).toEqual(['worker-offline-high', 'worker-offline-mid', 'worker-offline-low']);
+    fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+    expect(rowIds()).toEqual(defaultFirstPage);
+
+    // Manual header sorting still works, and clearing it restores the default.
+    const sortCompleted = () => fireEvent.click(screen.getByRole('button', { name: /完成 \/ 失败/ }));
+    sortCompleted();
+    expect(rowIds()[0]).toBe('worker-offline-low');
+
+    sortCompleted();
+    expect(rowIds().slice(0, 4)).toEqual([
+      'worker-offline-high',
+      'worker-offline-mid',
+      'worker-online-tie-first',
+      'worker-online-tie-second',
+    ]);
+
+    sortCompleted();
+    expect(rowIds()).toEqual(defaultFirstPage);
+    expect(screen.queryByText('worker-offline-high')).not.toBeInTheDocument();
   });
 });
 
