@@ -155,6 +155,26 @@ describe('account page', () => {
     expect(post?.body).toEqual({});
   });
 
+  it('keeps a connected member-token identity separate from the GitHub cookie account', async () => {
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: null, github_bound: false, installer_origin: null },
+      },
+      '/api/health': { body: { ok: true, role: 'admin', roles: ['admin', 'planner'], member_id: 'ada' } },
+      'POST /auth/github/account': { status: 401, body: { error: 'GitHub login required' } },
+      '/api/me/agents?activity=1': { body: sampleAgents() },
+    });
+    writeStoredToken('dev-admin');
+
+    renderAt('/account');
+    const tokenIdentity = await screen.findByRole('region', { name: '成员令牌身份' });
+    expect(within(tokenIdentity).getByRole('heading', { name: 'ada' })).toBeInTheDocument();
+    expect(within(tokenIdentity).getByText('令牌会话')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/auth/github/account')).toBe(false);
+    expect(screen.queryByRole('heading', { name: 'octocat' })).not.toBeInTheDocument();
+  });
+
   it('hides missing or malformed credits gracefully without rendering undefined or NaN', async () => {
     mockHost({
       ...signedInBootstrap,

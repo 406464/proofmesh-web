@@ -1,4 +1,4 @@
-/* Minimal local error boundary for the admin console.
+/* Minimal local error boundary for code-split panels.
  *
  * One malformed panel entry must not unmount the whole application: present a
  * recoverable card and keep the rest of the page usable. AdminPage keys the
@@ -26,7 +26,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     /* Keep diagnostics in the console without taking down the route. */
-    console.error(`[admin] ${this.props.label ?? 'panel'} render failed`, error, info.componentStack);
+  console.error(`[panel] ${this.props.label ?? 'panel'} render failed`, error, info.componentStack);
   }
 
   private reset = (): void => {
@@ -41,10 +41,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <p>
           {this.props.label ?? '该面板'}渲染失败：{error.message || '未知错误'}
         </p>
-        <p className="hint">其他分区仍可正常使用；可重试渲染或切换到其它分区后再返回。</p>
+        <p className="hint">
+          其他分区仍可正常使用；可重试渲染或切换分区。若代码分块加载失败，重试仍会命中同一次失败，请刷新页面重新载入。
+        </p>
         <div className="cluster">
           <button type="button" className="button button-small" onClick={this.reset}>
             重试渲染
+          </button>
+          <button type="button" className="button button-small button-quiet" onClick={() => window.location.reload()}>
+            刷新页面
           </button>
         </div>
       </section>

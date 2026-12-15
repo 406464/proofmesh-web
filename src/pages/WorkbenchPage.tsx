@@ -4,27 +4,20 @@
  * v2 avocado minimalist aesthetic with shared UI primitives.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import { commands, mcpToolResult, reads } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskListItem } from '@/api/types';
 import { CopyButton } from '@/components/CopyButton';
-import { Badge, LeanCode, SubTabs, subTabPanelProps, type SubTab } from '@/components/ui';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { Badge, LeanCode, SubTabs, TabFallback, subTabPanelProps, type SubTab } from '@/components/ui';
 import { formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
 import { WorkbenchAuthGate } from '@/features/workbench/AuthGate';
 import { CreateTaskModal } from '@/features/workbench/CreateTaskModal';
-import { DraftVerifyTab } from '@/features/workbench/DraftVerifyTab';
-import { ExplorationsTab } from '@/features/workbench/ExplorationsTab';
-import { MergedProofTab } from '@/features/workbench/MergedProofTab';
-import { NotesTab } from '@/features/workbench/NotesTab';
-import { ProofTreeTab } from '@/features/workbench/ProofTreeTab';
-import { ProposalsPolicyTab } from '@/features/workbench/ProposalsPolicyTab';
 import { TaskDirectory } from '@/features/workbench/TaskDirectory';
-import { ToolkitSearchTab } from '@/features/workbench/ToolkitSearchTab';
-import { VerificationsCreditsTab } from '@/features/workbench/VerificationsCreditsTab';
 import {
   canManageTask,
   isVerifierOnlyRoles,
@@ -43,6 +36,51 @@ type WorkbenchTabId =
   | 'verifications'
   | 'draft'
   | 'toolkit';
+
+/* Each workbench surface is a separate chunk. The task directory remains
+ * eager, while panels that are never opened cost no parse/eval on first load. */
+const loadProofTreeTab = () => import('@/features/workbench/ProofTreeTab');
+const loadMergedProofTab = () => import('@/features/workbench/MergedProofTab');
+const loadNotesTab = () => import('@/features/workbench/NotesTab');
+const loadProposalsPolicyTab = () => import('@/features/workbench/ProposalsPolicyTab');
+const loadExplorationsTab = () => import('@/features/workbench/ExplorationsTab');
+const loadVerificationsCreditsTab = () => import('@/features/workbench/VerificationsCreditsTab');
+const loadDraftVerifyTab = () => import('@/features/workbench/DraftVerifyTab');
+const loadToolkitSearchTab = () => import('@/features/workbench/ToolkitSearchTab');
+
+const ProofTreeTab = lazy(() => loadProofTreeTab().then((module) => ({ default: module.ProofTreeTab })));
+const MergedProofTab = lazy(() => loadMergedProofTab().then((module) => ({ default: module.MergedProofTab })));
+const NotesTab = lazy(() => loadNotesTab().then((module) => ({ default: module.NotesTab })));
+const ProposalsPolicyTab = lazy(() =>
+  loadProposalsPolicyTab().then((module) => ({ default: module.ProposalsPolicyTab })),
+);
+const ExplorationsTab = lazy(() =>
+  loadExplorationsTab().then((module) => ({ default: module.ExplorationsTab })),
+);
+const VerificationsCreditsTab = lazy(() =>
+  loadVerificationsCreditsTab().then((module) => ({ default: module.VerificationsCreditsTab })),
+);
+const DraftVerifyTab = lazy(() =>
+  loadDraftVerifyTab().then((module) => ({ default: module.DraftVerifyTab })),
+);
+const ToolkitSearchTab = lazy(() =>
+  loadToolkitSearchTab().then((module) => ({ default: module.ToolkitSearchTab })),
+);
+
+const WORKBENCH_TAB_PREFETCH: Record<WorkbenchTabId, () => Promise<unknown>> = {
+  tree: loadProofTreeTab,
+  merged: loadMergedProofTab,
+  notes: loadNotesTab,
+  proposals: loadProposalsPolicyTab,
+  explorations: loadExplorationsTab,
+  verifications: loadVerificationsCreditsTab,
+  draft: loadDraftVerifyTab,
+  toolkit: loadToolkitSearchTab,
+};
+
+function prefetchWorkbenchTab(tab: WorkbenchTabId): void {
+  void WORKBENCH_TAB_PREFETCH[tab]().catch(() => undefined);
+}
 
 export function WorkbenchPage() {
   const { taskId } = useParams<{ taskId?: string }>();
@@ -282,57 +320,62 @@ export function WorkbenchPage() {
                   onChange={setActiveTab}
                   label="任务工作台子页"
                   idPrefix="wb-task"
+                  onPrefetch={prefetchWorkbenchTab}
                 />
               </div>
 
               <div {...subTabPanelProps('wb-task', activeTab)}>
-                {activeTab === 'tree' ? (
-                  <ProofTreeTab
-                    task={task}
-                    selectedNodeId={selectedNodeId}
-                    onSelectNode={setSelectedNodeId}
-                    canManage={canManage}
-                    canVerifyDraft={canVerifyDraft}
-                    isPlannerNonOwner={isPlannerNonOwner}
-                    onOpenDraft={openDraftForNode}
-                    onMutated={refreshAll}
-                  />
-                ) : null}
+                <ErrorBoundary key={activeTab} label="任务工作台内容">
+                  <Suspense fallback={<TabFallback label="正在加载工作台页签…" />}>
+                    {activeTab === 'tree' ? (
+                      <ProofTreeTab
+                        task={task}
+                        selectedNodeId={selectedNodeId}
+                        onSelectNode={setSelectedNodeId}
+                        canManage={canManage}
+                        canVerifyDraft={canVerifyDraft}
+                        isPlannerNonOwner={isPlannerNonOwner}
+                        onOpenDraft={openDraftForNode}
+                        onMutated={refreshAll}
+                      />
+                    ) : null}
 
-                {activeTab === 'merged' ? <MergedProofTab task={task} /> : null}
+                    {activeTab === 'merged' ? <MergedProofTab task={task} /> : null}
 
-                {activeTab === 'notes' ? (
-                  <NotesTab task={task} query={notesQuery} onJumpNode={jumpToNode} onNotePosted={refreshAll} />
-                ) : null}
+                    {activeTab === 'notes' ? (
+                      <NotesTab task={task} query={notesQuery} onJumpNode={jumpToNode} onNotePosted={refreshAll} />
+                    ) : null}
 
-                {activeTab === 'proposals' ? (
-                  <ProposalsPolicyTab
-                    task={task}
-                    proposals={pendingProposals}
-                    query={proposalsQuery}
-                    canManage={canManage}
-                    onJumpNode={jumpToNode}
-                    onMutated={refreshAll}
-                  />
-                ) : null}
+                    {activeTab === 'proposals' ? (
+                      <ProposalsPolicyTab
+                        task={task}
+                        proposals={pendingProposals}
+                        query={proposalsQuery}
+                        canManage={canManage}
+                        onJumpNode={jumpToNode}
+                        onMutated={refreshAll}
+                      />
+                    ) : null}
 
-                {activeTab === 'explorations' ? (
-                  <ExplorationsTab task={task} query={explorationsQuery} onJumpNode={jumpToNode} onAdopted={refreshAll} />
-                ) : null}
+                    {activeTab === 'explorations' ? (
+                      <ExplorationsTab task={task} query={explorationsQuery} onJumpNode={jumpToNode} onAdopted={refreshAll} />
+                    ) : null}
 
-                {activeTab === 'verifications' ? (
-                  <VerificationsCreditsTab task={task} onJumpNode={jumpToNode} />
-                ) : null}
+                    {activeTab === 'verifications' ? (
+                      <VerificationsCreditsTab task={task} onJumpNode={jumpToNode} />
+                    ) : null}
 
-                {activeTab === 'draft' ? (
-                  <DraftVerifyTab
-                    task={task}
-                    initialNodeId={draftNodeId ?? selectedNodeId}
-                    onVerified={taskQuery.refresh}
-                  />
-                ) : null}
+                    {activeTab === 'draft' ? (
+                      <DraftVerifyTab
+                        task={task}
+                        initialNodeId={draftNodeId ?? selectedNodeId}
+                        onVerified={taskQuery.refresh}
+                      />
+                    ) : null}
 
-                {activeTab === 'toolkit' ? <ToolkitSearchTab task={task} /> : null}
+                    {activeTab === 'toolkit' ? <ToolkitSearchTab task={task} /> : null}
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             </>
           )}

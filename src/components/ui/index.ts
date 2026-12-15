@@ -13,4 +13,5 @@ export {
 } from './Modal';
 export { SiteNoticeBar, type SiteNotice } from './SiteNoticeBar';
 export { SubTabs, subTabPanelProps, type SubTab, type SubTabsProps } from './SubTabs';
+export { TabFallback } from './TabFallback';
 export { ToastProvider, useToast, type ToastApi, type ToastOptions, type ToastTone } from './Toast';

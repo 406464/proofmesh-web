@@ -21,6 +21,7 @@ describe('ErrorBoundary', () => {
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('测试面板渲染失败：panel exploded');
     expect(screen.getByRole('button', { name: '重试渲染' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument();
   });
 
   it('recovers after a once-only failure when retry is clicked', () => {

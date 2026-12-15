@@ -725,6 +725,15 @@ main:focus {
   padding-top: 48px;
 }
 
+.tab-loading {
+  min-height: 220px;
+  animation: ui-fade var(--speed) var(--ease);
+}
+
+.tab-loading .skeleton-card {
+  min-height: 220px;
+}
+
 /* ---------------------------------- home ----------------------------------- */
 
 .hero {

@@ -839,10 +839,12 @@ export interface SettingControl {
   integer?: boolean;
 }
 
-/** `POST /api/admin/settings` — optimistic update keyed by the previous value. */
-export type UpdateSettingBody =
-  | { key: string; expected: unknown; value: unknown }
-  | { key: 'advanced_worker_overrides'; member_id: string; value: unknown };
+/** `POST /api/admin/settings` — versioned optimistic update keyed by expected. */
+export interface UpdateSettingBody {
+  key: string;
+  expected: unknown;
+  value: unknown;
+}
 
 /** `GET /api/admin/settings` — runtime settings keyed by name (admin). Versioned keys
  *  (e.g. `planner_can_create_tasks`) use `expected: version` on update, 409 on mismatch. */

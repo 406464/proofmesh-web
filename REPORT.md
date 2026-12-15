@@ -334,7 +334,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 | 30 | `POST /api/admin/notices` | `{audience,public,level,action,task_id,starts_at,expires_at,deadline,body,request_key}` | 发布全站公告/调度（时间均为 Unix 秒） |
 | 31 | `POST /api/admin/notices/revoke` | `{notice_id}` | 撤销公告 |
 | 32 | `POST /api/admin/reload` | `{}` | 重载部署配置（期间其他请求返回 503 + `reload_status:"pending"`） |
-| 33 | `POST /api/admin/settings` | `{key,expected,value}` 或 `{key:'advanced_worker_overrides',member_id,worker_id,expected,value}` | `{value}`；`value:null` 恢复启动值；`409` 表示基线过期 |
+| 33 | `POST /api/admin/settings` | `{key,expected,value}` | `{value}`；`value:null` 恢复启动值；`409` 表示基线过期 |
 | 34 | `POST /api/admin/verifiers/cooldown` | `{worker_id,duration_seconds\|null,reason}` | 设置/解除冷静期 |
 | 35a | `POST /api/admin/github/promote-verifier` | `{github_id,member_id,expected_roles}` → `{promoted_devices}` | 单独提升草稿验证权限，保留设备凭据与 Prover 会话。冲突时刷新成员状态，不回退到角色重置接口。 |
 | 35 | `POST /api/admin/github` | `{action:'approve'\|'reject'\|'roles'\|'remove'\|'start_migration',github_id?,request_id?,roles?}` | GitHub 迁移操作 |

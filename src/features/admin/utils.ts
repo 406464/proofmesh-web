@@ -56,10 +56,6 @@ export const SETTING_LABELS: Record<string, { label: string; help: string }> = {
     label: '开放协同探索',
     help: '允许 S/A 档模型领取协同探索工单。',
   },
-  advanced_worker_overrides: {
-    label: '高级 Worker 成员覆盖',
-    help: '按成员 ID 覆盖整题证书验证权限。',
-  },
 };
 
 export const VERIFIER_ROLES = new Set(['verifier', 'trusted_verifier', 'draft_verifier']);

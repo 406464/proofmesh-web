@@ -4,7 +4,9 @@
  *   publishes via POST /api/admin/notices (with idempotent request_key) and revokes
  *   via POST /api/admin/notices/revoke (confirmed via useConfirm()).
  * - Runtime settings: reads GET /api/admin/settings (versioned optimistic concurrency)
- *   plus overview.config.controls and dedicated advanced_worker_overrides ({ key, member_id, value }).
+ *   plus overview.config.controls, and only submits the Host contract
+ *   `{ key, expected, value }`. A legacy member-override form is intentionally
+ *   absent because Engine 3.1.0 no longer implements that setting.
  *   Surfaces 409 Conflict clearly with a one-click refresh/reload action.
  */
 
@@ -257,22 +259,12 @@ export function ConfigTab({ overview, overviewReady, overviewError, onRefreshOve
     /* A snapshot-only payload can only be rendered through overview.config.controls. */
     (settingsIsSnapshot && !overviewReady);
 
+  /* Engine 3.1.0 removed this key. Ignore it even if an older snapshot still
+     advertises it, so the console can never submit the retired payload shape. */
   const overviewControls = useMemo(
-    () => (overview?.config?.controls ?? []).filter((ctrl) => ctrl.key !== 'advanced_worker_overrides'),
+    () => (overview?.config?.controls ?? []).filter((control) => control.key !== 'advanced_worker_overrides'),
     [overview?.config?.controls],
   );
-
-  const advancedOverrideValue = useMemo(() => {
-    const fromOverview = overview?.config?.controls?.find((ctrl) => ctrl.key === 'advanced_worker_overrides')?.value;
-    if (fromOverview && typeof fromOverview === 'object' && !Array.isArray(fromOverview)) {
-      return fromOverview as Record<string, unknown>;
-    }
-    const fromSettings = settingsQuery.data?.advanced_worker_overrides?.value;
-    if (fromSettings && typeof fromSettings === 'object' && !Array.isArray(fromSettings)) {
-      return fromSettings as Record<string, unknown>;
-    }
-    return {};
-  }, [overview?.config?.controls, settingsQuery.data]);
 
   return (
     <div className="admin-panel">
@@ -352,11 +344,6 @@ export function ConfigTab({ overview, overviewReady, overviewError, onRefreshOve
         )}
       </section>
 
-      <AdvancedWorkerOverridesCard
-        currentOverrides={advancedOverrideValue}
-        onSaved={refreshSettings}
-        onReload={refreshSettings}
-      />
     </div>
   );
 }
@@ -1172,144 +1159,5 @@ function ControlSettingCard({
         </div>
       </form>
     </article>
-  );
-}
-
-/* --------------------- Advanced Worker Overrides Card ---------------------- */
-
-function AdvancedWorkerOverridesCard({
-  currentOverrides,
-  onSaved,
-  onReload,
-}: {
-  currentOverrides: Record<string, unknown>;
-  onSaved: () => void;
-  onReload: () => void;
-}) {
-  const { client } = useSession();
-  const toast = useToast();
-
-  const [memberId, setMemberId] = useState('');
-  const [overrideMode, setOverrideMode] = useState<'allow' | 'deny' | 'clear'>('allow');
-  const [busy, setBusy] = useState(false);
-  const [conflict, setConflict] = useState<string | null>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
-
-  const entries = Object.entries(currentOverrides);
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy) return;
-    setLocalError(null);
-    setConflict(null);
-    const trimmed = memberId.trim();
-    if (!trimmed) {
-      setLocalError('请输入目标成员 ID。');
-      return;
-    }
-    const value = overrideMode === 'allow' ? true : overrideMode === 'deny' ? false : null;
-    setBusy(true);
-    try {
-      await commands.updateSetting(client, {
-        key: 'advanced_worker_overrides',
-        member_id: trimmed,
-        value,
-      });
-      setMemberId('');
-      toast.show(`已更新 ${trimmed} 的高级 Worker 授权覆盖`, { tone: 'success' });
-      onSaved();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        const msg = '高级 Worker 覆盖存在并发冲突（409），请先刷新重载后再试。';
-        setConflict(msg);
-        toast.show(msg, { tone: 'error' });
-      } else {
-        const msg = errorMessage(err);
-        setLocalError(msg);
-        toast.show(`更新成员覆盖失败：${msg}`, { tone: 'error' });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section className="card" aria-labelledby="admin-advanced-override-heading">
-      <div className="card-head">
-        <h2 id="admin-advanced-override-heading">高级 Worker 成员覆盖</h2>
-        <span className="card-meta">advanced_worker_overrides</span>
-      </div>
-      <p className="hint" style={{ marginBottom: 16 }}>
-        按成员 ID 覆盖整题证书验证（L2 / 高级 Worker）授权状态，提交请求格式为{' '}
-        <code>{'{ key, member_id, value }'}</code>。
-      </p>
-
-      {conflict ? (
-        <div className="admin-conflict" role="alert" style={{ marginBottom: 14 }}>
-          <span>{conflict}</span>
-          <button
-            type="button"
-            className="button button-small button-primary"
-            onClick={() => {
-              setConflict(null);
-              onReload();
-            }}
-          >
-            刷新重载
-          </button>
-        </div>
-      ) : null}
-
-      <form className="form-grid" onSubmit={(event) => void handleSubmit(event)}>
-        <label className="field">
-          <span className="field-label">成员 ID</span>
-          <input
-            type="text"
-            className="input"
-            placeholder="例如 vera"
-            value={memberId}
-            disabled={busy}
-            onChange={(event) => setMemberId(event.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span className="field-label">覆盖策略</span>
-          <select
-            className="select"
-            value={overrideMode}
-            disabled={busy}
-            onChange={(event) => setOverrideMode(event.target.value as 'allow' | 'deny' | 'clear')}
-          >
-            <option value="allow">授予高级权限 (true)</option>
-            <option value="deny">禁用高级权限 (false)</option>
-            <option value="clear">清除成员覆盖 (null)</option>
-          </select>
-        </label>
-        {localError ? (
-          <p className="field-error field-wide" role="alert">
-            {localError}
-          </p>
-        ) : null}
-        <div className="cluster field-wide">
-          <button type="submit" className="button button-primary button-small" disabled={busy}>
-            {busy ? '更新中…' : '保存成员覆盖'}
-          </button>
-        </div>
-      </form>
-
-      {entries.length > 0 ? (
-        <div className="cluster" style={{ marginTop: 16 }}>
-          {entries.map(([member, val]) => (
-            <Badge key={member} tone={val === true ? 'flesh' : val === false ? 'pit' : 'muted'}>
-              {member}: {String(val)}
-            </Badge>
-          ))}
-        </div>
-      ) : (
-        <p className="hint" style={{ marginTop: 14 }}>
-          当前无自定义成员覆盖记录。
-        </p>
-      )}
-    </section>
   );
 }

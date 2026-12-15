@@ -384,7 +384,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     renderWorkbench('/workbench/L-deep-tree-069');
     expect(await screen.findByRole('heading', { level: 1, name: 'Conjectures.Goldbach.Strong.DeepCase' })).toBeInTheDocument();
 
-    const treeList = screen.getByRole('list');
+    const treeList = await screen.findByRole('list', {}, { timeout: 5000 });
     const rows = within(treeList).getAllByRole('listitem');
 
     const rowFor = (nodeId: string) =>
@@ -465,7 +465,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     await screen.findByRole('heading', { level: 1, name: 'Conjectures.Goldbach.Strong.DeepCase' });
 
     /* Select deep-2-side */
-    fireEvent.click(screen.getByText('deep-2-side', { selector: '.wb-node-id' }));
+    fireEvent.click(await screen.findByText('deep-2-side', { selector: '.wb-node-id' }, { timeout: 5000 }));
     const inspector = screen.getByLabelText('节点详检 deep-2-side');
     expect(within(inspector).getByText('保留 hWindow 假设后重新拆分。')).toBeInTheDocument();
     expect(within(inspector).getByText('非权威参考')).toBeInTheDocument();
@@ -619,7 +619,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
 
     renderWorkbench('/workbench/L-deep-tree-069');
     await screen.findByRole('heading', { level: 1, name: 'Conjectures.Goldbach.Strong.DeepCase' });
-    fireEvent.click(screen.getByText('deep-2-side', { selector: '.wb-node-id' }));
+    fireEvent.click(await screen.findByText('deep-2-side', { selector: '.wb-node-id' }, { timeout: 5000 }));
 
     const inspector = screen.getByLabelText('节点详检 deep-2-side');
     expect(within(inspector).queryByRole('button', { name: /指引/ })).not.toBeInTheDocument();
@@ -732,7 +732,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getByText('统一使用 Mathlib 4.36.0')).toBeVisible();
     expect(notes).toHaveAccessibleName('笔记与公告');
     fireEvent.click(screen.getByRole('tab', { name: '提案与策略' }));
-    expect(screen.getByText('任务详情未提供待审批提案列表。')).toBeVisible();
+    expect(await screen.findByText('任务详情未提供待审批提案列表。', {}, { timeout: 5000 })).toBeVisible();
     expect(calls.some(({ path }) => path === '/mcp')).toBe(false);
   });
 
@@ -1019,7 +1019,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     }));
     renderWorkbench('/workbench/L-deep-tree-069');
     fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
-    fireEvent.change(screen.getByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/, {}, { timeout: 5000 }), { target: { value: 'by trivial' } });
     fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
     expect(await screen.findByText(/等待验证结果 · job_example/)).toBeInTheDocument();
     expect(screen.queryByText('编译未通过')).not.toBeInTheDocument();
@@ -1063,7 +1063,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     renderWorkbench('/workbench/L-deep-tree-069');
     fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
 
-    fireEvent.change(screen.getByLabelText(/草稿 Lean 代码/), { target: { value: 'by\n  sorry' } });
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/, {}, { timeout: 5000 }), { target: { value: 'by\n  sorry' } });
     fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
 
     expect(await screen.findByText('编译未通过')).toBeInTheDocument();
@@ -1138,7 +1138,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     fireEvent.click(await screen.findByRole('tab', { name: /工具库检索/ }));
 
     /* Scoped only_importable search + pagination */
-    fireEvent.change(screen.getByLabelText('工具库关键词'), { target: { value: 'prime' } });
+    fireEvent.change(await screen.findByLabelText('工具库关键词', {}, { timeout: 5000 }), { target: { value: 'prime' } });
     fireEvent.click(screen.getByRole('button', { name: '检索' }));
 
     expect(await screen.findByText('nat-prime-basics')).toBeInTheDocument();
