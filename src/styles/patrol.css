@@ -85,6 +85,20 @@
   padding: 12px 16px;
 }
 
+.patrol-loading {
+  display: grid;
+  gap: 10px;
+}
+
+.patrol-loading-digest {
+  min-height: 112px;
+  margin-bottom: 16px;
+}
+
+.patrol-loading-row {
+  min-height: 84px;
+}
+
 .patrol-row-head {
   display: flex;
   align-items: center;

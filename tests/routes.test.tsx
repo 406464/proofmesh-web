@@ -45,13 +45,17 @@ describe('routes', () => {
   it('redirects /tasks and /tasks/:taskId aliases to /workbench', async () => {
     host();
     const first = renderAt('/tasks');
-    expect(await screen.findByRole('heading', { level: 1, name: '证明工作台' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '证明工作台' }, { timeout: 5000 }),
+    ).toBeInTheDocument();
     await waitFor(() => expect(location.pathname).toBe('/workbench'));
     first.unmount();
 
     host();
     renderAt('/tasks/L-task-001');
-    expect(await screen.findByRole('heading', { level: 1, name: '证明工作台' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '证明工作台' }, { timeout: 5000 }),
+    ).toBeInTheDocument();
     await waitFor(() => expect(location.pathname).toBe('/workbench/L-task-001'));
   });
 

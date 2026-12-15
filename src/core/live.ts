@@ -13,11 +13,12 @@ import type { LiveSnapshot } from '@/api/live';
 import { useQuery, type QueryResult } from './hooks';
 import { useSession } from './session';
 
-export function useLiveSnapshot(view: LiveView): QueryResult<LiveSnapshot> {
+export function useLiveSnapshot(view: LiveView, enabled = true): QueryResult<LiveSnapshot> {
   const { client, connected, authEpoch } = useSession();
   const query = useQuery<LiveSnapshot>({
     key: `cluster-live:${view}:${authEpoch}`,
     interval: POLL_INTERVAL_MS,
+    enabled,
     fetcher: (signal) => reads.clusterLive(client, !connected, signal, view),
   });
 

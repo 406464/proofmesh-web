@@ -37,6 +37,17 @@ const DIGEST_ORDER = [
   'hold_publication',
 ] as const;
 
+// The route unmounts when the user leaves /patrol. Keep the last successful
+// payload so returning from a top-nav destination paints real rows immediately
+// while the query revalidates, instead of showing a false empty state.
+const patrolCandidateCache = new Map<string, PatrolCandidate[]>();
+const patrolDigestCache = new Map<string, PatrolDigest>();
+
+export function clearPatrolCache() {
+  patrolCandidateCache.clear();
+  patrolDigestCache.clear();
+}
+
 export function PatrolPage() {
   const session = useSession();
   const toast = useToast();
@@ -56,11 +67,15 @@ export function PatrolPage() {
     document.title = '成果巡检 · ProofMesh';
   }, []);
 
+  const candidatesKey = canRead
+    ? `patrol-candidates:${session.authEpoch}:${reviewFilter}:${statusFilter}`
+    : null;
+  const digestKey = canRead ? `patrol-digest:${session.authEpoch}` : null;
+
   const candidatesQuery = useQuery<PatrolCandidate[]>({
-    key: canRead
-      ? `patrol-candidates:${session.authEpoch}:${reviewFilter}:${statusFilter}`
-      : null,
+    key: candidatesKey,
     enabled: canRead,
+    initialData: candidatesKey ? patrolCandidateCache.get(candidatesKey) ?? null : null,
     fetcher: (signal) =>
       reads.patrolCandidates(
         session.client,
@@ -73,14 +88,28 @@ export function PatrolPage() {
   });
 
   const digestQuery = useQuery<PatrolDigest>({
-    key: canRead ? `patrol-digest:${session.authEpoch}` : null,
+    key: digestKey,
     enabled: canRead,
+    initialData: digestKey ? patrolDigestCache.get(digestKey) ?? null : null,
     fetcher: (signal) => reads.patrolDigest(session.client, signal),
   });
+
+  useEffect(() => {
+    if (candidatesKey && candidatesQuery.data !== null) {
+      patrolCandidateCache.set(candidatesKey, candidatesQuery.data);
+    }
+  }, [candidatesKey, candidatesQuery.data]);
+
+  useEffect(() => {
+    if (digestKey && digestQuery.data) {
+      patrolDigestCache.set(digestKey, digestQuery.data);
+    }
+  }, [digestKey, digestQuery.data]);
 
   const unavailable = isPatrolUnavailable(candidatesQuery.error);
   const candidates = candidatesQuery.data ?? [];
   const digest = digestQuery.data;
+  const candidatesPending = candidatesQuery.data === null && !candidatesQuery.error;
 
   const refresh = () => {
     candidatesQuery.refresh();
@@ -167,7 +196,11 @@ export function PatrolPage() {
         </div>
       ) : (
         <>
-          {digest ? <PatrolDigestPanel digest={digest} /> : null}
+          {digest ? (
+            <PatrolDigestPanel digest={digest} />
+          ) : candidatesPending ? (
+            <div className="card skeleton-card patrol-loading-digest" aria-hidden="true" />
+          ) : null}
 
           <div className="patrol-filters">
             <label className="field">
@@ -208,10 +241,17 @@ export function PatrolPage() {
             </p>
           ) : null}
 
-          {candidates.length === 0 &&
-          !candidatesQuery.loading &&
-          !candidatesQuery.error &&
-          !unavailable ? (
+          {candidatesPending ? (
+            <div className="patrol-loading" role="status" aria-busy="true">
+              <span className="sr-only">正在读取巡检队列…</span>
+              {[0, 1, 2].map((index) => (
+                <div key={index} className="card skeleton-card patrol-loading-row" aria-hidden="true" />
+              ))}
+            </div>
+          ) : candidates.length === 0 &&
+            !candidatesQuery.loading &&
+            !candidatesQuery.error &&
+            !unavailable ? (
             <div className="card patrol-empty" role="status">
               <p>暂无巡检候选。运行一次巡检或稍后再来。</p>
             </div>

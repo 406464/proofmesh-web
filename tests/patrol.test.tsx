@@ -7,13 +7,13 @@
  * 503) degrades to an empty state instead of an error storm.
  */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PatrolCandidate, PatrolDigest } from '../src/api/types';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
 import { SessionProvider, writeStoredToken } from '../src/core/session';
-import { PatrolPage } from '../src/pages/PatrolPage';
+import { clearPatrolCache, PatrolPage } from '../src/pages/PatrolPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
 function renderPatrol(initialEntry = '/patrol') {
@@ -101,6 +101,7 @@ function patrolRoutes(
 
 beforeEach(() => {
   localStorage.clear();
+  clearPatrolCache();
 });
 
 afterEach(() => {
@@ -178,6 +179,41 @@ describe('PatrolPage · queue rendering', () => {
             call.path.includes('status_class=merged'),
         ),
       ).toBe(true);
+    });
+  });
+
+  it('shows the cached queue on remount while its first request revalidates', async () => {
+    writeStoredToken('tok-prover');
+    const routes = patrolRoutes('prover', {
+      'GET /api/patrol/candidates': { body: SAMPLE_CANDIDATES },
+      'GET /api/patrol/digest': { body: SAMPLE_DIGEST },
+    });
+    mockHost(routes);
+    const first = renderPatrol();
+    await screen.findByText('L-gamma');
+    first.unmount();
+
+    const remountHost = mockHost(routes);
+    let releaseCandidates = () => {};
+    const candidatesGate = new Promise<void>((resolve) => {
+      releaseCandidates = resolve;
+    });
+    const originalFetch = remountHost.fetchMock;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes('/api/patrol/candidates')) await candidatesGate;
+        return originalFetch(input, init);
+      }),
+    );
+
+    renderPatrol();
+    expect(await screen.findByText('L-gamma')).toBeInTheDocument();
+    expect(screen.queryByText('暂无巡检候选')).toBeNull();
+
+    await act(async () => {
+      releaseCandidates();
+      await Promise.resolve();
     });
   });
 });

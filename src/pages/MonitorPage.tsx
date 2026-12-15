@@ -4,7 +4,7 @@
  * Raw `alerts[].message`, `worker_id`, and `online.*.members` are never rendered.
  */
 
-import { useEffect, useId, useMemo } from 'react';
+import { useEffect, useId, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import { POLL_INTERVAL_MS } from '@/api/config';
@@ -33,7 +33,27 @@ export function MonitorPage() {
   const tabsId = useId();
 
   const activeTab = parseMonitorTab(searchParams.get('tab'));
-  const { data, error, refresh } = useLiveSnapshot(liveViews[activeTab]);
+  const visitedTabs = useRef(new Set<MonitorTab>());
+  visitedTabs.current.add(activeTab);
+
+  // Keep one stable query per snapshot view. Switching a tab only toggles its
+  // `enabled` flag: the already-loaded payload stays in its hook and is shown
+  // immediately while it revalidates. Previously one hook changed its key on
+  // every tab switch, and useQuery cleared the payload first, so the content
+  // (and the task-count badge) shrank to a skeleton and then grew back.
+  const tasksQuery = useLiveSnapshot(
+    liveViews.overview,
+    activeTab === 'overview' || activeTab === 'tasks',
+  );
+  const summaryQuery = useLiveSnapshot(liveViews.models, activeTab === 'models');
+  const rankingsQuery = useLiveSnapshot(liveViews.leaderboard, activeTab === 'leaderboard');
+  const activeQuery =
+    activeTab === 'models'
+      ? summaryQuery
+      : activeTab === 'leaderboard'
+        ? rankingsQuery
+        : tasksQuery;
+  const { data, error, refresh } = activeQuery;
 
   useEffect(() => {
     document.title = '集群监控 · ProofMesh';
@@ -46,12 +66,13 @@ export function MonitorPage() {
     setSearchParams(params, { replace: true });
   };
 
+  const countSnapshot = tasksQuery.data ?? summaryQuery.data ?? rankingsQuery.data;
+  const taskCount = countSnapshot?.outcomes?.tasks_total ?? countSnapshot?.tasks_summary?.length;
   const tabs = useMemo(() => {
-    const taskCount = data?.outcomes?.tasks_total ?? data?.tasks_summary?.length;
     return MONITOR_TABS.map((tab) =>
       tab.id === 'tasks' && typeof taskCount === 'number' ? { ...tab, count: taskCount } : tab,
     );
-  }, [data]);
+  }, [taskCount]);
 
   return (
     <div className="monitor">
@@ -76,34 +97,48 @@ export function MonitorPage() {
         />
       </div>
 
-      <div {...subTabPanelProps(tabsId, activeTab)}>
-        {activeTab === 'overview' ? (
-          data ? (
-            <OverviewTab snapshot={data} />
-          ) : error ? (
-            <div className="card empty-state" role="alert">
-              <p>暂时无法读取集群快照：{errorMessage(error)}</p>
-              <button type="button" className="button button-small" onClick={refresh}>
-                重试
-              </button>
-            </div>
-          ) : (
-            <div className="monitor-grid" aria-busy="true">
-              {[0, 1, 2, 3].map((index) => (
-                <div key={index} className="card skeleton-card" />
-              ))}
-            </div>
-          )
-        ) : null}
-
-        {activeTab === 'tasks' ? (
-          <TasksTab snapshot={data} snapshotLoading={!data && !error} />
-        ) : null}
-
-        {activeTab === 'models' ? <ModelsTab snapshot={data} /> : null}
-
-        {activeTab === 'leaderboard' ? <LeaderboardTab snapshot={data} /> : null}
-      </div>
+      {/*
+        Keep a tab mounted after its first visit, hidden when inactive. The
+        snapshot hooks above already retain the per-view payload, but tabs such
+        as models and leaderboard also own local catalog/ranking queries and
+        filter state. Unmounting those tabs threw that state away and made the
+        content collapse to a skeleton and expand again on every switch.
+      */}
+      {MONITOR_TABS.map((tab) => {
+        if (!visitedTabs.current.has(tab.id)) return null;
+        const isActive = tab.id === activeTab;
+        return (
+          <div key={tab.id} {...subTabPanelProps(tabsId, tab.id)} hidden={!isActive}>
+            {tab.id === 'overview' ? (
+              tasksQuery.data ? (
+                <OverviewTab snapshot={tasksQuery.data} />
+              ) : tasksQuery.error ? (
+                <div className="card empty-state" role="alert">
+                  <p>暂时无法读取集群快照：{errorMessage(tasksQuery.error)}</p>
+                  <button type="button" className="button button-small" onClick={tasksQuery.refresh}>
+                    重试
+                  </button>
+                </div>
+              ) : (
+                <div className="monitor-grid" aria-busy="true">
+                  {[0, 1, 2, 3].map((index) => (
+                    <div key={index} className="card skeleton-card" />
+                  ))}
+                </div>
+              )
+            ) : tab.id === 'tasks' ? (
+              <TasksTab
+                snapshot={tasksQuery.data}
+                snapshotLoading={!tasksQuery.data && !tasksQuery.error}
+              />
+            ) : tab.id === 'models' ? (
+              <ModelsTab snapshot={summaryQuery.data} />
+            ) : (
+              <LeaderboardTab snapshot={rankingsQuery.data} />
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
@@ -157,6 +157,84 @@ describe('monitor page', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: '集群总览' }));
     expect(location.search).toBe('');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  });
+
+  it('keeps the loaded view and task-count badge while another tab view is loading', async () => {
+    const host = mockHost(
+      anonymousHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/models/tiers': { body: { tiers: { S: { models: ['gpt-6.2-astra'] } }, labels: { S: '前沿' } } },
+          '/api/leaderboard': { status: 401, body: { error: 'bearer token required' } },
+        },
+      ),
+    );
+    let releaseSummary = () => {};
+    const summaryGate = new Promise<void>((resolve) => {
+      releaseSummary = resolve;
+    });
+    const originalFetch = host.fetchMock;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes('public=1') && String(input).includes('omit=tasks_summary')) {
+          await summaryGate;
+        }
+        return originalFetch(input, init);
+      }),
+    );
+
+    renderMonitor('/monitor');
+    await screen.findByText('2,251');
+    expect(screen.getByRole('tab', { name: /任务进度/ })).toHaveTextContent('368');
+
+    fireEvent.click(screen.getByRole('tab', { name: '模型与调度' }));
+    await screen.findByRole('heading', { name: '模型分级指南' });
+    // The new view is still waiting for its request, but the tasks badge must
+    // not disappear and reappear (which is what made the tab row jitter).
+    expect(screen.getByRole('tab', { name: /任务进度/ })).toHaveTextContent('368');
+
+    fireEvent.click(screen.getByRole('tab', { name: /任务进度/ }));
+    expect(screen.getByRole('heading', { name: '任务进度' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /任务进度/ })).toHaveTextContent('368');
+
+    await act(async () => {
+      releaseSummary();
+      await Promise.resolve();
+    });
+  });
+
+  it('keeps a visited tab mounted so its child query is not restarted on return', async () => {
+    const host = mockHost(
+      anonymousHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/models/tiers': { body: { tiers: { S: { models: ['gpt-6.2-astra'] } }, labels: { S: '前沿' } } },
+          '/api/leaderboard': { status: 401, body: { error: 'bearer token required' } },
+        },
+      ),
+    );
+
+    renderMonitor('/monitor');
+    await screen.findByText('2,251');
+
+    fireEvent.click(screen.getByRole('tab', { name: '排行榜与动态' }));
+    await screen.findByRole('heading', { name: '贡献者排行榜' });
+    await waitFor(() =>
+      expect(host.calls.filter((call) => call.path === '/api/leaderboard')).toHaveLength(1),
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: '集群总览' }));
+    fireEvent.click(screen.getByRole('tab', { name: '排行榜与动态' }));
+    expect(screen.getByRole('heading', { name: '贡献者排行榜' })).toBeInTheDocument();
+    expect(host.calls.filter((call) => call.path === '/api/leaderboard')).toHaveLength(1);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
   });
 });
 
