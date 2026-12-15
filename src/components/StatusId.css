@@ -1,0 +1,35 @@
+/* Online/offline entity names: colour + underline (not colour alone). */
+
+:root {
+  --status-online: #16724a;
+  --status-offline: #b3261e;
+}
+
+:root[data-theme='dark'] {
+  --status-online: #7fd6aa;
+  --status-offline: #ff9a8f;
+}
+
+.status-id {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-id.is-online {
+  color: var(--status-online);
+  text-decoration: underline dashed;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  text-decoration-skip-ink: none;
+}
+
+.status-id.is-offline {
+  color: var(--status-offline);
+}
+
+@media (forced-colors: active) {
+  .status-id.is-online {
+    text-decoration: underline;
+  }
+}
