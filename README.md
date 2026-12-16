@@ -1,10 +1,23 @@
 # ProofMesh Web
 
-ProofMesh 的独立浏览器前端。这是把 [ProofMesh Engine](https://github.com/zhu-chen/ProofMesh) 里**内嵌在 Python 服务端的整块前端**（`dashboard.py` 的 PAGE 模板、`dashboard.css`、`admin_view.py`、`github_view.py`、`tile_motion.py`）完整剥离出来，并用 **React 19 + TypeScript + Vite** 重写的版本。
+ProofMesh 的独立浏览器前端：极简牛油果主题首页，完整覆盖集群监控、证明工作台、成员/Verifier 接入、个人中心与管理员控制台。
+React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Host 的 REST / MCP 接口（契约见 [`REPORT.md`](REPORT.md) §5）。
 
-- **完全前后端分离**：前端只依赖 REST/MCP 契约（见 [`REPORT.md`](REPORT.md) §5），不再由 Python 渲染任何 HTML。
-- **样式零漂移**：`src/styles/dashboard.css`、`tile-motion.css` 与 Engine 逐字节一致，DOM id/class 契约保留，Metro UI 外观不变。
-- **可独立运行**：自带 `mock/` 独立后端（内存实现全部接口），不装 Python 也能把四个视图和个人中心跑起来。
+## 页面与路由
+
+| 路径 | 内容 |
+| --- | --- |
+| `/` | 极简首页：项目说明、按系统切换的一键安装命令、QQ 社群、在线参与人数 |
+| `/welcome` | 公开新手指南，含角色、接入步骤、常见问题与文档。顶栏帮助在新标签页打开，首次提示可关闭。 |
+| `/monitor` | 集群监控（`?tab=overview\|tasks\|models\|leaderboard`）：集群总览、任务进度、模型分级与派发队列、排行榜与动态（公开态仅展示聚合脱敏数据） |
+| `/workbench`、`/workbench/:taskId` | 证明工作台：任务目录与创建、证明树（视觉缩进封顶 4 级，兼容深度 ≥ 8 树）、节点详检与 6 项操控、合并证明、笔记与公告（Markdown/LaTeX 预览）、提案与策略、探索工单采纳、MCP 草稿验证、工具库检索 |
+| `/join`、`/join/form` | 接入指南：一键安装与制品校验、容器化 Verifier 节点注册（`worker enroll` + `deploy/verifier/.env`）、邀请码兑换（`#invite?code=`）、官方社群 |
+| `/auth/github/account`、`/account` | 个人中心（GitHub OAuth 落地 `#welcome` 与成员令牌双模式）：账号摘要、积分来源、并行 Agent 控制与撤销、设备撤销、旧令牌防回显绑定与邀请加入 |
+| `/admin` | 管理员控制台（`?tab=overview\|access\|config\|verifiers\|github\|goldbach`，具名管理员和 Host 管理令牌可见）：运维与维护模式、邀请/令牌治理、公告与乐观锁配置、验证节点健康与冷静期、GitHub 团队审批、Goldbach 同步目录 |
+
+旧链接自动兼容：`/live`、`/status`、`/#live…` → `/monitor`；`/tasks`、`/tasks/:taskId`、`/#workbench…` → `/workbench`；`/#invite…` → `/join#invite…`（读取邀请码后从地址栏移除 `code`）；`/#admin` → `/admin`；其余未知路径回到首页。除首页外各业务页均按 `React.lazy` 分包懒加载。
+
+启用 GitHub 登录时，接入页在当前标签页暂存邀请码和邀请范围。登录后在个人中心确认成员 ID 与角色，绑定成功后清除暂存。未启用 GitHub 登录时，接入页直接兑换个人令牌。
 
 ## 快速开始
 
@@ -12,90 +25,67 @@ ProofMesh 的独立浏览器前端。这是把 [ProofMesh Engine](https://github
 npm install
 
 # 终端 1：独立 mock 后端（http://127.0.0.1:8799）
-npm run dev:mock
+npm run dev:mock            # MOCK_GITHUB_MODE=enabled 可模拟 GitHub 登录
 
-# 终端 2：前端开发服务器（http://localhost:4173，/api 等路径已代理到 mock）
+# 终端 2：前端开发服务器（http://localhost:4173，/api、/auth 等已代理到 mock）
 npm run dev
 ```
 
-打开 <http://localhost:4173/>：
+连接真实 Host：`VITE_API_TARGET=http://127.0.0.1:8765 npm run dev`。
 
-| 链接 | 说明 |
+### Mock Host
+
+`mock/server.mjs` 是有状态的内存实现，覆盖 `src/api/endpoints.ts` 的全部端点（文件头注释列出全部环境开关）。
+
+| 凭据 | 身份 |
 | --- | --- |
-| `http://localhost:4173/?token=dev-admin#live` | 管理员视角的集群概览（`?token=` 仅在 dev 生效） |
-| `#workbench` | 任务工作台 |
-| `#invite` / `/join#invite?code=…` | 成员接入与邀请兑换 |
-| `#admin` | 管理员控制台 |
-| `/account` | GitHub 个人中心 |
+| `dev-admin` | ada（admin + planner） |
+| `dev-planner` | lin（planner） |
+| `dev-prover` | bob（prover） |
+| `dev-verifier` | vera（verifier） |
+| Cookie `pm_github_mock=1`（`MOCK_GITHUB_MODE=enabled`） | GitHub 账号 proofsmith，绑定 bob |
 
-Mock 令牌：`dev-admin`（admin+planner）、`dev-planner`、`dev-prover`、`dev-verifier`。
+开发模式下可用 `?token=dev-admin` 直接注入令牌。示例邀请码 `pmi_mockalpha01`；任务 `L-deep-tree-069` 是深度 8 的证明树，用于验证深度缩进封顶与节点全状态展示。
 
-连真实 Host（Vite 代理 `/api`、`/auth`、`/mcp`，浏览器视角仍是同源）：
-
-`ash
-# 本机 Engine
-VITE_API_TARGET=http://127.0.0.1:8765 npm run dev
-
-# 公共 dev Host（只读大屏可直接看；工作台/管理员需要该 Host 的成员令牌）
-VITE_API_TARGET=http://106.55.18.79:8765 npm run dev -- --port 4173
-`
-
-> 该 dev Host 未实现 `GET /api/web/bootstrap`，前端会自动回退到公开快照与 `/api/models/tiers` 推导部署事实。
-
-## 脚本
+## 验证命令
 
 ```bash
-npm run build       # tsc --noEmit + vite build → dist/
-npm run preview     # 预览构建产物（同样代理 /api）
-npm test            # vitest：格式化、路由、分页、Markdown/LaTeX、API 客户端
-npm run test:api    # node --test：mock 后端契约测试
-npm run typecheck
+npm run typecheck                     # tsc -b --pretty false（含 noUnusedLocals/Parameters）
+npm run build                         # tsc -b && vite build → dist/
+node scripts/check_base_bootstrap.mjs # 校验非根路径 --base 下的 /bootstrap.js 重写
+npm test                              # vitest：15 个测试文件，覆盖全部页面、路由、UI 原语与部署契约
+npm run test:api                      # node --test：mock 后端全量多角色 API 契约测试
 ```
 
 ## 目录
 
 ```text
-index.html                   控制台入口（主题 cookie 引导，与 Engine 一致）
+index.html               入口（主题在 public/bootstrap.js 中于首帧前恢复）
 src/
-  App.tsx                    路由表 + 控制台外壳（masthead / 导航 / 站点公告）
-  api/
-    config.ts                API 基址、令牌存储键、轮询与超时参数
-    client.ts                ApiClient：Bearer、ETag/304、15s GET 超时、错误映射
-    endpoints.ts             **全部** REST 端点与读写函数（唯一知道 URL 的地方）
-    types.ts                 跨功能共享的响应类型
-  core/
-    session.tsx              凭据、bootstrap 特性开关、身份与角色、模型目录
-    hooks.ts                 useQuery（轮询/中止/竞态防护）、useTick、useNow
-    router.ts                #live/#workbench/#invite/#admin 解析与跳转
-    ui.tsx                   Metro 弹窗（confirm/prompt）、toast、状态行
-    markdown.ts              markdown-it + KaTeX（四种数学定界符）
-    lean.ts / theme.ts / format.ts
-  components/                 Tile、DataTable+Pager、LeanBlock、MarkdownEditor、icons…
-  features/
-    live/                    集群概览：KPI 磁贴、任务进度、观测表格、分级指南
-    workbench/               任务工作台：节点树、租约、队列、公告、提案、合并证明…
-    admin/                   管理员控制台
-    join/                    成员接入、邀请与客户端命令
-    account/                 个人中心（Shadow DOM 隔离的 Engine 样式）
-  styles/dashboard.css       Engine 设计系统（逐字节复用）
-mock/server.mjs              独立 Mock Host API（内存状态，可交互）
-tests/                       单元测试 + mock 契约测试
+  App.tsx                路由表、旧书签重定向、React.lazy 分包外壳与静态页脚
+  config/site.ts         站点文案、社群 QQ 群号与二维码路径、安装器兜底与静态反馈链接
+  api/                   数据层：ApiClient（Bearer、ETag、超时）、endpoints.ts（唯一 URL 出口）、类型
+  core/                  会话与角色、bootstrap 解析、useQuery 轮询、集群快照、站点公告、Lean 词法、主题、格式化
+  components/            页头导航、复制按钮、在线人数徽章、图标
+  components/ui/         共享组件：Badge、SubTabs、DataTable/Pager、Modal/useConfirm、Toast、LeanCode、SiteNoticeBar
+  pages/                 HomePage、MonitorPage、WorkbenchPage、JoinPage、AccountPage、AdminPage
+  features/              按业务域拆分：monitor/、join/、account/、workbench/、admin/
+  styles/                global.css（牛油果暗/亮主题令牌与基础原语）及各页面独立样式表
+  assets/                官方标志、QQ 群二维码
+mock/server.mjs          独立有状态 Mock Host API
+tests/                   单元测试、全页面集成测试与 mock 契约测试
 ```
 
-## 与 Engine 的关系
+## 配置与安全
 
-| Engine 位置 | React 复用位置 |
-| --- | --- |
-| `dashboard.py` PAGE（HTML+内联 JS） | `src/App.tsx`、`src/features/**` |
-| `dashboard.css` | `src/styles/dashboard.css`（逐字节复制） |
-| `admin_view.py` PANEL/SCRIPT | `src/features/admin/**` |
-| `github_view.py` ACCOUNT | `src/features/account/**`（Shadow DOM 隔离） |
-| `tile_motion.py` STYLE | `src/styles/tile-motion.css`（逐字节复制） |
-| `dashboard.join_prompt()` | `src/features/join/prompts.generated.ts` |
-| `client_setup.invite_clients()` | `src/features/join/clients.generated.ts` |
-
-派生文件已随仓库提交；从 Engine 重新导出这些产物的方法见 [`REPORT.md`](REPORT.md) §2.2。剥离时的原始快照与生成脚本不在仓库内（避免 4 MB 重复内容）。
+- **社群**：QQ 群号和链接配置在 `src/config/site.ts` 的 `community` 中。二维码使用内置的 `src/assets/qq-group-qr-standardized.svg`。
+- **GitHub 头像**：部署示例的 `img-src` 允许同源、数据图片、`https://github.com` 和 `https://avatars.githubusercontent.com`。头像加载失败时显示用户名首字母。
+- **品牌**：`src/assets/proofmesh-logo.png` 与 `public/favicon.png` 取自 ProofMesh-org 官方标志。
+- **安装命令**：优先使用 Host 公布的安装器地址（bootstrap `installer_origin`，或 `/api/runtime.client_artifacts_hosted` 时的同源地址），否则使用 `fallbackInstallerOrigin`；严格校验纯 `http(s)` 来源。
+- **页脚反馈**：页脚「问题反馈」链接为静态模板 URL（`SITE.feedbackUrl`），不拼接当前路由、查询串或凭据。
+- **运行时注入**：反向代理可覆盖 `/bootstrap.js`，注入 `window.__PROOFMESH_CONFIG__ = { api_base, bootstrap }`。
+- **隐私**：公开集群快照仅读取聚合计数，提醒按 code 显示固定文案，不渲染原始消息、私有 `worker_id` 或成员列表。`tests/monitor.test.tsx` 对此有回归测试。
 
 ## 许可
 
-MIT（见 `LICENSE`）。图标来自 Microsoft Fluent UI System Icons 与 GitHub Octicons，均为 MIT。
+MIT（见 `LICENSE`）。GitHub 图标来自 GitHub Octicons（MIT）。

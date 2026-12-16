@@ -1,18 +1,20 @@
-/* 在线/离线状态内联到实体 ID 上，替代单独的"状态"列。
- *
- * 颜色 + 下划线双编码：在线为绿色 + 下划线，离线为红色且无下划线，因此红绿色盲
- * 用户仍能靠下划线区分；title 与 aria-label 同时给出文本状态，避免只靠颜色。
- * 样式定义在 src/styles/app.css（dashboard.css 保持与 Engine 逐字节一致）。
- */
+import './StatusId.css';
 
 export interface StatusIdProps {
-  /** 实体 ID（成员名、节点 ID 等）。 */
+  /** Member handle shown in the leaderboard. */
   id: string;
-  /** true = 在线 / ONLINE；false = 离线 / STALE / 已过期。 */
+  /** true = online, false = offline. */
   online: boolean;
   className?: string;
 }
 
+/**
+ * Inline online/offline marker for an entity name.
+ *
+ * Uses two redundant cues: online is green + dashed underline, offline is red
+ * without the underline. The title and aria-label carry the text status too,
+ * so colour is never the only signal.
+ */
 export function StatusId({ id, online, className }: StatusIdProps) {
   const status = online ? '在线' : '离线';
   return (

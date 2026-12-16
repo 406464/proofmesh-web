@@ -9,21 +9,27 @@
 
 | 维度 | 核对版本 / 来源 | 说明 |
 | --- | --- | --- |
-| **Web 基线** | `ProofMesh-org/proofmesh-web@dev` (`b7ae64b`) + 本次定向契约修复 | React 19 + TypeScript 5.8 + Vite 6 独立静态前端 |
-| **Host 对照基线** | `ProofMesh-org/ProofMesh@dev` (`25abd7a`) | 对照 Python `proofmesh/server.py`、`proofmesh/github_auth.py`、`proofmesh/rpc.py`、`proofmesh/exploration.py`、`proofmesh/admin.py`、`proofmesh/service.py` 与 Rust `rust/crates/pm-router/src/**` |
+| **Web 基线** | `proofmesh-web@3.0.0`（牛油果主题全量重构，`feat/web-redesign-avocado`） | React 19 + TypeScript 5.8 + Vite 6 独立静态前端，首页轻量首屏 + `React.lazy` 业务分包 |
+| **Host 对照基线** | `ProofMesh-org/ProofMesh@dev` (`25abd7a` 及后续 `pm-router` / `pm-service` 更新) | 对照 Python `proofmesh/server.py`、`proofmesh/github_auth.py`、`proofmesh/rpc.py`、`proofmesh/exploration.py`、`proofmesh/admin.py`、`proofmesh/service.py` 与 Rust `rust/crates/pm-router/src/**` |
 | **Client 制品基线** | `ProofMesh-org/proofmesh-client` (`v2.15.0` / `bundle.py` schema `1`) | 对照 `/install.sh`、`/install.ps1`、`/client.pyz`、`/client.pyz.sha256`、`/client-bundle.json` |
-| **动态接口覆盖** | **42** 现有数据接口（18 GET + 24 POST）+ **2** OAuth 跳转 + **1** 拟增 `GET /api/web/bootstrap` + **1** 无头 Host 实际 `GET /api/runtime` | 完整覆盖 `#273` 全部 45 条动态契约并补齐 `dev` 无头 Host 实际入口 |
-| **部署与制品覆盖** | **7** 组 Web SPA 直达入口 + `/auth/github/account` GET/POST 同路径分流 + **5** 个客户端脚本/制品/清单地址 | 覆盖 Vite 开发代理、Nginx 同域部署模板与 React Router 路由表 |
-| **自动化验证** | `npm run build` + `npm test` (Vitest) + `npm run test:api` (Node HTTP 多角色契约回归) | 覆盖匿名 / `verifier` / `prover` / `planner` / `admin` 身份、写后刷新持久化、关闭 GitHub 登录模式与静态防漂移守卫 |
+| **动态接口覆盖** | 全量 `src/api/endpoints.ts` 唯一 URL 出口（含 `/api/tasks` 创建、`/api/toolkit/search`、`/api/notices`、`/api/admin/maintenance`、`/api/admin/settings`、`/api/admin/verifiers/health-events`、`/api/admin/goldbach*`、`/api/me/agents*` 与 MCP 工具） | 完整覆盖 `#273` 全部契约及后续 Host 新增端点，由 `tests/contract.test.ts` 与 `tests/api-surface.test.tsx` 守卫 |
+| **部署与制品覆盖** | `/`, `/monitor`, `/workbench[/:taskId]`, `/join[/form]`, `/account`, `/admin`, `GET/POST /auth/github/account` 同路径分流、旧路径/Hash 重定向与 5 个客户端制品地址 | 覆盖 Vite 开发代理、Nginx 同域部署模板与 React Router 路由表 |
+| **自动化验证** | `npm run typecheck` + `npm run build` + `node scripts/check_base_bootstrap.mjs` + `npm test` + `npm run test:api` | 覆盖匿名 / `verifier` / `prover` / `planner` / `admin` 身份、写后刷新持久化、关闭 GitHub 登录模式与静态防漂移守卫 |
 
 ### 验收结果状态图例
 
 - **`PASS`**：Web 调用契约、角色门禁、请求/响应字段及错误处理与 `ProofMesh@dev@25abd7a` 一致，自动化回归通过。
 - **`PASS (FIXED)`**：本次逐项交叉核对中发现明确的前端契约缺陷，已随本 PR 最小化定向修复并补齐自动化测试。
 - **`HOST_DIFF`**：前端兼容处理已就绪或已记录，但 `ProofMesh@dev@25abd7a` 与 `#273` 交接单或 Mock 行为存在状态码/字段/端点差异，详见第 5 节待回链 `ProofMesh#273` 差异清单。
-- **`GAP`**：一侧尚未实现该拟定端点（如 Host 侧尚未实现 `GET /api/web/bootstrap`；或前端声明了 Host 不存在的冗余读方法 `GET /api/admin/github`）。
+- **`GAP`**：一侧尚未实现该拟定端点（如 Host 侧尚未实现 `GET /api/web/bootstrap`）。
 
 ---
+
+### 按页面读取快照和证明
+
+首页在原有公开或登录查询上附加 `view=online`，仅使用在线人数与统计窗口。监控总览和任务页省略 `leaderboards`，模型页省略 `tasks_summary,leaderboards`，排行榜页省略 `tasks_summary`。旧 Host 忽略这些参数时，完整快照仍可渲染。标签切换后按返回字段组合区分查询，页面隐藏时继续暂停轮询。
+
+工作台首先请求 `/api/tasks/{task}?include_proofs=0`。打开合并证明页后再加载源码。若独立的合并证明接口返回 404 或 405，按原身份读取完整任务详情。401 和 403 不触发回退。任务列表、调度队列和排行榜继续使用按 URL 区分的 ETag 缓存。
 
 ## 2. 全量接口逐项验收总表（42 数据 + 2 OAuth + 1 拟增 Bootstrap + 1 Runtime + 5 制品 + 3 辅助）
 
@@ -106,7 +112,7 @@
 | 40 | `AdminView` | `POST /api/admin/reload` | `admin` / Host 令牌（401/403） | 请求 `{}` → Host `202 Accepted {status: "pending"}`（未配置重载时 `409`）；Mock `200 {ok: true, reload_status: "applied"}` | 409/503 错误展示在 `#reload-status` | `PASS` (`HOST_DIFF`: 202 vs 200) |
 | 41 | `AdminView` (`CooldownButton`) | `POST /api/admin/verifiers/cooldown` | `admin` / Host 令牌（401/403） | 请求 `{worker_id, duration_seconds\|null, reason}` → `200`（本地验证模式 Host 返 `400`）；写后刷新 `#admin-workers` | 400/403 弹 danger toast | `PASS` |
 | 42 | `AdminView` (`GithubTeam`) | `POST /api/admin/github` | `admin` / Host 令牌（`start_migration` 要求已登录 GitHub 管理员 Cookie，否则 Host 返 403；GitHub 关闭返 404） | 5 类 action：`approve` / `reject`（含 `github_id` + `request_id` 十六进制串）、`roles`（`github_id` + `roles[]`）、`remove`（`github_id`）、`start_migration`；返回最新报告 | **已修复**：补齐操作成功后调用 `onChanged()` 刷新概览、将 `MemberActions` 移至模块级避免 15s 轮询重置下拉框、`request_id` 类型放宽为 `string \| number` 并安全解析 `roles` | `PASS (FIXED)` |
-| A3 | `endpoints.ts`（冗余未调用） | `GET /api/admin/github` | — | **Host 侧不存在此 GET 路由**（`ProofMesh@dev` `server.py` 返回 `404`）；管理台实际通过 `GET /api/admin/overview` 的 `github` 字段读取 | 前端 UI 零调用，仅保留兼容导出并标注废弃 | `GAP` / `HOST_DIFF` |
+| A3 | `endpoints.ts`（已清理） | `GET /api/admin/github` | — | **Host 侧不存在此 GET 路由**（`ProofMesh@dev` `server.py` 返回 `404`）；管理台实际通过 `GET /api/admin/overview` 的 `github` 字段读取 | 已在 #103 修复：`reads.adminGithub` 与所有 GET 调用已删除，`GithubTab` 仅消费 `overview.github`；mock 与契约测试同时断言 GET 返回 404 | `PASS (FIXED #103)` |
 
 #### §5.1 管理台无权限与失败态页面表现汇总
 
@@ -157,13 +163,13 @@
 
 | 路由 / 方法 | 承接方 | 直达与刷新行为 | 验收结果 |
 | --- | --- | --- | --- |
-| `GET /` | Web SPA | `try_files $uri /index.html` → `ConsoleApp` 默认进入 `#live` | `PASS` |
-| `GET /live` | Web SPA | 同上，`parseConsoleRoute('', '/live')` 解析为 `tab: 'live'`，刷新不 404 | `PASS` |
-| `GET /status` | Web SPA | 同上，`parseConsoleRoute('', '/status')` 解析为 `tab: 'live'`，刷新不 404 | `PASS` |
-| `GET /admin` | Web SPA | 同上，`parseConsoleRoute('', '/admin')` 无 hash 时兜底 `tab: 'admin'`，刷新保留管理视图 | `PASS` |
-| `GET /join`、`GET /join/form` | Web SPA (`JoinRedirect`) | 保留 fragment（如 `#invite?code=...&scope=prover`）`location.replace('/' + hash)` 进入 `#invite`；无 hash 时跳 `/#invite` | `PASS` |
-| **`GET /auth/github/account`**（含 `#welcome`） | **Web SPA (`AccountPage`)** | **已修复**：`App.tsx` 同时挂载 `/auth/github/account` 与 `/account`；`vite.config.ts` (`authAccountBypass`) 与 `deploy/nginx.conf.example` 显式按 HTTP 方法分流，`GET` 返回 `/index.html`；`Masthead` 用户名链接指向 `/auth/github/account` | `PASS (FIXED)` |
-| **`POST /auth/github/account`** | **Host (`proofmesh/server.py`)** | `vite.config.ts` 与 `deploy/nginx.conf.example` 将 `POST /auth/github/account` 透传至 Host 处理账号读取/绑定/邀请/设备撤销 | `PASS (FIXED)` |
+| `GET /` | Web SPA (`HomePage`) | `try_files $uri /index.html` → 极简首页；自动将 `/#live…`、`/#workbench…`、`/#invite…`、`/#admin` 旧书签重定向至对应路径 | `PASS` |
+| `GET /monitor`（旧别名 `/live`、`/status`） | Web SPA (`MonitorPage`) | 直达集群监控（`?tab=overview\|tasks\|models\|leaderboard`）；`/live`、`/status` 自动重定向至 `/monitor` | `PASS` |
+| `GET /workbench`、`GET /workbench/:taskId`（旧别名 `/tasks`、`/tasks/:taskId`） | Web SPA (`WorkbenchPage`) | 任务目录与 8 子页任务工作台；`/tasks`、`/tasks/:taskId` 自动重定向至 `/workbench` | `PASS` |
+| `GET /join`、`GET /join/form` | Web SPA (`JoinPage`) | 一键安装、Verifier 节点接入、邀请码兑换（保留 `#invite?code=…&scope=…`）与社群入口 | `PASS` |
+| `GET /admin` | Web SPA (`AdminPage`) | 6 子页管理员控制台（`?tab=overview\|access\|config\|verifiers\|github\|goldbach`）；非管理员不触发管理请求并展示权限门禁 | `PASS` |
+| **`GET /auth/github/account`**（含 `#welcome` 及短别名 `/account`） | **Web SPA (`AccountPage`)** | `App.tsx` 同时挂载 `/auth/github/account` 与 `/account`；`vite.config.ts` (`authAccountBypass`) 与 `deploy/nginx.conf.example` 显式按 HTTP 方法分流，`GET` 返回 `/index.html` | `PASS` |
+| **`POST /auth/github/account`** | **Host (`proofmesh/server.py`)** | `vite.config.ts` 与 `deploy/nginx.conf.example` 将 `POST /auth/github/account` 透传至 Host 处理账号读取/绑定/邀请/设备撤销 | `PASS` |
 | `GET /auth/github/start`、`GET /auth/github/callback`、`GET /auth/github/session`、`POST /auth/github/logout`、`POST /auth/github/device/*` | **Host** | 全部经 `/auth/github/` 规则透传至 Host，保持规范域名、`__Host-*` Cookie 与同源 Origin 校验 | `PASS` |
 
 ### 4.2 安装脚本与客户端制品/摘要/清单下载地址与版本核对
@@ -189,8 +195,8 @@
 | **HD-3** | `GET /auth/github/account` 响应体 | `server.py:573-576` 在 Host 侧返回轻量 JSON `{login, bound}`（仅会话状态），而非 `AccountPage` 所需完整账号结构 | 同域部署下 `GET /auth/github/account` 由 Web 提供 HTML 页面，`POST` 交 Host | Web 已修复 `App.tsx`、`Masthead.tsx`、`vite.config.ts`、`deploy/nginx.conf.example` 实现同路径 GET/POST 分流；生产 Nginx 配置须同步上线该分流规则 |
 | **HD-4** | `POST /api/invites/redeem` 返回字段与状态码 | `server.py:1254-1255` 返回 **HTTP `201`**，受管 Verifier 准入字段名为 **`verifier_admission: true`** | Web 原 `JoinView.tsx` 与 Mock 读取 **`admission`** 且 Mock 返回 `200` | Web 已兼容 `verifier_admission ?? admission`；`ApiClient` 接受所有 `2xx` |
 | **HD-5** | `GET /api/cluster/live` 验证模式字段名 | `service.py:2596` 仅返回 `online.verifiers.verifier_mode`（无 `mode` 键） | 原 `LiveView.tsx:193` 只读 `online.verifiers.mode` | Web 已修复优先读取 `verifier_mode ?? mode` |
-| **HD-6** | `GET /api/admin/github` 不存在 | `server.py` 仅实现 `POST /api/admin/github`（含空体 `{}` 读）与 `GET /api/admin/overview` 的 `.github` 字段；`GET /api/admin/github` 返 **`404`** | `endpoints.ts` 与 `REPORT.md §5.3` 列出了 `GET /api/admin/github`（`#273` 清单未列此 GET） | Web UI 实际不调用 `GET /api/admin/github`；建议后续移除该未用导出并在文档中以 `overview.github` 为准 |
-| **HD-7** | `POST /api/admin/settings` 移除旧键 | `admin.py:122` 已移除 `advanced_worker_overrides`（仅支持 `CONTROLS` 列表 + `goldbach_focus`） | `REPORT.md §5.4` 与 `endpoints.ts` 注释仍提及 `advanced_worker_overrides` 成员覆盖体 | 无运行时影响（面板完全按服务端返回的 `controls[]` 动态渲染）；已在本文勘误 |
+| **HD-6** | `GET /api/admin/github` 不存在 | `server.py` 仅实现 `POST /api/admin/github`（含空体 `{}` 读）与 `GET /api/admin/overview` 的 `.github` 字段；`GET /api/admin/github` 返 **`404`** | `endpoints.ts` 与 `REPORT.md §5.3` 列出了 `GET /api/admin/github`（`#273` 清单未列此 GET） | 已在 #103 移除该 read 导出与文档条目；`GithubTab` 改为消费 `overview.github`，mock/契约测试断言 GET 404 |
+| **HD-7** | `POST /api/admin/settings` 移除旧键 | Engine 3.1.0 已移除 `advanced_worker_overrides`，只接受 `{key,expected,value}` 和受支持控制项 | 旧 Web 仍无条件渲染成员覆盖表单，REPORT 仍提及旧请求体 | 已修复：Web 删除旧成员覆盖表单，统一只提交 `{key,expected,value}`；mock 不再返回该控制项；REPORT 已勘误 |
 | **HD-8** | 写接口 `201`/`202` 状态码与邀请链接前缀 | `POST /api/tasks/{task}/notes` (`201`)、`POST /api/invites/redeem` (`201`)、`POST /api/admin/invites` (`201`, `url: "/join#invite?..."`)、`POST /api/admin/reload` (`202 {status:"pending"}`) | Mock 统一返 `200` 且邀请链接为 `"/#invite?..."` | `ApiClient` 按 `response.ok`（全部 `2xx`）解析，且 `App.tsx` `JoinRedirect` 兼容 `/join#invite?...` |
 | **HD-9** | `POST /api/admin/github` 中 `request_id` 类型 | `github_auth.py:174` 生成 32 位十六进制字符串（`secrets.token_hex(16)`） | 原 `src/features/admin/types.ts` 误标注为 `number` | 已修复前端类型兼容 `string \| number` |
 | **HD-10** | `POST /mcp` 的 `agent_id` 校验与 `verifier` 角色拦截 | `rpc.py:474` 强制 `agent_id` 必须为非空字符串（传 `null` 返 `-32602`）；`server.py:508-514` 对 `verifier` 角色访问 `/api/tasks*`、`/api/leaderboard`、`/api/dispatch/queue`、`/api/me/agents*` 一律返 `403` | 原 `Panels.tsx` 向 MCP 传 `agent_id: null` 且漏接 `resolve_exploration`；原 Mock 对 `verifier` `/api/tasks` 返 `200 []` | 已修复 `Panels.tsx` 具名成员门禁并补齐 `resolve_exploration`；已同步收紧 `mock/server.mjs` 多角色 401/403 门禁 |
@@ -214,17 +220,19 @@
 
 ## 7. 自动化回归套件清单
 
-- **`tests/host-contract-acceptance.test.tsx`**（Vitest + React Testing Library）：
-  - 静态契约清点与防漂移守卫（校验 18 GET + 24 POST = 42 数据接口 + 2 OAuth + 1 Bootstrap + 1 Runtime + 5 制品，并扫描全量 `src/` 拦截未登记 URL）。
-  - 覆盖全部 7 大章节组件级与逻辑级契约验证（含关闭 GitHub 登录模式、匿名/401/403/503/无凭据管理台表现、探索 3 工具与管理员采纳、`verifier_mode`、`verifier_admission`、公告撤销、枚举设置、`GithubTeam` 刷新、`GET/POST /auth/github/account` 分流与 Nginx/Vite 配置）。
+- **`tests/contract.test.ts` 与 `tests/api-surface.test.tsx`**：
+  - 静态 URL 唯一出口守卫（拦截 `src/` 中除 `api/endpoints.ts` 与 `api/proxy.ts` 外的 Host 路径字面量）、`GET/POST /auth/github/account` 分流与 Nginx 配置核验，以及全部读取/写操作端点的契约覆盖。
+- **`tests/{home,routes,monitor,join,account,workbench,admin,session,client,hooks,format,ui-components,ui-lean}.test.*`**（Vitest + React Testing Library）：
+  - 覆盖全部新路由与旧路径/Hash 重定向、角色导航显隐、静态页脚反馈链接（`web#77`）、匿名隐私红线、深度证明树缩进封顶（`#69`）、节点 6 项操控、探索 3 个 MCP 工具、个人中心双模式与积分来源（`#79`）、管理员双表搜索（`#78`）与乐观锁 `409` 设置、Goldbach 同步与目录管理。
 - **`tests/mock-contract.test.mjs`**（Node HTTP 实跑多角色契约验收）：
-  - 针对真实监听的 `mock/server.mjs`（默认模式 + `MOCK_GITHUB_MODE=enabled` + `MOCK_GITHUB_MODE=disabled MOCK_DISABLE_BOOTSTRAP=1` 三组实例）实测多角色权限矩阵、工作台与管理台写后刷新持久化、探索 3 个 MCP 工具参数/权限/状态迁移、OAuth `303` 回跳 `/auth/github/account#welcome` 与状态校验、以及 `/install.sh` / `/install.ps1` / `/client.pyz` / `/client.pyz.sha256` / `/client-bundle.json` 摘要与版本一致性。
+  - 针对真实监听的 `mock/server.mjs`（默认模式 + `MOCK_GITHUB_MODE=enabled` + `MOCK_GITHUB_MODE=disabled MOCK_DISABLE_BOOTSTRAP=1` 等多组实例）实测多角色权限矩阵、工作台与管理台写后刷新持久化、深度树夹具、工具库搜索、Goldbach 同步、健康事件与冷静期、并行 Agent 管理、OAuth `303` 回跳 `/auth/github/account#welcome` 以及客户端制品与清单摘要一致性。
 
-### 7.1 本地验证命令与实测结果（Node v22.15.0）
+### 7.1 本地验证命令与实测结果（Node v22.24.0）
 
 ```sh
-npm run typecheck   # tsc -b --pretty false → 0 errors
-npm run build       # tsc -b && vite build → 166 modules built cleanly
-npm test            # vitest run → 14 test files, 100 passed (含 21 项契约验收用例)
-npm run test:api    # node --test tests/mock-contract.test.mjs → 5 suites, 23 passed
+npm run typecheck                     # tsc -b --pretty false → 0 errors
+npm run build                         # tsc -b && vite build → 116 modules, index JS 301.5 kB (gzip 97.0 kB) + 5 lazy chunks
+node scripts/check_base_bootstrap.mjs # base bootstrap check OK (<script src="/team/bootstrap.js">)
+npm test                              # vitest run → 15 test files, 166 passed
+npm run test:api                      # node --test tests/mock-contract.test.mjs → 17 suites, 55 passed
 ```

@@ -1,7 +1,6 @@
-/* Data-fetching primitives.
+/* Data-fetching primitive.
  *
- * The Engine refreshed everything with one 15s poll and a 1s clock. In React
- * each view owns its reads through `useQuery`, which keeps the same rules:
+ * Each view owns its reads through `useQuery`, which keeps the Engine's rules:
  *   - fetch on mount / key change / interval while the tab is visible,
  *   - abort the in-flight request when superseded or unmounted,
  *   - keep showing the previous payload while revalidating,
@@ -119,35 +118,4 @@ export function useQuery<T>({
   }, []);
 
   return { ...state, refresh, mutate };
-}
-
-/** 1s ticker used by the host clock and lease countdowns. */
-export function useTick(intervalMs = 1000): number {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      setTick((value) => value + 1);
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [intervalMs]);
-  return tick;
-}
-
-export function useNow(intervalMs = 1000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(timer);
-  }, [intervalMs]);
-  return now;
-}
-
-/** Small controllable counter for "load more"/selection helpers. */
-export function usePrevious<T>(value: T): T | undefined {
-  const ref = useRef<T | undefined>(undefined);
-  useEffect(() => {
-    ref.current = value;
-  }, [value]);
-  return ref.current;
 }

@@ -1,0 +1,437 @@
+/* Admin console — avocado minimal high-craft styling.
+ *
+ * Reuses theme tokens from global.css so dark and light themes both keep
+ * WCAG AA contrast. All tables inherit horizontal scrolling from .table-scroll
+ * while diagnostic/body text wraps cleanly without overlapping columns.
+ */
+
+.admin-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.admin-head {
+  padding-bottom: 12px;
+}
+
+.admin-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admin-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+/* Permission / 403 gate */
+
+.admin-gate {
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-gate h2 {
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.admin-gate-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.admin-gate-form .field {
+  flex: 1 1 240px;
+}
+
+/* Highlight banners & callouts */
+
+.admin-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  font-size: 13.5px;
+}
+
+.admin-callout[data-tone='pit'] {
+  border-color: color-mix(in srgb, var(--pit) 45%, transparent);
+  background: color-mix(in srgb, var(--pit) 12%, transparent);
+}
+
+.admin-callout-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.admin-callout-body strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* One-time secret reveal card (invite code + join link) */
+
+.admin-secret-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 22px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 42%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent-soft) 140%, var(--surface));
+}
+
+.admin-secret-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.admin-secret-head strong {
+  color: var(--text);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+/* Operations controls row (maintenance + reload) */
+
+.admin-ops-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.admin-op-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.admin-op-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.admin-op-info strong {
+  color: var(--text);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+/* Member search bar (Access & GitHub tabs) */
+
+.admin-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.admin-filter-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  max-width: 440px;
+}
+
+.admin-filter-input-wrap .input {
+  height: 36px;
+}
+
+.admin-filter-summary {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Role checkboxes group */
+
+.admin-role-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--well);
+}
+
+/* Settings grid */
+
+.admin-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.admin-setting-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--well);
+  min-width: 0;
+}
+
+.admin-setting-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.admin-setting-head label,
+.admin-setting-title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.admin-setting-key {
+  color: var(--subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.admin-setting-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-setting-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 409 Conflict alert inside setting / policy forms */
+
+.admin-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--pit) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--pit) 14%, transparent);
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* Multi-line text & badges inside tables */
+
+.admin-cell-wrap {
+  max-width: 340px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.admin-cell-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.admin-cell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-badge-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.admin-link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.admin-link-button:hover {
+  text-decoration-color: currentColor;
+}
+
+.admin-mono-textarea {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* Status dot inside tables */
+
+.admin-status-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.admin-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--subtle);
+}
+
+.admin-dot[data-online='true'] {
+  background: var(--accent-text);
+}
+
+.admin-dot[data-cooldown='true'] {
+  background: var(--pit);
+}
+
+/* Collapsible details sections */
+
+.admin-details {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 16px 20px;
+}
+
+.admin-details summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.admin-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.admin-details[open] summary {
+  margin-bottom: 14px;
+}
+
+/* Pending request cards (GitHub tab) */
+
+.admin-request-list {
+  display: grid;
+  gap: 12px;
+}
+
+.admin-request-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--pit) 38%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--pit) 9%, var(--well));
+}
+
+.admin-request-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.admin-request-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+/* Responsive adjustments */
+
+@media (max-width: 800px) {
+  .admin-ops-grid,
+  .admin-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .admin-filter-summary {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .admin-cell-wrap {
+    max-width: 240px;
+  }
+}

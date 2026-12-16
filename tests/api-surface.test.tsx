@@ -1,0 +1,176 @@
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { commands, mcpToolResult, paths, type Writer } from '../src/api/endpoints';
+import type { McpCallResponse } from '../src/api/types';
+import { useSiteNotices } from '../src/core/notices';
+import { canApproveProposals, healthRoles, SessionProvider, useSession } from '../src/core/session';
+import { mockHost } from './helpers';
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('paths', () => {
+  it('builds query strings and encodes path segments', () => {
+    expect(paths.modelTiers()).toBe('/api/models/tiers');
+    expect(paths.modelTiers(' gpt-5 ')).toBe('/api/models/tiers?model_id=gpt-5');
+    expect(paths.dispatchQueue()).toBe('/api/dispatch/queue?model_id=unknown');
+    expect(paths.dispatchQueue({ model_id: 'm', ready_only: true })).toBe('/api/dispatch/queue?model_id=m&ready_only=true');
+    expect(paths.toolkitSearch({ query: 'nat add', limit: 5, only_importable: true, task_id: 'L-1' })).toBe(
+      '/api/toolkit/search?query=nat+add&limit=5&only_importable=1&task_id=L-1',
+    );
+    expect(paths.toolkitSearch({ query: 'x', only_importable: false })).toBe('/api/toolkit/search?query=x&only_importable=0');
+    expect(paths.taskNodeAction('L-a/b', 'n 1', 'guidance')).toBe('/api/tasks/L-a%2Fb/nodes/n%201/guidance');
+    expect(paths.taskExplorations('T', { work_id: 7, since_id: 0, limit: 1 })).toBe(
+      '/api/tasks/T/explorations?work_id=7&since_id=0&limit=1',
+    );
+    expect(paths.adminGoldbachGap('L-abc', 'kproof')).toBe('/api/admin/goldbach/L-abc?submit_format=kproof');
+    expect(paths.adminHealthEvents()).toBe('/api/admin/verifiers/health-events');
+    expect(paths.adminHealthEvents(12)).toBe('/api/admin/verifiers/health-events?after=12');
+    expect(paths.adminAdoptCandidate(3, 9)).toBe('/api/admin/explorations/3/candidates/9/adopt');
+  });
+});
+
+describe('commands', () => {
+  function recordingWriter() {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const writer: Writer = {
+      post: async <T,>(path: string, body?: unknown) => {
+        calls.push({ path, body });
+        return {} as T;
+      },
+    };
+    return { writer, calls };
+  }
+
+  it('sends the four account command bodies to POST /auth/github/account', async () => {
+    const { writer, calls } = recordingWriter();
+    await commands.githubAccount(writer);
+    await commands.bindLegacyToken(writer, 'legacy');
+    await commands.joinWithInvite(writer, { code: 'c', member_id: 'm', roles: ['prover'] });
+    await commands.revokeDevice(writer, 4);
+    expect(calls).toEqual([
+      { path: '/auth/github/account', body: {} },
+      { path: '/auth/github/account', body: { token: 'legacy' } },
+      { path: '/auth/github/account', body: { code: 'c', member_id: 'm', roles: ['prover'] } },
+      { path: '/auth/github/account', body: { revoke_device: 4 } },
+    ]);
+  });
+
+  it('wraps MCP tool calls in JSON-RPC and only sends {enabled} for maintenance', async () => {
+    const { writer, calls } = recordingWriter();
+    await commands.callMcpTool(writer, 'verify_draft', { task_id: 'T' });
+    await commands.setMaintenance(writer, true);
+    expect(calls[0].path).toBe('/mcp');
+    expect(calls[0].body).toMatchObject({
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'verify_draft', arguments: { task_id: 'T' } },
+    });
+    expect(calls[1]).toEqual({ path: '/api/admin/maintenance', body: { enabled: true } });
+  });
+
+  it('unwraps MCP tool results and surfaces errors', () => {
+    const ok: McpCallResponse = { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{"ok":true}' }] } };
+    expect(mcpToolResult(ok)).toEqual({ ok: true });
+    const text: McpCallResponse = { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'plain' }] } };
+    expect(mcpToolResult(text)).toBe('plain');
+    const flagged: McpCallResponse = { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'bad draft' }], isError: true } };
+    expect(() => mcpToolResult(flagged)).toThrow('bad draft');
+    const failed: McpCallResponse = { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'invalid params' } };
+    expect(() => mcpToolResult(failed)).toThrow('invalid params');
+  });
+});
+
+describe('session roles', () => {
+  it('derives roles and capabilities from /api/health for a member token', async () => {
+    localStorage.clear();
+    mockHost({
+      'GET /api/web/bootstrap': { status: 404, body: {} },
+      '/api/runtime': { body: { github_login: false, auth_required: false } },
+      '/api/health': { body: { ok: true, role: 'planner', roles: ['planner', 'prover'], member_id: 'alice' } },
+    });
+    function Probe() {
+      const session = useSession();
+      return (
+        <output>
+          {[
+            session.isAuthenticated ? 'auth' : 'anon',
+            session.roles.join('+') || '-',
+            session.memberId ?? '-',
+            session.isPlanner ? 'planner' : 'no-planner',
+            session.isAdmin ? 'admin' : 'no-admin',
+            session.canOpenWorkbench ? 'workbench' : 'no-workbench',
+          ].join(' ')}
+          <button type="button" onClick={() => session.setToken('pm-test')}>
+            connect
+          </button>
+        </output>
+      );
+    }
+    render(
+      <SessionProvider>
+        <Probe />
+      </SessionProvider>,
+    );
+    expect(await screen.findByText(/anon - - no-planner no-admin workbench/)).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'connect' }).click());
+    expect(await screen.findByText(/auth planner\+prover alice planner no-admin workbench/)).toBeInTheDocument();
+  });
+
+  it('refreshes the bootstrap in place without leaving the ready state', async () => {
+    let calls = 0;
+    mockHost({
+      'GET /api/web/bootstrap': () => {
+        calls += 1;
+        return { body: { github_enabled: true, github_username: calls > 1 ? 'octocat' : null, github_bound: calls > 1 } };
+      },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => <SessionProvider>{children}</SessionProvider>;
+    const { result } = renderHook(() => useSession(), { wrapper });
+    await waitFor(() => expect(result.current.bootstrapReady).toBe(true));
+    expect(result.current.bootstrap.github_username).toBeNull();
+    await act(async () => {
+      await result.current.refreshBootstrap();
+    });
+    expect(result.current.bootstrapReady).toBe(true);
+    expect(result.current.bootstrap.github_username).toBe('octocat');
+  });
+
+  it('exposes role helpers', () => {
+    expect(healthRoles(null)).toEqual([]);
+    expect(healthRoles({ role: 'admin', roles: [], member_id: 'a' })).toEqual(['admin']);
+    expect(canApproveProposals({ role: 'planner', roles: ['planner'], member_id: 'p' })).toBe(false);
+    expect(canApproveProposals({ role: 'planner', roles: ['planner'], member_id: 'p', planner_can_approve_replan: true })).toBe(true);
+    expect(canApproveProposals({ role: 'planner', roles: ['planner'], member_id: 'p', allow_agent_approve_replan: true })).toBe(true);
+    expect(canApproveProposals({ role: 'admin', roles: ['admin'], member_id: 'a' })).toBe(true);
+  });
+});
+
+describe('useSiteNotices', () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <SessionProvider>{children}</SessionProvider>;
+
+  it('returns non-empty notices', async () => {
+    mockHost({
+      'GET /api/web/bootstrap': { body: { github_enabled: false } },
+      '/api/site-notices': { body: { notices: [{ id: 1, body: '维护通知', level: 'warning' }, { id: 2, body: '  ' }] } },
+    });
+    const { result } = renderHook(() => useSiteNotices(), { wrapper });
+    await waitFor(() => expect(result.current).toHaveLength(1));
+    expect(result.current[0]).toMatchObject({ id: 1, body: '维护通知' });
+  });
+
+  it('degrades to no notices when the feed fails', async () => {
+    mockHost({
+      'GET /api/web/bootstrap': { body: { github_enabled: false } },
+      '/api/site-notices': { status: 500, body: { error: 'boom' } },
+    });
+    const { result } = renderHook(() => useSiteNotices(), { wrapper });
+    await waitFor(() => expect(result.current).toEqual([]));
+  });
+});

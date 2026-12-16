@@ -1,0 +1,276 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App, { resolveLegacyHash } from '../src/App';
+import { mockHost, sampleSnapshot, type Route } from './helpers';
+
+function host(extra: Record<string, Route> = {}) {
+  return mockHost({
+    'GET /api/web/bootstrap': { status: 401, body: {} },
+    '/api/runtime': { body: { github_login: true, version: '3.0.0' } },
+    '/auth/github/session': { body: { login: null, bound: false } },
+    '/api/cluster/live?public=1&view=online': { body: sampleSnapshot() },
+    '/api/cluster/live?public=1&omit=leaderboards': { body: sampleSnapshot() },
+    '/client-bundle.json': { status: 404, body: { error: 'not hosted' } },
+    'POST /auth/github/account': { status: 403, body: { error: 'GitHub session expired' } },
+    ...extra,
+  });
+}
+
+function renderAt(path: string) {
+  window.history.pushState({}, '', path);
+  return render(<App />);
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('routes', () => {
+  it.each(['/live', '/status', '/#live', '/#live/live-members'])(
+    'sends the old console link %s to the monitor',
+    async (path) => {
+      host();
+      renderAt(path);
+      expect(await screen.findByRole('heading', { level: 1, name: '集群监控' })).toBeInTheDocument();
+      await waitFor(() => expect(location.pathname).toBe('/monitor'));
+    },
+  );
+
+  it('redirects /tasks and /tasks/:taskId aliases to /workbench', async () => {
+    host();
+    const first = renderAt('/tasks');
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '证明工作台' }, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(location.pathname).toBe('/workbench'));
+    first.unmount();
+
+    host();
+    renderAt('/tasks/L-task-001');
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '证明工作台' }, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(location.pathname).toBe('/workbench/L-task-001'));
+  });
+
+  it('decodes a task ID containing a literal percent only once', async () => {
+    const { calls } = host({
+      '/api/runtime': { body: { github_login: false, auth_required: false } },
+      '/api/tasks': { body: [] },
+      '/api/tasks/percent%25?include_proofs=0': { status: 404, body: { error: 'unknown task' } },
+    });
+    renderAt('/workbench/percent%25');
+    await waitFor(() => expect(calls.some((call) => call.path === '/api/tasks/percent%25?include_proofs=0')).toBe(true));
+  });
+
+  it('redirects legacy /#workbench and /#workbench/<task> bookmarks into /workbench', async () => {
+    host();
+    const first = renderAt('/#workbench');
+    expect(await screen.findByRole('heading', { level: 1, name: '证明工作台' })).toBeInTheDocument();
+    await waitFor(() => expect(location.pathname).toBe('/workbench'));
+    first.unmount();
+
+    host();
+    renderAt('/#workbench/L-deep-tree-069');
+    expect(await screen.findByRole('heading', { level: 1, name: '证明工作台' })).toBeInTheDocument();
+    await waitFor(() => expect(location.pathname).toBe('/workbench/L-deep-tree-069'));
+  });
+
+  it('carries a legacy invite through GitHub login, retry and multi-role binding', async () => {
+    const firstHost = host();
+    const first = renderAt('/#invite?code=pmi_mockalpha01&scope=prover');
+    expect(await screen.findByRole('link', { name: '前往个人中心加入团队' })).toHaveAttribute('href', '/account');
+    await waitFor(() => expect(location.hash).toBe('#invite?scope=prover'));
+    expect(location.pathname).toBe('/join');
+    expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_mockalpha01');
+    expect(firstHost.calls.some((call) => call.path === '/api/invites/redeem')).toBe(false);
+    first.unmount();
+
+    let attempts = 0;
+    const { calls } = host({
+      '/auth/github/session': { body: { login: 'octocat', bound: false } },
+      'POST /auth/github/account': (init) => {
+        const body = JSON.parse(String(init?.body));
+        if (body.code && ++attempts === 1) return { status: 409, body: { error: '成员 ID 已占用' } };
+        return {
+          body: { login: 'octocat', member_id: attempts > 1 ? 'A.b' : null, roles: [], devices: [] },
+        };
+      },
+      '/api/me/agents?activity=1': { body: { agents: [] } },
+    });
+    renderAt('/auth/github/account#welcome');
+    expect(await screen.findByLabelText('邀请码')).toHaveValue('pmi_mockalpha01');
+    expect(screen.getByLabelText('planner（规划者）')).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('期望成员 ID'), { target: { value: 'A' } });
+    fireEvent.click(screen.getByLabelText('verifier（验证者）'));
+    fireEvent.click(screen.getByRole('button', { name: '凭邀请码加入' }));
+    await waitFor(() => expect(attempts).toBe(1));
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_mockalpha01');
+    fireEvent.change(screen.getByLabelText('期望成员 ID'), { target: { value: 'A.b' } });
+    fireEvent.click(screen.getByRole('button', { name: '凭邀请码加入' }));
+    await waitFor(() => expect(sessionStorage.getItem('proofmesh_github_invite')).toBeNull());
+    expect(calls.filter((call) => call.path === '/auth/github/account').map((call) => call.body))
+      .toContainEqual({ code: 'pmi_mockalpha01', member_id: 'A.b', roles: ['prover', 'verifier'] });
+    expect(calls.some((call) => call.path === '/api/invites/redeem')).toBe(false);
+  });
+
+  it('redirects legacy /#admin bookmark to /admin', async () => {
+    host();
+    renderAt('/#admin');
+    expect(await screen.findByRole('heading', { level: 1, name: '管理员控制台' })).toBeInTheDocument();
+    await waitFor(() => expect(location.pathname).toBe('/admin'));
+  });
+
+  it('mounts /join, /join/form, /account, /auth/github/account, /workbench, and /admin directly', async () => {
+    host();
+    const join = renderAt('/join/form');
+    expect(await screen.findByRole('heading', { level: 1, name: '接入指南' })).toBeInTheDocument();
+    join.unmount();
+
+    host();
+    const account = renderAt('/auth/github/account');
+    expect(await screen.findByRole('heading', { level: 1, name: '个人中心' })).toBeInTheDocument();
+    account.unmount();
+
+    host();
+    const shortAccount = renderAt('/account');
+    expect(await screen.findByRole('heading', { level: 1, name: '个人中心' })).toBeInTheDocument();
+    shortAccount.unmount();
+
+    host();
+    const admin = renderAt('/admin');
+    expect(await screen.findByRole('heading', { level: 1, name: '管理员控制台' })).toBeInTheDocument();
+    admin.unmount();
+  });
+
+  it('lands unknown paths and non-console fragments on the home page', async () => {
+    host();
+    const unknown = renderAt('/does-not-exist');
+    expect(await screen.findByRole('heading', { level: 1, name: 'ProofMesh' })).toBeInTheDocument();
+    await waitFor(() => expect(location.pathname).toBe('/'));
+    unknown.unmount();
+
+    host();
+    renderAt('/#other-anchor');
+    expect(await screen.findByRole('heading', { level: 1, name: 'ProofMesh' })).toBeInTheDocument();
+    expect(location.pathname).toBe('/');
+  });
+
+  it('shows the ordered main navigation without 管理 for anonymous or non-admin users', async () => {
+    host({
+      'GET /api/web/bootstrap': {
+        body: {
+          github_enabled: true,
+          github_username: 'bob_gh',
+          github_bound: true,
+          version: '3.0.0',
+        },
+      },
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
+    });
+    renderAt('/monitor');
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual([
+      '首页',
+      '监控',
+      '工作台',
+      '巡检',
+      '接入',
+    ]);
+    expect(nav.querySelector('[aria-current="page"]')).toHaveTextContent('监控');
+    expect(within(nav).queryByRole('link', { name: '管理' })).not.toBeInTheDocument();
+    await screen.findByText('2,251');
+  });
+
+  it('shows the 管理 link in main navigation only when session.isAdmin is true', async () => {
+    mockHost({
+      'GET /api/web/bootstrap': {
+        body: {
+          github_enabled: true,
+          github_username: 'ada_gh',
+          github_bound: true,
+          version: '3.0.0',
+        },
+      },
+      '/api/health': { body: { ok: true, role: 'admin', roles: ['admin', 'planner'], member_id: 'ada' } },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
+      '/api/cluster/live?public=1&view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?public=1&omit=leaderboards': { body: sampleSnapshot() },
+      '/api/admin/overview': {
+        body: {
+          config: { metacognition: false, reload_status: 'idle', persistent: {}, controls: [], deployment: [] },
+          live: sampleSnapshot(),
+          gateway: {},
+          broadcasts: { notices: [], leases: [] },
+        },
+      },
+    });
+    renderAt('/admin');
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    const adminLink = await within(nav).findByRole('link', { name: '管理' });
+    expect(adminLink).toHaveAttribute('href', '/admin');
+    expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual([
+      '首页',
+      '监控',
+      '工作台',
+      '巡检',
+      '接入',
+      '管理',
+    ]);
+    expect(adminLink).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('renders a footer that only carries the Host version badge (web#77 follow-up)', async () => {
+    host();
+    renderAt('/join?code=pmi_secret_token_99#invite');
+    expect(await screen.findByRole('heading', { level: 1, name: '接入指南' })).toBeInTheDocument();
+
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveTextContent('ProofMesh · Host v3.0.0');
+    // 群号、复制按钮、问题反馈/GitHub 链接与提醒小字都已移除。
+    expect(within(footer).queryAllByRole('link')).toHaveLength(0);
+    expect(within(footer).queryAllByRole('button')).toHaveLength(0);
+    expect(footer).not.toHaveTextContent('QQ 交流群');
+    expect(footer).not.toHaveTextContent('公开可见');
+  });
+
+  it('shows site notices under the header on every page', async () => {
+    host({
+      '/api/site-notices': {
+        body: { notices: [{ id: 9, body: '今晚 23:00 维护', level: 'warning', public: true }] },
+      },
+    });
+    renderAt('/monitor');
+    const region = await screen.findByRole('region', { name: '站点公告' });
+    expect(region).toHaveTextContent('今晚 23:00 维护');
+    await screen.findByText('2,251');
+  });
+});
+
+describe('resolveLegacyHash', () => {
+  it('maps legacy hash routes cleanly and ignores unrelated fragments', () => {
+    expect(resolveLegacyHash('', '')).toBeNull();
+    expect(resolveLegacyHash('#other', '')).toBeNull();
+    expect(resolveLegacyHash('#live', '')).toBe('/monitor');
+    expect(resolveLegacyHash('#live/tiers', '')).toBe('/monitor');
+    expect(resolveLegacyHash('#workbench', '')).toBe('/workbench');
+    expect(resolveLegacyHash('#workbench/', '')).toBe('/workbench');
+    expect(resolveLegacyHash('#workbench/L-deep-tree-069', '')).toBe('/workbench/L-deep-tree-069');
+    expect(resolveLegacyHash('#invite?code=pmi_abc&scope=planner', '')).toBe(
+      '/join#invite?code=pmi_abc&scope=planner',
+    );
+    expect(resolveLegacyHash('#invite', '?code=pmi_xyz')).toBe('/join?code=pmi_xyz#invite');
+    expect(resolveLegacyHash('#admin', '')).toBe('/admin');
+    expect(resolveLegacyHash('#admin?tab=access', '')).toBe('/admin?tab=access');
+  });
+});

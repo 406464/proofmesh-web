@@ -1,0 +1,674 @@
+/* Models & Dispatch tab:
+ *   1. Model tier guide + interactive model_id classification lookup (`reads.modelTiers`).
+ *   2. Dispatch queue view (`reads.dispatchQueue`, auth-gated with graceful 401 prompt).
+ *   3. Verifier cluster health summary (`reads.verifiers` when signed in; raw
+ *      `worker_id` is shown only to signed-in members and never in anonymous
+ *      public or overview monitor views).
+ */
+
+import { useMemo, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ApiError, errorMessage } from '@/api/client';
+import { paths, reads } from '@/api/endpoints';
+import type { LiveSnapshot } from '@/api/live';
+import type { DispatchQueue, ModelCatalog, PoolWorker, QueueItem, VerifierPool } from '@/api/types';
+import { Badge, DataTable, type DataColumn } from '@/components/ui';
+import { formatInteger, formatMillis } from '@/core/format';
+import { useQuery } from '@/core/hooks';
+import { useSession } from '@/core/session';
+import { hardwareSummary, solvabilityTagTone, tierTone } from './types';
+
+const TIER_ORDER = ['S', 'A', 'B', 'C', 'U'];
+
+const DEFAULT_TIER_LABELS: Record<string, string> = {
+  S: '前沿',
+  A: '强力',
+  B: '标准',
+  C: '基础',
+  U: '未定级',
+};
+
+export function ModelsTab({ snapshot }: { snapshot: LiveSnapshot | null }) {
+  return (
+    <div className="tab-section">
+      <ModelTiersSection snapshot={snapshot} />
+      <DispatchQueueSection />
+      <VerifierHealthSection snapshot={snapshot} />
+    </div>
+  );
+}
+
+/* ----------------------------- 1. model tiers ----------------------------- */
+
+function ModelTiersSection({ snapshot }: { snapshot: LiveSnapshot | null }) {
+  const { client, authEpoch } = useSession();
+  const [modelInput, setModelInput] = useState('');
+  const [lookupResult, setLookupResult] = useState<ModelCatalog['classification'] | null>(null);
+  const [lookupError, setLookupError] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+
+  const catalogQuery = useQuery<ModelCatalog>({
+    key: `monitor-model-tiers:${authEpoch}`,
+    fetcher: (signal) => reads.modelTiers(client, undefined, signal),
+  });
+
+  const tiersView = useMemo(() => {
+    const api = catalogQuery.data;
+    const fallback = snapshot?.model_tiers_summary;
+    const labels = api?.labels ?? fallback?.labels ?? DEFAULT_TIER_LABELS;
+    const descriptions = api?.descriptions ?? fallback?.descriptions ?? {};
+    const sources = api?.sources ?? fallback?.sources ?? [];
+
+    const tierMap = new Map<string, { models: string[]; label?: string; description?: string }>();
+    if (api?.tiers) {
+      for (const [tier, entry] of Object.entries(api.tiers)) {
+        tierMap.set(tier, {
+          models: entry.models ?? [],
+          label: entry.label ?? labels[tier],
+          description: entry.description ?? descriptions[tier],
+        });
+      }
+    } else if (fallback?.examples) {
+      for (const [tier, models] of Object.entries(fallback.examples)) {
+        tierMap.set(tier, {
+          models: models ?? [],
+          label: labels[tier],
+          description: descriptions[tier],
+        });
+      }
+    }
+
+    const keys = [...tierMap.keys()].sort((a, b) => {
+      const ia = TIER_ORDER.indexOf(a);
+      const ib = TIER_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    return { keys, tierMap, labels, sources };
+  }, [catalogQuery.data, snapshot]);
+
+  const handleLookup = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = modelInput.trim();
+    if (!trimmed) {
+      setLookupResult(null);
+      setLookupError('请输入要查询的 model_id');
+      return;
+    }
+    setLookupError('');
+    setLookupBusy(true);
+    try {
+      const result = await reads.modelTiers(client, trimmed);
+      setLookupResult(result.classification ?? { model_id: trimmed, tier: 'U' });
+    } catch (error) {
+      setLookupResult(null);
+      setLookupError(errorMessage(error));
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  return (
+    <section className="card" aria-labelledby="model-tiers-heading">
+      <div className="section-head">
+        <div>
+          <h2 id="model-tiers-heading">模型分级指南</h2>
+          <p className="section-intro">按模型数学能力划分档位，用于节点路由与骨架补全调度。</p>
+        </div>
+        {tiersView.sources.length ? (
+          <span className="card-meta">基准：{tiersView.sources.join(' · ')}</span>
+        ) : null}
+      </div>
+
+      <dl className="tier-rules">
+        <div>
+          <dt>S · A · B</dt>
+          <dd>可按节点最低档位要求认领常规与攻坚证明任务</dd>
+        </div>
+        <div>
+          <dt>C · U</dt>
+          <dd>仅限补全由高档位模型提交的证明骨架（skeleton）</dd>
+        </div>
+      </dl>
+
+      <form className="lookup-form" style={{ marginTop: 16 }} onSubmit={(event) => void handleLookup(event)}>
+        <div className="field">
+          <label className="field-label" htmlFor="model-tier-lookup">
+            按 model_id 试查分级
+          </label>
+          <input
+            id="model-tier-lookup"
+            type="text"
+            className="input"
+            placeholder="例如 claude-opus-5、gpt-6.2-astra"
+            value={modelInput}
+            onChange={(event) => setModelInput(event.target.value)}
+            autoComplete="off"
+          />
+        </div>
+        <button type="submit" className="button button-primary button-small" disabled={lookupBusy}>
+          {lookupBusy ? '查询中…' : '查询分级'}
+        </button>
+        {lookupResult || lookupError ? (
+          <button
+            type="button"
+            className="button button-small button-quiet"
+            onClick={() => {
+              setModelInput('');
+              setLookupResult(null);
+              setLookupError('');
+            }}
+          >
+            清除
+          </button>
+        ) : null}
+      </form>
+
+      {lookupError ? (
+        <p className="field-error" role="alert" style={{ marginTop: 10 }}>
+          {lookupError}
+        </p>
+      ) : null}
+
+      {lookupResult ? (
+        <div className="lookup-result" role="status">
+          <span className="mono-text">{lookupResult.model_id}</span>
+          <Badge tone={tierTone(lookupResult.tier)}>
+            {lookupResult.tier} 档
+            {tiersView.labels[lookupResult.tier] ? ` · ${tiersView.labels[lookupResult.tier]}` : ''}
+          </Badge>
+          {lookupResult.source ? <span className="muted">匹配来源：{lookupResult.source}</span> : null}
+        </div>
+      ) : null}
+
+      {catalogQuery.loading && !tiersView.keys.length ? (
+        <div className="tier-grid" aria-busy="true">
+          {[0, 1, 2].map((index) => (
+            <div key={index} className="tier-card skeleton-card" />
+          ))}
+        </div>
+      ) : catalogQuery.error && !tiersView.keys.length ? (
+        <div className="empty-state" style={{ marginTop: 16 }} role="alert">
+          <p>暂时无法加载模型分级目录：{errorMessage(catalogQuery.error)}</p>
+          <button type="button" className="button button-small" onClick={catalogQuery.refresh}>
+            重试
+          </button>
+        </div>
+      ) : tiersView.keys.length ? (
+        <div className="tier-grid">
+          {tiersView.keys.map((tier) => {
+            const info = tiersView.tierMap.get(tier)!;
+            return (
+              <article key={tier} className="tier-card">
+                <div className="tier-card-head">
+                  <span className="tier-letter">
+                    <Badge tone={tierTone(tier)}>{tier}</Badge>
+                    <span>{info.label ?? DEFAULT_TIER_LABELS[tier] ?? tier}</span>
+                  </span>
+                  <span className="card-meta">{formatInteger(info.models.length)} 个示例</span>
+                </div>
+                {info.description ? <p className="tier-desc">{info.description}</p> : null}
+                {info.models.length ? (
+                  <ul className="tier-models">
+                    {info.models.map((model) => (
+                      <li key={model}>{model}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">暂无示例模型</p>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="muted" style={{ marginTop: 16 }}>
+          暂无模型分级数据
+        </p>
+      )}
+    </section>
+  );
+}
+
+/* ---------------------------- 2. dispatch queue --------------------------- */
+
+function DispatchQueueSection() {
+  const { client, connected, authEpoch, bootstrap } = useSession();
+  const navigate = useNavigate();
+  const [draftModel, setDraftModel] = useState('');
+  const [appliedModel, setAppliedModel] = useState('');
+  const [readyOnly, setReadyOnly] = useState(false);
+
+  const canQuery = connected || Boolean(bootstrap.tokenless_workbench);
+
+  const queueQuery = useQuery<DispatchQueue>({
+    key: `monitor-dispatch:${authEpoch}:${appliedModel}:${readyOnly ? '1' : '0'}`,
+    enabled: canQuery,
+    fetcher: (signal) =>
+      reads.dispatchQueue(
+        client,
+        { model_id: appliedModel || undefined, ready_only: readyOnly },
+        signal,
+      ),
+  });
+
+  const unauthorized = queueQuery.error instanceof ApiError && queueQuery.error.unauthorized;
+
+  const columns = useMemo<Array<DataColumn<QueueItem>>>(
+    () => [
+      {
+        key: 'task_id',
+        header: '任务 ID',
+        mono: true,
+        sortValue: (row) => row.task_id,
+        render: (row) => row.task_id,
+      },
+      {
+        key: 'node_id',
+        header: '节点 ID',
+        mono: true,
+        sortValue: (row) => row.node_id,
+        render: (row) => row.node_id,
+      },
+      {
+        key: 'priority',
+        header: '优先级',
+        align: 'right',
+        mono: true,
+        sortValue: (row) => row.priority,
+        render: (row) => formatInteger(row.priority),
+      },
+      {
+        key: 'routing',
+        header: '难度 / 最低档位',
+        hideOnMobile: true,
+        render: (row) => (
+          <div className="badge-group">
+            {row.difficulty ? <Badge tone="muted">{row.difficulty}</Badge> : null}
+            {row.min_tier ? <Badge tone={tierTone(row.min_tier)}>≥ {row.min_tier}</Badge> : null}
+            {!row.difficulty && !row.min_tier ? <span className="muted">—</span> : null}
+          </div>
+        ),
+      },
+      {
+        key: 'deps',
+        header: '依赖状态',
+        render: (row) => (
+          <div className="badge-group">
+            {row.deps_ready !== undefined ? (
+              <Badge tone={row.deps_ready ? 'flesh' : 'pit'}>
+                {row.deps_ready ? '依赖就绪' : '等待前置'}
+              </Badge>
+            ) : null}
+            {(row.solvability_tags ?? row.solvability?.tags ?? []).map((tag) => (
+              <Badge key={tag} tone={solvabilityTagTone(tag)}>
+                {tag}
+              </Badge>
+            ))}
+          </div>
+        ),
+      },
+      {
+        key: 'leased',
+        header: '任务活跃租约',
+        align: 'right',
+        mono: true,
+        hideOnMobile: true,
+        sortValue: (row) => row.active_leased_in_task,
+        render: (row) => formatInteger(row.active_leased_in_task),
+      },
+    ],
+    [],
+  );
+
+  const onApply = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setAppliedModel(draftModel.trim());
+  };
+
+  return (
+    <section className="card" aria-labelledby="dispatch-queue-heading">
+      <div className="section-head">
+        <div>
+          <h2 id="dispatch-queue-heading">调度队列</h2>
+          <p className="section-intro">按调用方模型档位与依赖就绪状态预览当前可认领节点。</p>
+        </div>
+        {queueQuery.data ? (
+          <Badge tone={tierTone(queueQuery.data.caller_tier)}>
+            调用档位：{queueQuery.data.caller_tier}
+          </Badge>
+        ) : null}
+      </div>
+
+      {!canQuery || unauthorized ? (
+        <div className="auth-callout" role="status">
+          <p>登录后可按指定模型查看实时调度队列与档位阻塞情况。</p>
+          <div className="actions">
+            {bootstrap.github_enabled ? (
+              <a className="button button-primary button-small" href={paths.githubStart()}>
+                使用 GitHub 登录
+              </a>
+            ) : null}
+            <Link className="button button-small" to="/join#invite">
+              使用邀请码接入
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <>
+          <form className="dispatch-controls" onSubmit={onApply}>
+            <div className="field">
+              <label className="field-label" htmlFor="dispatch-model-id">
+                模拟模型 ID（留空按 unknown 查询）
+              </label>
+              <input
+                id="dispatch-model-id"
+                type="text"
+                className="input"
+                placeholder="例如 gpt-6.2-astra"
+                value={draftModel}
+                onChange={(event) => setDraftModel(event.target.value)}
+                autoComplete="off"
+              />
+            </div>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                role="switch"
+                className="switch"
+                checked={readyOnly}
+                onChange={(event) => setReadyOnly(event.target.checked)}
+              />
+              <span>仅看依赖就绪</span>
+            </label>
+            <button type="submit" className="button button-small">
+              筛选队列
+            </button>
+          </form>
+
+          {queueQuery.error ? (
+            <div className="empty-state" role="alert">
+              <p>暂时无法读取调度队列：{errorMessage(queueQuery.error)}</p>
+              <button type="button" className="button button-small" onClick={queueQuery.refresh}>
+                重试
+              </button>
+            </div>
+          ) : (
+            <div className="stack">
+              {queueQuery.data ? (
+                <dl className="stats">
+                  <div className="stat">
+                    <dt>可派发候选</dt>
+                    <dd>
+                      <span className="stat-value">{formatInteger(queueQuery.data.queue.length)}</span>
+                    </dd>
+                  </div>
+                  <div className="stat">
+                    <dt>因最低档位阻塞</dt>
+                    <dd>
+                      <span className="stat-value">{formatInteger(queueQuery.data.blocked_by_min_tier)}</span>
+                    </dd>
+                  </div>
+                  <div className="stat">
+                    <dt>已暂停派发</dt>
+                    <dd>
+                      <span className="stat-value">{formatInteger(queueQuery.data.paused_count)}</span>
+                    </dd>
+                  </div>
+                  {typeof queueQuery.data.blocked_by_skeleton_scope === 'number' ? (
+                    <div className="stat">
+                      <dt>骨架范围限制</dt>
+                      <dd>
+                        <span className="stat-value">
+                          {formatInteger(queueQuery.data.blocked_by_skeleton_scope)}
+                        </span>
+                      </dd>
+                    </div>
+                  ) : null}
+                </dl>
+              ) : null}
+
+              <DataTable
+                rows={queueQuery.data?.queue ?? []}
+                columns={columns}
+                rowKey={(row) => `${row.task_id}:${row.node_id}`}
+                label="调度队列列表"
+                loading={queueQuery.loading && !queueQuery.data}
+                onRowClick={(row) => navigate(`/workbench/${encodeURIComponent(row.task_id)}`)}
+                empty="当前条件下暂无可派发节点"
+              />
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------- 3. verifier health summary --------------------- */
+
+/**
+ * Default verifier ordering: online workers first, then by completed jobs
+ * (descending). Equal rows keep the Host's original order so the table is
+ * stable until the user picks an explicit column sort.
+ */
+function orderWorkersByDefault(workers: PoolWorker[]): PoolWorker[] {
+  return workers
+    .map((worker, index) => ({ worker, index }))
+    .sort((a, b) => {
+      const onlineDelta =
+        Number(b.worker.status === 'ONLINE') - Number(a.worker.status === 'ONLINE');
+      if (onlineDelta !== 0) return onlineDelta;
+      const completedDelta = b.worker.jobs_completed - a.worker.jobs_completed;
+      if (completedDelta !== 0) return completedDelta;
+      return a.index - b.index;
+    })
+    .map(({ worker }) => worker);
+}
+
+function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) {
+  const { client, connected, authEpoch } = useSession();
+
+  const poolQuery = useQuery<VerifierPool>({
+    key: `monitor-verifiers:${authEpoch}:${connected ? 'auth' : 'anon'}`,
+    enabled: connected,
+    fetcher: (signal) => reads.verifiers(client, signal),
+  });
+
+  const workerRows = useMemo(
+    () => orderWorkersByDefault(poolQuery.data?.workers ?? []),
+    [poolQuery.data],
+  );
+
+  const columns = useMemo<Array<DataColumn<PoolWorker>>>(
+    () => [
+      {
+        key: 'worker_id',
+        header: '节点 ID',
+        mono: true,
+        render: (row) => row.worker_id || '—',
+      },
+      {
+        key: 'status',
+        header: '状态',
+        sortValue: (row) => row.status,
+        render: (row) => (
+          <Badge tone={row.status === 'ONLINE' ? 'flesh' : row.status === 'STALE' ? 'pit' : 'muted'}>
+            {row.status === 'ONLINE' ? '在线' : row.status === 'STALE' ? '失联' : row.status}
+          </Badge>
+        ),
+      },
+      {
+        key: 'backend',
+        header: '后端',
+        mono: true,
+        render: (row) => row.backend || '—',
+      },
+      {
+        key: 'mode',
+        header: '算力范围',
+        render: (row) => {
+          const onlyOwn = row.capabilities?.only_own === true;
+          const sharedDrafts = row.capabilities?.participant_shared_drafts === true;
+          return (
+            <div className="badge-group">
+              <Badge tone={row.trusted ? 'skin' : 'muted'}>{row.trusted ? '可信算力' : '普通'}</Badge>
+              <Badge tone="muted">{onlyOwn ? '仅本人草稿' : sharedDrafts ? '共享草稿' : '共享池'}</Badge>
+            </div>
+          );
+        },
+      },
+      {
+        key: 'slots',
+        header: '槽位占用',
+        align: 'right',
+        mono: true,
+        sortValue: (row) => row.active_jobs,
+        render: (row) => `${formatInteger(row.active_jobs)} / ${formatInteger(row.max_concurrency)}`,
+      },
+      {
+        key: 'jobs',
+        header: '完成 / 失败',
+        align: 'right',
+        mono: true,
+        hideOnMobile: true,
+        sortValue: (row) => row.jobs_completed,
+        render: (row) => `${formatInteger(row.jobs_completed)} / ${formatInteger(row.jobs_failed)}`,
+      },
+      {
+        key: 'compile',
+        header: '累计编译',
+        align: 'right',
+        mono: true,
+        hideOnMobile: true,
+        sortValue: (row) => row.total_compile_ms ?? -1,
+        render: (row) => formatMillis(row.total_compile_ms),
+      },
+      {
+        key: 'hardware',
+        header: '硬件规格',
+        hideOnMobile: true,
+        render: (row) => hardwareSummary(row.hardware),
+      },
+    ],
+    [],
+  );
+
+  const publicVerifiers = snapshot?.online?.verifiers;
+  const jobsMap = connected ? poolQuery.data?.jobs : publicVerifiers?.jobs;
+
+  return (
+    <section className="card" aria-labelledby="verifier-health-heading">
+      <div className="section-head">
+        <div>
+          <h2 id="verifier-health-heading">验证集群健康摘要</h2>
+          <p className="section-intro">
+            展示验证节点池的聚合吞吐与节点健康状态；未登录公共视图不公开节点原始标识符。
+          </p>
+        </div>
+        <span className="card-meta">
+          模式：{connected ? (poolQuery.data?.verifier_mode ?? '—') : (publicVerifiers?.verifier_mode ?? '—')}
+        </span>
+      </div>
+
+      {!connected ? (
+        <div className="stack">
+          <dl className="stats">
+            <div className="stat">
+              <dt>在线节点</dt>
+              <dd>
+                <span className="stat-value">{formatInteger(publicVerifiers?.online_workers)}</span>
+                <small>已登记 {formatInteger(publicVerifiers?.total_workers)}</small>
+              </dd>
+            </div>
+            <div className="stat">
+              <dt>槽位占用</dt>
+              <dd>
+                <span className="stat-value">
+                  {`${formatInteger(publicVerifiers?.busy_slots)} / ${formatInteger(publicVerifiers?.total_slots)}`}
+                </span>
+              </dd>
+            </div>
+            <div className="stat">
+              <dt>排队作业</dt>
+              <dd>
+                <span className="stat-value">
+                  {formatInteger(publicVerifiers?.queued?.count ?? jobsMap?.QUEUED)}
+                </span>
+              </dd>
+            </div>
+            <div className="stat">
+              <dt>已完成作业</dt>
+              <dd>
+                <span className="stat-value">{formatInteger(jobsMap?.DONE)}</span>
+              </dd>
+            </div>
+          </dl>
+          <p className="hint">
+            未登录公共视图仅展示集群聚合计数。登录后可查看各验证节点的健康状态、真实节点 ID 与负载分布。
+          </p>
+        </div>
+      ) : poolQuery.error ? (
+        <div className="empty-state" role="alert">
+          <p>暂时无法读取验证节点池：{errorMessage(poolQuery.error)}</p>
+          <button type="button" className="button button-small" onClick={poolQuery.refresh}>
+            重试
+          </button>
+        </div>
+      ) : (
+        <div className="stack">
+          {poolQuery.data ? (
+            <dl className="stats">
+              <div className="stat">
+                <dt>在线节点</dt>
+                <dd>
+                  <span className="stat-value">
+                    {formatInteger(workerRows.filter((row) => row.status === 'ONLINE').length)}
+                  </span>
+                  <small>共 {formatInteger(workerRows.length)} 个</small>
+                </dd>
+              </div>
+              <div className="stat">
+                <dt>可信算力</dt>
+                <dd>
+                  <span className="stat-value">
+                    {formatInteger(workerRows.filter((row) => Boolean(row.trusted)).length)}
+                  </span>
+                </dd>
+              </div>
+              <div className="stat">
+                <dt>排队 / 处理中</dt>
+                <dd>
+                  <span className="stat-value">
+                    {`${formatInteger(jobsMap?.QUEUED)} / ${formatInteger(jobsMap?.CLAIMED)}`}
+                  </span>
+                </dd>
+              </div>
+              <div className="stat">
+                <dt>已完成 / 失败</dt>
+                <dd>
+                  <span className="stat-value">
+                    {`${formatInteger(jobsMap?.DONE)} / ${formatInteger(jobsMap?.FAILED)}`}
+                  </span>
+                </dd>
+              </div>
+            </dl>
+          ) : null}
+
+          <DataTable
+            rows={workerRows}
+            columns={columns}
+            rowKey={(row) => row.worker_id}
+            label="验证节点状态"
+            loading={poolQuery.loading && !poolQuery.data}
+            pageSize={10}
+            empty="当前没有登记的验证节点"
+          />
+        </div>
+      )}
+    </section>
+  );
+}

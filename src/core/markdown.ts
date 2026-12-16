@@ -1,8 +1,7 @@
-/* Markdown + LaTeX rendering for guidance, notes and announcements.
+/* Restricted Markdown + LaTeX rendering for workbench notes and planner guidance.
  *
- * Mirrors the Engine's restricted renderer: Markdown with tables, Lean code
- * fences, and four math delimiters ($$…$$, \[…\], \(…\), $…$) rendered by
- * KaTeX. Raw HTML is never enabled, so `dangerouslySetInnerHTML` stays safe.
+ * Raw HTML stays disabled. KaTeX runs with trust=false and malformed formulas fall
+ * back to escaped source so the rest of the note remains readable.
  */
 
 import MarkdownIt from 'markdown-it';
@@ -16,22 +15,6 @@ type Token = {
   hidden?: boolean;
 };
 
-interface State {
-  src: string;
-  pos: number;
-  posMax: number;
-  pending: string;
-  push: (type: string, tag: string, nesting: number) => Token;
-  bMarks: number[];
-  eMarks: number[];
-  tShift: number[];
-  sCount: number[];
-  blkIndent: number;
-  line: number;
-  getLines: (begin: number, end: number, indent: number, keepLastLF: boolean) => string;
-  isEmpty: (line: number) => boolean;
-}
-
 const DELIMITERS: Array<[open: string, close: string, display: boolean]> = [
   ['$$', '$$', true],
   ['\\[', '\\]', true],
@@ -43,9 +26,9 @@ function mathPlugin(md: MarkdownIt) {
   md.block.ruler.before(
     'fence',
     'workbench_math',
-    // markdown-it's rule typings are narrower than the runtime state we use.
     (state: any, start: number, end: number, silent: boolean) => {
-      const line = (index: number) => state.src.slice(state.bMarks[index] + state.tShift[index], state.eMarks[index]);
+      const line = (index: number) =>
+        state.src.slice(state.bMarks[index] + state.tShift[index], state.eMarks[index]);
       const pair = DELIMITERS.find(([open, , display]) => display && line(start).trimEnd() === open);
       if (!pair || state.sCount[start] - state.blkIndent >= 4) return false;
       const [open, close] = pair;
@@ -72,7 +55,7 @@ function mathPlugin(md: MarkdownIt) {
     { alt: ['paragraph'] },
   );
 
-  md.inline.ruler.before('escape', 'workbench_math', ((state: any, silent: boolean) => {
+  md.inline.ruler.before('escape', 'workbench_math', (state: any, silent: boolean) => {
     const { src, pos, posMax } = state;
     const pair = DELIMITERS.find(([open]) => src.startsWith(open, pos));
     if (!pair) return false;
@@ -84,7 +67,6 @@ function mathPlugin(md: MarkdownIt) {
       if (end > start && end + close.length <= posMax && src.startsWith(close, end)) {
         if (open === '$') {
           if (/\s/.test(src[end - 1]) || /[\d$]/.test(src[end + 1] || '')) break;
-          // A bare amount followed by Chinese punctuation and prose is plain text.
           if (/^\d+(?:[.,]\d+)*[，。；：！？、]\p{Script=Han}/u.test(src.slice(start, end))) break;
         }
         const next = end + close.length;
@@ -114,7 +96,7 @@ function mathPlugin(md: MarkdownIt) {
     if (!silent) state.pending += open;
     state.pos = start;
     return true;
-  }));
+  });
 }
 
 let engine: MarkdownIt | null = null;
@@ -122,6 +104,14 @@ let engine: MarkdownIt | null = null;
 function getEngine(): MarkdownIt {
   if (engine) return engine;
   const md = new MarkdownIt({ html: false, linkify: false, breaks: false, typographer: false });
+  // Notes are shared text. Loading an image would contact its host on every read.
+  md.renderer.rules.image = (tokens, index) => escapeHtml(tokens[index].content);
+  md.validateLink = (url) => /^(?:https?:\/\/|mailto:)/i.test(url);
+  md.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
+    tokens[index].attrSet('target', '_blank');
+    tokens[index].attrSet('rel', 'noopener noreferrer');
+    return renderer.renderToken(tokens, index, options);
+  };
   mathPlugin(md);
   md.renderer.rules.workbench_math = (tokens, index) => {
     const token = tokens[index] as Token;
@@ -153,26 +143,6 @@ export function renderMarkdown(source: string | null | undefined): string {
   const text = source ?? '';
   if (!text.trim()) return '';
   return getEngine().render(text);
-}
-
-/** First meaningful line, stripped of Markdown markers (Engine `markdownPreviewLine`). */
-export function markdownPreviewLine(raw: string | null | undefined): string {
-  const lines = String(raw || '')
-    .split(/\r?\n/)
-    .map((line) => line.trim());
-  const first =
-    lines.find((line) => line && !/^(?:`{3,}|~{3,}|---+$|\*\*\*+$|___+$|\$\$|\\\[|\\\])$/.test(line)) || '';
-  if (!first) return '（无正文）';
-  return (
-    first
-      .replace(/^#{1,6}\s+/, '')
-      .replace(/^>\s?/, '')
-      .replace(/^(?:[-*+]|\d+\.)\s+/, '')
-      .replace(/\*\*(.+?)\*\*/g, '$1')
-      .replace(/__(.+?)__/g, '$1')
-      .replace(/~~(.+?)~~/g, '$1')
-      .replace(/`([^`]+)`/g, '$1') || first
-  );
 }
 
 export function escapeHtml(text: string): string {
