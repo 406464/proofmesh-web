@@ -11,6 +11,19 @@ import { useTheme } from '@/core/theme';
 import { GithubMark, MoonIcon, ProofMeshMark, SunIcon } from './icons';
 import { GithubAvatar } from './GithubAvatar';
 
+const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
+  '/monitor': () => import('@/pages/MonitorPage'),
+  '/workbench': () => import('@/pages/WorkbenchPage'),
+  '/patrol': () => import('@/pages/PatrolPage'),
+  '/join': () => import('@/pages/JoinPage'),
+  '/admin': () => import('@/pages/AdminPage'),
+};
+
+function prefetchRoute(to: string): void {
+  const load = ROUTE_PREFETCH[to];
+  if (load) void load().catch(() => undefined);
+}
+
 export function SiteHeader() {
   const { isAdmin } = useSession();
   const location = useLocation();
@@ -27,11 +40,23 @@ export function SiteHeader() {
         <NavLink to="/" end>
           首页
         </NavLink>
-        <NavLink to="/monitor">监控</NavLink>
-        <NavLink to="/workbench">工作台</NavLink>
-        <NavLink to="/patrol">巡检</NavLink>
-        <NavLink to="/join">接入</NavLink>
-        {isAdmin ? <NavLink to="/admin">管理</NavLink> : null}
+        <NavLink to="/monitor" onPointerEnter={() => prefetchRoute('/monitor')} onFocus={() => prefetchRoute('/monitor')}>
+          监控
+        </NavLink>
+        <NavLink to="/workbench" onPointerEnter={() => prefetchRoute('/workbench')} onFocus={() => prefetchRoute('/workbench')}>
+          工作台
+        </NavLink>
+        <NavLink to="/patrol" onPointerEnter={() => prefetchRoute('/patrol')} onFocus={() => prefetchRoute('/patrol')}>
+          巡检
+        </NavLink>
+        <NavLink to="/join" onPointerEnter={() => prefetchRoute('/join')} onFocus={() => prefetchRoute('/join')}>
+          接入
+        </NavLink>
+        {isAdmin ? (
+          <NavLink to="/admin" onPointerEnter={() => prefetchRoute('/admin')} onFocus={() => prefetchRoute('/admin')}>
+            管理
+          </NavLink>
+        ) : null}
       </nav>
       <div className="header-actions">
         <WelcomeLink />
@@ -73,10 +98,15 @@ export function ThemeToggle() {
 }
 
 /** Waits for the deployment facts before rendering, so a signed-in visitor never
- *  sees the anonymous control flash first (#66). */
+ *  sees the anonymous control flash first (#66).
+ *
+ *  A member token is accepted by the Host even when GitHub login is available
+ *  (local mock identities and CI use this path). Show that connected identity
+ *  instead of asking the visitor to sign in again with GitHub. */
 function AuthControl() {
-  const { bootstrap, bootstrapReady } = useSession();
+  const { bootstrap, bootstrapReady, token } = useSession();
   if (!bootstrapReady) return <span className="auth-placeholder" aria-hidden="true" />;
+  if (token) return <TokenAuth />;
   return bootstrap.github_enabled ? <GithubAuth /> : <TokenAuth />;
 }
 

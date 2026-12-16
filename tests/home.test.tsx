@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { SITE } from '../src/config/site';
+import { readStoredToken, writeStoredToken } from '../src/core/session';
 import { installCommand, safeInstallerOrigin } from '../src/features/join/install';
 import { mockHost, sampleSnapshot } from './helpers';
 
@@ -23,6 +24,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete window.__PROOFMESH_CONFIG__;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -180,6 +182,54 @@ describe('landing page', () => {
     const healthCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/api/health'));
     expect((healthCall?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer pm-test');
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/auth/github/session'))).toBe(false);
+  });
+
+  it('shows a connected token identity instead of a GitHub prompt when both auth modes exist', async () => {
+    writeStoredToken('pm-mock-admin');
+    mockHost({
+      'GET /api/web/bootstrap': {
+        body: {
+          github_enabled: true,
+          github_username: null,
+          github_bound: false,
+          installer_origin: 'https://proofmesh.goldbach.tech',
+          admin_credential_configured: true,
+        },
+      },
+      '/api/health': { body: { ok: true, role: 'admin', roles: ['admin', 'planner'], member_id: 'ada' } },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
+    });
+    renderAt('/');
+    expect(await screen.findByRole('link', { name: 'ada' })).toHaveAttribute('href', '/account');
+    expect(screen.queryByRole('link', { name: 'GitHub 登录' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '退出' }));
+    expect(await screen.findByRole('link', { name: 'GitHub 登录' })).toBeInTheDocument();
+  });
+
+  it('keeps an injected GitHub session ahead of a leftover token on the first render', async () => {
+    writeStoredToken('pm-leftover');
+    window.__PROOFMESH_CONFIG__ = {
+      bootstrap: {
+        github_enabled: true,
+        github_username: 'octocat',
+        github_bound: true,
+        installer_origin: 'https://proofmesh.goldbach.tech',
+      },
+    };
+    const { fetchMock } = mockHost({
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/cluster/live?view=online': { body: sampleSnapshot() },
+      '/api/cluster/live?omit=leaderboards': { body: sampleSnapshot() },
+      '/api/site-notices': { body: { notices: [] } },
+    });
+
+    renderAt('/');
+    expect(screen.getByRole('link', { name: 'octocat' })).toBeInTheDocument();
+    expect(screen.queryByText('令牌已连接')).not.toBeInTheDocument();
+    expect(readStoredToken()).toBe('');
+    await screen.findByText('44');
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/health'))).toBe(true));
   });
 
   it('defaults to light and toggles and persists the theme', async () => {

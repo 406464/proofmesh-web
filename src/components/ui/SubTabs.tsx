@@ -15,6 +15,8 @@ export interface SubTabsProps<T extends string> {
   label: string;
   /** Pass the same prefix to `subTabPanelProps` to link tabs and panels (sets aria-controls). */
   idPrefix?: string;
+  /** Optional non-blocking warm-up when a pointer or keyboard focus reaches a tab. */
+  onPrefetch?: (id: T) => void;
 }
 
 const tabId = (prefix: string, id: string) => `${prefix}-tab-${id}`;
@@ -26,7 +28,14 @@ export function subTabPanelProps(idPrefix: string, id: string) {
 }
 
 /** Capsule secondary tabs with roving tabIndex and arrow / Home / End navigation. */
-export function SubTabs<T extends string>({ tabs, value, onChange, label, idPrefix }: SubTabsProps<T>) {
+export function SubTabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+  label,
+  idPrefix,
+  onPrefetch,
+}: SubTabsProps<T>) {
   const generated = useId();
   const prefix = idPrefix ?? generated;
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
@@ -80,6 +89,8 @@ export function SubTabs<T extends string>({ tabs, value, onChange, label, idPref
             aria-controls={idPrefix ? panelId(idPrefix, tab.id) : undefined}
             tabIndex={selected ? 0 : -1}
             className="subtab"
+            onPointerEnter={() => onPrefetch?.(tab.id)}
+            onFocus={() => onPrefetch?.(tab.id)}
             onClick={() => {
               if (!selected) onChange(tab.id);
             }}

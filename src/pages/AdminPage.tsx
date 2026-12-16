@@ -4,26 +4,49 @@
  * `session.isAdmin`, and syncs the active section with `?tab=...` via SubTabs.
  */
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import { paths, reads } from '@/api/endpoints';
 import type { AdminOverview } from '@/api/types';
 import { GithubMark } from '@/components/icons';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { Badge, SubTabs, subTabPanelProps, type SubTab } from '@/components/ui';
+import { Badge, SubTabs, TabFallback, subTabPanelProps, type SubTab } from '@/components/ui';
 import { formatClock } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
-import { AccessTab } from '@/features/admin/AccessTab';
-import { ConfigTab } from '@/features/admin/ConfigTab';
-import { GithubTab } from '@/features/admin/GithubTab';
-import { GoldbachTab } from '@/features/admin/GoldbachTab';
-import { OverviewTab } from '@/features/admin/OverviewTab';
-import { VerifiersTab } from '@/features/admin/VerifiersTab';
 import '@/styles/admin.css';
 
 export type AdminTabId = 'overview' | 'access' | 'config' | 'verifiers' | 'github' | 'goldbach';
+
+/* Administrative panels are intentionally split by tab: opening the console
+ * should not download/parse every operator surface up front. */
+const loadOverviewTab = () => import('@/features/admin/OverviewTab');
+const loadAccessTab = () => import('@/features/admin/AccessTab');
+const loadConfigTab = () => import('@/features/admin/ConfigTab');
+const loadVerifiersTab = () => import('@/features/admin/VerifiersTab');
+const loadGithubTab = () => import('@/features/admin/GithubTab');
+const loadGoldbachTab = () => import('@/features/admin/GoldbachTab');
+
+const OverviewTab = lazy(() => loadOverviewTab().then((module) => ({ default: module.OverviewTab })));
+const AccessTab = lazy(() => loadAccessTab().then((module) => ({ default: module.AccessTab })));
+const ConfigTab = lazy(() => loadConfigTab().then((module) => ({ default: module.ConfigTab })));
+const VerifiersTab = lazy(() => loadVerifiersTab().then((module) => ({ default: module.VerifiersTab })));
+const GithubTab = lazy(() => loadGithubTab().then((module) => ({ default: module.GithubTab })));
+const GoldbachTab = lazy(() => loadGoldbachTab().then((module) => ({ default: module.GoldbachTab })));
+
+const ADMIN_TAB_PREFETCH: Record<AdminTabId, () => Promise<unknown>> = {
+  overview: loadOverviewTab,
+  access: loadAccessTab,
+  config: loadConfigTab,
+  verifiers: loadVerifiersTab,
+  github: loadGithubTab,
+  goldbach: loadGoldbachTab,
+};
+
+function prefetchAdminTab(tab: AdminTabId): void {
+  void ADMIN_TAB_PREFETCH[tab]().catch(() => undefined);
+}
 
 const VALID_TABS: readonly AdminTabId[] = ['overview', 'access', 'config', 'verifiers', 'github', 'goldbach'];
 
@@ -147,39 +170,42 @@ export function AdminPage() {
           tabs={tabs}
           value={activeTab}
           onChange={setActiveTab}
+          onPrefetch={prefetchAdminTab}
         />
       </div>
 
       <div {...subTabPanelProps('admin', activeTab)}>
         <ErrorBoundary key={activeTab} label="管理员控制台内容">
-          {activeTab === 'overview' ? (
-            <OverviewTab
-              overview={overview}
-              loading={overviewQuery.loading}
-              error={overviewQuery.error}
-              onRefresh={overviewQuery.refresh}
-              onSelectTab={setActiveTab}
-            />
-          ) : activeTab === 'access' ? (
-            <AccessTab />
-          ) : activeTab === 'config' ? (
-            <ConfigTab
-              overview={overview}
-              overviewReady={overview !== null || overviewQuery.error !== null}
-              overviewError={overviewQuery.error}
-              onRefreshOverview={overviewQuery.refresh}
-            />
-          ) : activeTab === 'verifiers' ? (
-            <VerifiersTab overview={overview} onRefreshOverview={overviewQuery.refresh} />
-          ) : activeTab === 'github' ? (
-            <GithubTab
-              overview={overview}
-              overviewError={overviewQuery.error}
-              onRefreshOverview={overviewQuery.refresh}
-            />
-          ) : (
-            <GoldbachTab overview={overview} onRefreshOverview={overviewQuery.refresh} />
-          )}
+          <Suspense fallback={<TabFallback label="正在加载管理员页签…" />}>
+            {activeTab === 'overview' ? (
+              <OverviewTab
+                overview={overview}
+                loading={overviewQuery.loading}
+                error={overviewQuery.error}
+                onRefresh={overviewQuery.refresh}
+                onSelectTab={setActiveTab}
+              />
+            ) : activeTab === 'access' ? (
+              <AccessTab />
+            ) : activeTab === 'config' ? (
+              <ConfigTab
+                overview={overview}
+                overviewReady={overview !== null || overviewQuery.error !== null}
+                overviewError={overviewQuery.error}
+                onRefreshOverview={overviewQuery.refresh}
+              />
+            ) : activeTab === 'verifiers' ? (
+              <VerifiersTab overview={overview} onRefreshOverview={overviewQuery.refresh} />
+            ) : activeTab === 'github' ? (
+              <GithubTab
+                overview={overview}
+                overviewError={overviewQuery.error}
+                onRefreshOverview={overviewQuery.refresh}
+              />
+            ) : (
+              <GoldbachTab overview={overview} onRefreshOverview={overviewQuery.refresh} />
+            )}
+          </Suspense>
         </ErrorBoundary>
       </div>
     </div>

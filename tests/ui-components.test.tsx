@@ -129,6 +129,17 @@ describe('SubTabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: /已完成/ }));
     expect(screen.getByRole('tab', { name: /已完成/ })).toHaveAttribute('aria-selected', 'true');
   });
+
+  it('warns the owner before hover and focus reach an unselected tab', () => {
+    const onPrefetch = vi.fn();
+    render(
+      <SubTabs tabs={tabs} value="open" onChange={() => {}} label="节点状态" idPrefix="nodes" onPrefetch={onPrefetch} />,
+    );
+    const done = screen.getByRole('tab', { name: /已完成/ });
+    fireEvent.pointerEnter(done);
+    fireEvent.focus(done);
+    expect(onPrefetch.mock.calls.map(([id]) => id)).toEqual(['done', 'done']);
+  });
 });
 
 describe('DataTable', () => {

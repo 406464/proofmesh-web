@@ -45,9 +45,15 @@ export function AccountPage() {
 
   const welcome = location.hash === '#welcome' && !welcomeDismissed;
 
+  /* A member token is a complete Host credential on its own. When one is
+     connected (offline mock roles or members on Hosts that also expose GitHub),
+     do not query the cookie-only GitHub account surface; the token identity
+     panels below are the truthful view. Real GitHub sessions clear the token in
+     SessionProvider.applyBootstrap before this page goes ready. */
+  const githubAccountEnabled = bootstrapReady && bootstrap.github_enabled && !token;
   const accountQuery = useQuery<GithubAccount>({
     key: `github-account:${authEpoch}`,
-    enabled: bootstrapReady && bootstrap.github_enabled,
+    enabled: githubAccountEnabled,
     fetcher: (signal) => commands.githubAccount(client, signal),
   });
 
@@ -97,7 +103,7 @@ export function AccountPage() {
       return <div className="card skeleton-card" aria-busy="true" />;
     }
 
-    if (!bootstrap.github_enabled) {
+    if (!bootstrap.github_enabled || token) {
       if (!token) {
         return <TokenSignInCard onConnect={handleConnectToken} />;
       }
@@ -164,39 +170,11 @@ export function AccountPage() {
 
     if (accountError) {
       if (accountError instanceof ApiError && accountError.status === 404) {
-        if (token) {
-          return (
-            <>
-              <TokenIdentityCard
-                health={health}
-                roles={roles}
-                memberId={memberId}
-                onSignOut={handleSignOutToken}
-              />
-              <AgentsSection identityKey={`token:${authEpoch}:${memberId ?? ''}`} />
-            </>
-          );
-        }
         return <TokenSignInCard onConnect={handleConnectToken} />;
       }
 
       if (accountError instanceof ApiError && accountError.unauthorized) {
-        return (
-          <>
-            <GithubSignInCard />
-            {token ? (
-              <>
-                <TokenIdentityCard
-                  health={health}
-                  roles={roles}
-                  memberId={memberId}
-                  onSignOut={handleSignOutToken}
-                />
-                <AgentsSection identityKey={`compat-token:${authEpoch}:${memberId ?? ''}`} />
-              </>
-            ) : null}
-          </>
-        );
+        return <GithubSignInCard />;
       }
 
       return <AccountErrorCard error={accountError} onRetry={accountQuery.refresh} />;

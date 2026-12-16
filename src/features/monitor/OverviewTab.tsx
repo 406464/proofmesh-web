@@ -261,6 +261,7 @@ const ALERT_LABELS: Record<string, string> = {
   MODULE_BUILD_PENDING: '验证作业正在等待依赖模块构建',
   WORKER_OUTDATED: '部分验证节点有可用升级',
   PENDING_REPLAN_PROPOSALS: '有重拆提案待审批',
+  VERIFIER_CAPACITY: '验证集群空闲槽位偏低',
   VERIFIER_CAPACITY_EXHAUSTED: '部分验证档位暂无空闲槽位',
   VERIFIER_BACKLOG: '验证作业积压，需要更多 Verifier',
   EXPIRING_LEASES: '部分节点租约即将到期',

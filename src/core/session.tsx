@@ -168,7 +168,15 @@ export function canApproveProposals(health: HostHealth | null | undefined): bool
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [token, setTokenState] = useState<string>(() => readStoredToken());
+  const [token, setTokenState] = useState<string>(() => {
+    /* An injected GitHub session supersedes a leftover member token on the
+       very first render (#66); waiting for applyBootstrap would flash token UI. */
+    if (injectedConfig().bootstrap?.github_username) {
+      writeStoredToken('');
+      return '';
+    }
+    return readStoredToken();
+  });
   const [authEpoch, setAuthEpoch] = useState(0);
   const [bootstrap, setBootstrap] = useState<BootstrapResponse>(() => ({
     ...BOOTSTRAP_DEFAULTS,

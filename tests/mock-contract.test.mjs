@@ -296,6 +296,10 @@ describe('admin surface', () => {
     const { body } = await get('/api/admin/overview');
     for (const key of ['config', 'live', 'gateway', 'broadcasts', 'github']) assert.ok(key in body);
     assert.ok(Array.isArray(body.config.controls));
+    assert.ok(
+      !body.config.controls.some((control) => control.key === 'advanced_worker_overrides'),
+      'the retired member override control must not be advertised by the Host-shaped mock',
+    );
     assert.ok(body.config.goldbach_focus.candidates.length > 0);
     assert.ok(body.broadcasts.notices.length > 0);
     assert.ok(Array.isArray(body.live.workers));

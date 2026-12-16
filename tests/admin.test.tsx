@@ -33,15 +33,6 @@ function sampleOverview(overrides: Record<string, unknown> = {}) {
           max: 32,
           integer: true,
         },
-        {
-          key: 'advanced_worker_overrides',
-          label: '高级 Worker 覆盖',
-          help: '按成员授予整题证书权限',
-          value: { chen: false },
-          startup: {},
-          overridden: false,
-          json: true,
-        },
       ],
       deployment: [
         ['数据库', 'postgresql://host/pm', '命令行 --db'],
@@ -601,8 +592,8 @@ describe('Tab 2: Invites & tokens (web#78)', () => {
   });
 });
 
-describe('Tab 3: Notices & settings (409 conflict + advanced_worker_overrides)', () => {
-  it('publishes and revokes notices, handles versioned setting 409 conflict with reload, and saves advanced_worker_overrides', async () => {
+describe('Tab 3: Notices & settings (409 conflict, contract-only payloads)', () => {
+  it('publishes and revokes notices, handles versioned setting 409 conflict, and never posts the retired override payload', async () => {
     let settingState = { value: true, startup: true, overridden: false, version: 0 };
     let rejectWith409 = true;
 
@@ -695,19 +686,16 @@ describe('Tab 3: Notices & settings (409 conflict + advanced_worker_overrides)',
       expect(retryReq?.body).toEqual({ key: 'planner_can_create_tasks', expected: 1, value: true });
     });
 
-    /* Submit advanced_worker_overrides ({ key, member_id, value }) */
-    const overrideSection = screen.getByRole('region', { name: '高级 Worker 成员覆盖' });
-    fireEvent.change(within(overrideSection).getByLabelText('成员 ID'), { target: { value: 'vera' } });
-    fireEvent.click(within(overrideSection).getByRole('button', { name: '保存成员覆盖' }));
-    await waitFor(() => {
-      const overrideCall = calls.find(
-        (c) =>
-          c.method === 'POST' &&
-          c.path === '/api/admin/settings' &&
-          (c.body as Record<string, unknown>).key === 'advanced_worker_overrides',
-      );
-      expect(overrideCall?.body).toEqual({ key: 'advanced_worker_overrides', member_id: 'vera', value: true });
-    });
+    /* Engine 3.1.0 removed the retired member-override form. The console must
+       not render it or submit its legacy {key, member_id, value} payload. */
+    expect(screen.queryByRole('region', { name: '高级 Worker 成员覆盖' })).not.toBeInTheDocument();
+    expect(screen.queryByText('advanced_worker_overrides')).not.toBeInTheDocument();
+    const settingCalls = calls.filter((c) => c.method === 'POST' && c.path === '/api/admin/settings');
+    expect(settingCalls.length).toBeGreaterThan(0);
+    expect(settingCalls.every((c) => {
+      const body = c.body as Record<string, unknown>;
+      return Object.keys(body).sort().join(',') === 'expected,key,value';
+    })).toBe(true);
   });
 });
 
@@ -737,6 +725,35 @@ describe('Tab 3 hardening: settings shapes & notices resilience', () => {
       },
     };
   };
+
+  it('ignores a retired advanced_worker_overrides entry from both settings response shapes', async () => {
+    const overview = sampleOverview();
+    const controls = overview.config.controls as unknown as Array<Record<string, unknown>>;
+    controls.push({
+      key: 'advanced_worker_overrides',
+      label: '高级 Worker 覆盖',
+      help: 'Engine 3.1.0 removed this setting',
+      value: {},
+      startup: {},
+      overridden: false,
+      json: true,
+    });
+    configHost({
+      '/api/admin/overview': { body: overview },
+      '/api/admin/settings': {
+        body: {
+          planner_can_create_tasks: { value: true, startup: true, overridden: false, version: 0 },
+          advanced_worker_overrides: { value: { bob: true }, startup: {}, overridden: true },
+        },
+      },
+      '/api/site-notices': { body: { notices: [], next_cursor: 0 } },
+    });
+    renderAdmin('/admin?tab=config');
+    expect(await screen.findByText('运行时设置')).toBeInTheDocument();
+    expect(await screen.findByText('验证并发上限')).toBeInTheDocument();
+    expect(screen.queryByText('advanced_worker_overrides')).toBeNull();
+    expect(screen.queryByText('高级 Worker 覆盖')).toBeNull();
+  });
 
   it('treats a minimal {version:null} snapshot as a config snapshot, not a settings map', async () => {
     configHost({
