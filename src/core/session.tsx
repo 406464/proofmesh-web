@@ -1,10 +1,13 @@
-/* Session: credential, deployment feature flags, and host identity.
+/* Session: credential, deployment facts and caller identity.
  *
- * The Engine rendered these facts into the HTML (github mode, installer origin,
- * tokenless workbench, ...). A static client resolves them once at boot from
- * GET /api/web/bootstrap, with endpoint probes as a graceful fallback. This is
- * the one place where the frontend assumes backend behaviour that the Engine
- * only offered through server-side rendering.
+ * Two sign-in modes, both decided by the Host:
+ *   - GitHub OAuth (cookie session). `/auth/github/start` begins the flow and the
+ *     Host lands the browser on `GET /auth/github/account#welcome`.
+ *   - Member token (Hosts with GitHub login disabled), stored per Host in
+ *     localStorage for at most TOKEN_LIFETIME_MS and sent as a Bearer header.
+ *
+ * Deployment facts are resolved once at boot from GET /api/web/bootstrap, with
+ * public endpoint probes as a fallback for Hosts that do not serve it.
  */
 
 import {
@@ -17,40 +20,43 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { ApiClient, errorMessage } from '@/api/client';
-import { paths, reads } from '@/api/endpoints';
-import { TOKEN_LIFETIME_MS, apiBase, tokenStorageKey, type ModelCatalog } from '@/api/config';
+import { ApiClient } from '@/api/client';
+import { TOKEN_LIFETIME_MS, POLL_INTERVAL_MS, apiBase, injectedConfig, tokenStorageKey } from '@/api/config';
+import { commands, reads } from '@/api/endpoints';
 import type { BootstrapResponse, HostHealth } from '@/api/types';
-import { POLL_INTERVAL_MS } from '@/api/config';
 import { useQuery } from './hooks';
-
-const VERIFIER_ROLES = ['verifier', 'trusted_verifier', 'draft_verifier'];
 
 export interface SessionValue {
   bootstrap: BootstrapResponse;
+  /** False until the deployment facts are known; auth UI waits for it (#66). */
   bootstrapReady: boolean;
-  bootstrapError: string | null;
   token: string;
-  hasToken: boolean;
+  /** Signed in through a bound GitHub session or a member token. */
   connected: boolean;
+  /** Alias of `connected`: the caller has a member identity on this Host. */
+  isAuthenticated: boolean;
+  /** Bumps on every credential change the user makes. */
   authEpoch: number;
   client: ApiClient;
+  /** Caller identity from GET /api/health (only fetched while connected). */
   health: HostHealth | null;
-  healthError: Error | null;
-  role: string | null;
+  /** Roles of the caller (empty while anonymous or before /api/health answers). */
   roles: string[];
   memberId: string | null;
   isAdmin: boolean;
-  isVerifierRole: boolean;
+  /** Planner or admin: may manage tasks, nodes and proposals. */
+  isPlanner: boolean;
+  isVerifier: boolean;
+  /** Connected callers, or anyone when the Host allows a tokenless workbench. */
   canOpenWorkbench: boolean;
-  identity: string;
-  modelOptions: string[];
   setToken: (value: string) => void;
-  forgetToken: () => void;
   signOutGithub: () => Promise<void>;
-  refreshHealth: () => void;
-  reloadBootstrap: () => void;
+  githubLogoutFailed: boolean;
+  /** Re-resolves the deployment facts in place (no reset of `bootstrapReady`, #66). */
+  refreshBootstrap: () => Promise<void>;
 }
+
+const VERIFIER_ROLES = ['verifier', 'trusted_verifier', 'draft_verifier'];
 
 const SessionContext = createContext<SessionValue | null>(null);
 
@@ -58,10 +64,6 @@ export function useSession(): SessionValue {
   const value = useContext(SessionContext);
   if (!value) throw new Error('useSession must be used inside <SessionProvider>');
   return value;
-}
-
-export function useApi(): ApiClient {
-  return useSession().client;
 }
 
 export function readStoredToken(): string {
@@ -97,13 +99,12 @@ export function writeStoredToken(value: string): void {
       localStorage.removeItem(tokenStorageKey());
     }
   } catch {
-    /* the console also works with storage disabled */
+    /* the site also works with storage disabled */
   }
 }
 
-/** Development convenience: `?token=…` seeds the credential before first paint so a
- *  deep link can be opened without typing it. Production builds ignore it.
- *  Runs in module scope (main.tsx) so it never remounts the views. */
+/** Development convenience: `?token=…` seeds the credential before first paint.
+ *  Production builds ignore it. */
 export function seedDevToken(): void {
   if (!import.meta.env.DEV || typeof location === 'undefined') return;
   const url = new URL(location.href);
@@ -119,267 +120,170 @@ export const BOOTSTRAP_DEFAULTS: BootstrapResponse = {
   github_username: null,
   github_bound: false,
   installer_origin: null,
-  remote_verifier: false,
-  tokenless_workbench: false,
-  metacognition: false,
-  admin_credential_configured: true,
 };
 
 export async function resolveBootstrap(client: ApiClient): Promise<BootstrapResponse> {
-  const pre = window.__PROOFMESH_CONFIG__?.bootstrap;
-  if (pre) return { ...BOOTSTRAP_DEFAULTS, ...pre };
+  const injected = injectedConfig().bootstrap;
+  if (injected) return { ...BOOTSTRAP_DEFAULTS, ...injected };
   try {
-    const data = await reads.bootstrap(client);
-    return { ...BOOTSTRAP_DEFAULTS, ...data };
+    return { ...BOOTSTRAP_DEFAULTS, ...(await reads.bootstrap(client)) };
   } catch {
-    /* The Host predates /api/web/bootstrap: fall back to /api/runtime and public probes. */
+    /* The Host does not serve /api/web/bootstrap to this caller: probe instead. */
   }
-  /* Older Hosts (and every Host before this contract) answer 401 for unknown
-     /api/* paths, so derive the deployment facts from public reads instead. */
-  const [runtimeInfo, catalog, snapshot] = await Promise.all([
-    reads.runtime(client).catch(() => null),
-    reads.modelTiers(client).catch(() => null),
-    reads.clusterLive(client, true).catch(() => null),
-  ]);
+  const runtime = await reads.runtime(client).catch(() => null);
   /* Skip /auth/github/session when /api/runtime explicitly reports GitHub login disabled. */
   const session =
-    runtimeInfo?.github_login === false
-      ? null
-      : await reads.githubSession(client).catch(() => null);
-  const verifiers = (snapshot as { online?: { verifiers?: { verifier_mode?: string; mode?: string } } } | null)
-    ?.online?.verifiers;
-  const liveRuntime = (snapshot as { runtime?: { version?: string } } | null)?.runtime;
-  const inferredOrigin =
-    runtimeInfo?.client_artifacts_hosted
-      ? apiBase() || (typeof location !== 'undefined' ? location.origin : null)
-      : null;
+    runtime?.github_login === false ? null : await reads.githubSession(client).catch(() => null);
+  const installerOrigin = runtime?.client_artifacts_hosted
+    ? apiBase() || (typeof location !== 'undefined' ? location.origin : null)
+    : null;
   return {
-    ...BOOTSTRAP_DEFAULTS,
-    github_enabled: runtimeInfo?.github_login ?? (session !== null),
+    github_enabled: runtime ? Boolean(runtime.github_login) : session !== null,
     github_username: session?.login ?? null,
     github_bound: Boolean(session?.bound),
-    installer_origin: inferredOrigin,
-    remote_verifier: (runtimeInfo?.verifier_mode ?? verifiers?.verifier_mode ?? verifiers?.mode) === 'remote',
-    tokenless_workbench: runtimeInfo ? !runtimeInfo.auth_required : false,
-    metacognition: Boolean(runtimeInfo?.metacognition),
-    version: runtimeInfo?.version ?? liveRuntime?.version,
-    model_catalog: catalog,
+    installer_origin: installerOrigin,
+    version: runtime?.version,
+    remote_verifier: runtime?.verifier_mode === 'remote',
+    tokenless_workbench: runtime ? runtime.auth_required === false : false,
+    metacognition: Boolean(runtime?.metacognition),
   };
 }
 
-function catalogOptions(catalog: ModelCatalog | null | undefined): string[] {
-  if (!catalog?.tiers) return [];
-  const names: string[] = [];
-  for (const group of Object.values(catalog.tiers)) {
-    if (Array.isArray(group.models)) names.push(...group.models);
-  }
-  return [...new Set(names.filter((name) => typeof name === 'string' && name))];
+/** Roles reported by /api/health, tolerating Hosts that only send `role`. */
+export function healthRoles(health: HostHealth | null | undefined): string[] {
+  if (!health) return [];
+  if (Array.isArray(health.roles) && health.roles.length) return health.roles;
+  return health.role ? [health.role] : [];
+}
+
+/** Whether proposal review controls apply (admins, the Host itself, or planners when allowed). */
+export function canApproveProposals(health: HostHealth | null | undefined): boolean {
+  if (!health) return false;
+  const roles = healthRoles(health);
+  return Boolean(
+    roles.includes('admin') ||
+      health.member_id === null ||
+      (roles.includes('planner') && (health.planner_can_approve_replan ?? health.allow_agent_approve_replan ?? false)),
+  );
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [token, setTokenState] = useState<string>(() => readStoredToken());
-  const [authEpoch, setAuthEpoch] = useState(0);
-  const [bootstrap, setBootstrap] = useState<BootstrapResponse>(() => {
-    const pre = window.__PROOFMESH_CONFIG__?.bootstrap;
-    return { ...BOOTSTRAP_DEFAULTS, ...(pre || {}) };
+  const [token, setTokenState] = useState<string>(() => {
+    /* An injected GitHub session supersedes a leftover member token on the
+       very first render (#66); waiting for applyBootstrap would flash token UI. */
+    if (injectedConfig().bootstrap?.github_username) {
+      writeStoredToken('');
+      return '';
+    }
+    return readStoredToken();
   });
-  const [bootstrapReady, setBootstrapReady] = useState(Boolean(window.__PROOFMESH_CONFIG__?.bootstrap));
-  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
-  const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(
-    window.__PROOFMESH_CONFIG__?.bootstrap?.model_catalog ?? null,
-  );
+  const [authEpoch, setAuthEpoch] = useState(0);
+  const [bootstrap, setBootstrap] = useState<BootstrapResponse>(() => ({
+    ...BOOTSTRAP_DEFAULTS,
+    ...(injectedConfig().bootstrap || {}),
+  }));
+  const [bootstrapReady, setBootstrapReady] = useState(Boolean(injectedConfig().bootstrap));
 
   const tokenRef = useRef(token);
   tokenRef.current = token;
 
-  const client = useMemo(
-    () =>
-      new ApiClient(
-        () => tokenRef.current,
-        () => {
-          /* 401 on a stored token: keep it so the user can see the error, the
-             Engine behaved the same and only refreshed the GitHub login chip. */
-        },
-      ),
-    [],
-  );
+  /* 401 on a stored token keeps the token so the visitor sees the error. */
+  const client = useMemo(() => new ApiClient(() => tokenRef.current), []);
 
-  const refreshBootstrap = useCallback(() => {
-    setBootstrapReady(false);
-    resolveBootstrap(client)
-      .then((resolved) => {
-        setBootstrap(resolved);
-        setBootstrapError(null);
-        if (resolved.model_catalog) setModelCatalog(resolved.model_catalog);
-        if (resolved.github_username) {
-          writeStoredToken('');
-          setTokenState('');
-        }
-      })
-      .catch((error) => setBootstrapError(errorMessage(error)))
-      .finally(() => setBootstrapReady(true));
-  }, [client]);
+  const applyBootstrap = useCallback((resolved: BootstrapResponse) => {
+    setBootstrap(resolved);
+    /* A GitHub session supersedes any stored member token. */
+    if (resolved.github_username) {
+      writeStoredToken('');
+      tokenRef.current = '';
+      setTokenState('');
+    }
+  }, []);
 
   useEffect(() => {
-    refreshBootstrap();
-  }, [refreshBootstrap]);
+    let cancelled = false;
+    resolveBootstrap(client)
+      .then((resolved) => {
+        if (!cancelled) applyBootstrap(resolved);
+      })
+      .catch(() => {
+        /* resolveBootstrap only rejects on programming errors; keep defaults. */
+      })
+      .finally(() => {
+        if (!cancelled) setBootstrapReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, applyBootstrap]);
 
-
+  const refreshBootstrap = useCallback(async () => {
+    applyBootstrap(await resolveBootstrap(client));
+  }, [client, applyBootstrap]);
 
   const setToken = useCallback(
     (value: string) => {
       const trimmed = value.trim();
-      const changed = trimmed !== tokenRef.current;
+      if (trimmed === tokenRef.current) return;
       tokenRef.current = trimmed;
       setTokenState(trimmed);
       writeStoredToken(trimmed);
-      if (changed) {
-        client.invalidate();
-        setAuthEpoch((epoch) => epoch + 1);
-      }
+      client.invalidate();
+      setAuthEpoch((epoch) => epoch + 1);
     },
     [client],
   );
 
-  const forgetToken = useCallback(() => setToken(''), [setToken]);
+  const [githubLogoutFailed, setGithubLogoutFailed] = useState(false);
+  const signOutGithub = useCallback(async () => {
+    setGithubLogoutFailed(false);
+    try {
+      await commands.logoutGithub(client);
+    } catch {
+      setGithubLogoutFailed(true);
+      return;
+    }
+    writeStoredToken('');
+    location.assign('/');
+  }, [client]);
 
   const connected = Boolean(bootstrap.github_bound || token);
 
-  const healthQuery = useQuery<HostHealth>({
+  const { data: health } = useQuery<HostHealth>({
     key: `health:${connected ? 'auth' : 'anon'}:${authEpoch}`,
     enabled: connected,
     interval: POLL_INTERVAL_MS,
     fetcher: () => reads.health(client),
   });
 
-  const health = healthQuery.data;
+  const currentHealth = connected ? health : null;
+  const roles = useMemo(() => healthRoles(currentHealth), [currentHealth]);
 
-  const signOutGithub = useCallback(async () => {
-    try {
-      await client.post(paths.githubLogout(), {});
-    } finally {
-      writeStoredToken('');
-      location.assign('/');
-    }
-  }, [client]);
-
-  useEffect(() => {
-    if (!connected) return;
-    let cancelled = false;
-    reads
-      .modelTiers(client)
-      .then((catalog) => {
-        if (!cancelled) setModelCatalog(catalog as ModelCatalog);
-      })
-      .catch(() => {
-        /* the datalist is optional */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, connected, authEpoch]);
-
-  const roles = health?.roles?.length ? health.roles : health?.role ? [health.role] : [];
-  const role = health?.role ?? null;
-  const memberId = health?.member_id ?? null;
-  const isAdmin = roles.includes('admin');
-  const isVerifierRole = Boolean(role && VERIFIER_ROLES.includes(role));
-  const identity = connected
-    ? [roles.join('+'), memberId, health?.backend].filter(Boolean).join(' · ')
-    : '访客';
-
-  const value = useMemo<SessionValue>(
-    () => ({
+  const value = useMemo<SessionValue>(() => {
+    // Host credentials have primary role planner and no named member.
+    const hostAdmin = currentHealth?.role === 'planner' && currentHealth.member_id === null;
+    const isAdmin = roles.includes('admin') || hostAdmin;
+    return {
       bootstrap,
       bootstrapReady,
-      bootstrapError,
-      token,
-      hasToken: Boolean(token),
-      connected,
-      authEpoch,
-      client,
-      health,
-      healthError: healthQuery.error,
-      role,
-      roles,
-      memberId,
-      isAdmin,
-      isVerifierRole,
-      canOpenWorkbench: connected || bootstrap.tokenless_workbench,
-      identity,
-      modelOptions: catalogOptions(modelCatalog),
-      setToken,
-      forgetToken,
-      signOutGithub,
-      refreshHealth: healthQuery.refresh,
-      reloadBootstrap: refreshBootstrap,
-    }),
-    [
-      bootstrap,
-      bootstrapReady,
-      bootstrapError,
       token,
       connected,
+      isAuthenticated: connected,
       authEpoch,
       client,
-      health,
-      healthQuery.error,
-      healthQuery.refresh,
-      role,
+      health: currentHealth,
       roles,
-      memberId,
+      memberId: currentHealth?.member_id ?? null,
       isAdmin,
-      isVerifierRole,
-      identity,
-      modelCatalog,
+      isPlanner: isAdmin || roles.includes('planner'),
+      isVerifier: roles.some((role) => VERIFIER_ROLES.includes(role)),
+      canOpenWorkbench: connected || Boolean(bootstrap.tokenless_workbench),
       setToken,
-      forgetToken,
       signOutGithub,
+      githubLogoutFailed,
       refreshBootstrap,
-    ],
-  );
+    };
+  }, [bootstrap, bootstrapReady, token, connected, authEpoch, client, currentHealth, roles, setToken, signOutGithub, githubLogoutFailed, refreshBootstrap]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
-}
-
-/* --------------------------- capability helpers --------------------------- */
-
-export function hasVerifierRole(role: string | null | undefined): boolean {
-  return Boolean(role && VERIFIER_ROLES.includes(role));
-}
-
-/** Engine `canManageTask`: planners and admins manage policy; owners manage theirs. */
-export function canManageTask(
-  task: { owner_planner?: string | null } | null | undefined,
-  health: HostHealth | null,
-  memberId?: string | null,
-): boolean {
-  if (!health) return false;
-  if (health.role === 'admin') return true;
-  if (health.role !== 'planner') return false;
-  const owner = task?.owner_planner ?? null;
-  if (!owner) return true;
-  return owner === (memberId ?? health.member_id);
-}
-
-/**
- * 提案审批（「采纳重拆 / 拒绝」）入口是否可见。
- *
- * BRK-5：Engine 把 `allow_agent_approve_replan` 改名为
- * `planner_can_approve_replan`，且没有留别名。客户端优先读新字段，并在一个
- * 版本内回退到旧字段，避免滚动升级期间（新控制台 + 旧 Host）静默丢失入口。
- * 两个字段都缺时按 false 处理，不报错。
- */
-export function canApproveProposals(health: HostHealth | null | undefined): boolean {
-  if (!health) return false;
-  return Boolean(
-    health.role === 'admin' ||
-      health.member_id === null ||
-      (health.planner_can_approve_replan ?? health.allow_agent_approve_replan ?? false),
-  );
-}
-
-/** Engine `canOpenWorkbench` also honours the tokenless-workbench deployment flag. */
-export function workbenchAllowed(connected: boolean, tokenless: boolean): boolean {
-  return connected || tokenless;
 }

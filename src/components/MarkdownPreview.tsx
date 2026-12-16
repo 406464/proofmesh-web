@@ -1,46 +1,43 @@
-/* Markdown body + the edit/preview editor tabs used by guidance and notes. */
+/* Markdown body + edit/preview tabs used by workbench notes and planner guidance. */
 
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { markdownPreviewLine, renderMarkdown } from '@/core/markdown';
+import { useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react';
+import { renderMarkdown } from '@/core/markdown';
 
 export function MarkdownBody({ source, className }: { source: string | null | undefined; className?: string }) {
   const html = useMemo(() => renderMarkdown(source), [source]);
   if (!html) return null;
-  return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
-}
-
-export function MarkdownPreviewLine({ source }: { source: string | null | undefined }) {
-  return <>{markdownPreviewLine(source)}</>;
+  return <div className={className} data-markdown-body dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 export interface MarkdownEditorProps {
   idPrefix: string;
   ariaLabel: string;
-  /** Textarea content id, e.g. `guidance-content`. */
   textareaId?: string;
+  textareaRef?: Ref<HTMLTextAreaElement>;
   value: string;
   onChange: (value: string) => void;
   rows?: number;
   required?: boolean;
   readOnly?: boolean;
   describedBy?: string;
-  label: ReactNode;
-  children?: ReactNode;
+  placeholder?: string;
+  className?: string;
 }
 
-/** Editor with 编辑 / 预览 tabs; preview is only rendered when opened. */
+/** Editor with 编辑 / 预览 tabs; the controlled draft is never rewritten by preview rendering. */
 export function MarkdownEditor({
   idPrefix,
   ariaLabel,
   textareaId,
+  textareaRef,
   value,
   onChange,
   rows = 6,
   required,
   readOnly,
   describedBy,
-  label,
-  children,
+  placeholder,
+  className,
 }: MarkdownEditorProps) {
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const editTab = useRef<HTMLButtonElement>(null);
@@ -105,18 +102,19 @@ export function MarkdownEditor({
         aria-labelledby={`${idPrefix}-mode-edit`}
         hidden={mode !== 'edit'}
       >
-        <label>
-          {label}
-          <textarea
-            id={textareaId}
-            rows={rows}
-            value={value}
-            readOnly={readOnly}
-            required={required}
-            aria-describedby={describedBy}
-            onChange={(event) => onChange(event.target.value)}
-          />
-        </label>
+        <textarea
+          ref={textareaRef}
+          id={textareaId}
+          className={className ?? 'textarea'}
+          rows={rows}
+          value={value}
+          readOnly={readOnly}
+          required={required && mode === 'edit'}
+          aria-required={required}
+          aria-describedby={describedBy}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+        />
       </div>
       <div
         className="editor-preview"
@@ -130,11 +128,10 @@ export function MarkdownEditor({
           value.trim() ? (
             <MarkdownBody source={value} />
           ) : (
-            <p className="note">暂无可预览内容</p>
+            <p className="hint">暂无可预览内容</p>
           )
         ) : null}
       </div>
-      {children}
     </>
   );
 }

@@ -8,6 +8,8 @@
 
 ## 1. 结论摘要
 
+公开指南 `/welcome` 独立于成员会话，不请求 Host。阅读或关闭后通过本机 `proofmesh_welcome_seen` 记录选择。
+
 | 项目 | 结果 |
 | --- | --- |
 | 剥离范围 | 控制台 SPA（`#live` / `#workbench` / `#invite` / `#admin`）、个人中心 `/account`、`/join` 与 `/join/form` 入口、KaTeX/markdown-it 资源、安装与接入提示词模板 |
@@ -315,9 +317,8 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 | 17 | `GET /api/admin/overview` | `{config, live, gateway, broadcasts, github}`（见 5.5） | 管理员控制台 |
 | 18 | `GET /api/admin/invites` | `[]{invite_id,role,roles,remaining,expires_at,note,issuer}` | 邀请码管理 |
 | 19 | `GET /api/admin/tokens` | `[]{token_id,member_id,roles,active,source,created_at}` | 令牌管理 |
-| 20 | `GET /api/admin/github` | 同 `overview.github` | GitHub 迁移面板 |
-| 21 | `GET /auth/github/session` | `{login,bound}` | 启动探测 |
-| 22 | `GET /auth/github/account` | 见 5.2④（`POST {}` 的等价） | 个人中心 |
+| 20 | `GET /auth/github/session` | `{login,bound}` | 启动探测 |
+| 21 | `GET /auth/github/account` | 见 5.2④（`POST {}` 的等价） | 个人中心 |
 
 ### 5.4 写接口清单
 
@@ -333,8 +334,9 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 | 30 | `POST /api/admin/notices` | `{audience,public,level,action,task_id,starts_at,expires_at,deadline,body,request_key}` | 发布全站公告/调度（时间均为 Unix 秒） |
 | 31 | `POST /api/admin/notices/revoke` | `{notice_id}` | 撤销公告 |
 | 32 | `POST /api/admin/reload` | `{}` | 重载部署配置（期间其他请求返回 503 + `reload_status:"pending"`） |
-| 33 | `POST /api/admin/settings` | `{key,expected,value}` 或 `{key:'advanced_worker_overrides',member_id,worker_id,expected,value}` | `{value}`；`value:null` 恢复启动值；`409` 表示基线过期 |
+| 33 | `POST /api/admin/settings` | `{key,expected,value}` | `{value}`；`value:null` 恢复启动值；`409` 表示基线过期 |
 | 34 | `POST /api/admin/verifiers/cooldown` | `{worker_id,duration_seconds\|null,reason}` | 设置/解除冷静期 |
+| 35a | `POST /api/admin/github/promote-verifier` | `{github_id,member_id,expected_roles}` → `{promoted_devices}` | 单独提升草稿验证权限，保留设备凭据与 Prover 会话。冲突时刷新成员状态，不回退到角色重置接口。 |
 | 35 | `POST /api/admin/github` | `{action:'approve'\|'reject'\|'roles'\|'remove'\|'start_migration',github_id?,request_id?,roles?}` | GitHub 迁移操作 |
 | 36 | `POST /api/admin/explorations/<work>/candidates/<cand>/adopt` | `{}` | 采纳探索候选并检查胶水 |
 | 37 | `POST /api/tasks/<task>/notes` | `{kind,node_id\|null,content}`（2048 UTF-8 字节） | 发布任务公告 |

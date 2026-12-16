@@ -1,10 +1,10 @@
-/* Transport layer for the standalone console.
+/* Transport layer for the web front end.
  *
  * Contract (identical semantics to the Engine's inline `api()` helper):
  *  - GET reads are cacheable via weak ETag; a 304 reuses the cached body.
  *  - GET reads have a 15s deadline (polling must not hang the view).
- *  - POST mutations have no deadline: approving a replan or verifying a draft can
- *    take minutes of Lean compilation, and aborting would invite a duplicate action.
+ *  - POST mutations have no deadline: an aborted write could be retried and
+ *    applied twice.
  *  - 401/403 invalidate the cache so the next poll re-authenticates.
  *  - Non-2xx bodies are `{"error": string}` plus optional `reload_status`.
  */
@@ -163,12 +163,4 @@ export function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   if (typeof error === 'string') return error;
   return '操作失败，请重试';
-}
-
-/** The Engine throws when a verification-shaped response reports `ok:false`. */
-export function checkVerificationResult(result: unknown): void {
-  if (result && typeof result === 'object' && (result as { ok?: unknown }).ok === false) {
-    const errors = (result as { errors?: string[] }).errors;
-    throw new Error((errors || []).join('\n') || '验证未通过');
-  }
 }

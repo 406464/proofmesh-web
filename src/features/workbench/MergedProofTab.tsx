@@ -1,0 +1,136 @@
+/* Sub-tab 2: Merged Proof view (GET /api/tasks/:taskId/merged) with LeanCode + .lean download. */
+
+import { ApiError, errorMessage } from '@/api/client';
+import { reads } from '@/api/endpoints';
+import type { MergedProof, TaskDetail } from '@/api/types';
+import { CopyButton } from '@/components/CopyButton';
+import { Badge, LeanCode, useToast } from '@/components/ui';
+import { useQuery } from '@/core/hooks';
+import { useSession } from '@/core/session';
+import { taskStatusMeta } from './utils';
+
+export interface MergedProofTabProps {
+  task: TaskDetail;
+}
+
+function downloadLeanFile(filename: string, source: string): void {
+  const blob = new Blob([source], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function MergedProofTab({ task }: MergedProofTabProps) {
+  const { client, authEpoch } = useSession();
+  const toast = useToast();
+
+  const { data, error, loading, refresh } = useQuery<MergedProof>({
+    key: `wb-merged:${task.task_id}:${authEpoch}`,
+    fetcher: async (signal) => {
+      try {
+        return await reads.taskMerged(client, task.task_id, signal);
+      } catch (error) {
+        // Some Hosts expose the planner source only on the full task overview.
+        if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+        const full = await reads.task(client, task.task_id, signal);
+        if (!('merged_source' in full)) throw error;
+        return full;
+      }
+    },
+  });
+
+  const forbidden = error instanceof ApiError && error.status === 403;
+  const status = data?.status || task.status;
+  const statusMeta = taskStatusMeta(status);
+  const source = data?.merged_source ?? task.merged_source ?? null;
+  const mergeError = data?.merge_error ?? task.merge_error ?? null;
+  const fileName = `${(task.module_name || task.task_id).replace(/[^A-Za-z0-9._-]+/g, '_')}.lean`;
+
+  const handleDownload = () => {
+    if (!source) return;
+    try {
+      downloadLeanFile(fileName, source);
+      toast.show(`已开始下载 ${fileName}`, { tone: 'success' });
+    } catch {
+      toast.show('无法触发本地下载，请使用复制按钮手动保存', { tone: 'error' });
+    }
+  };
+
+  return (
+    <section className="card stack" aria-label="合并证明">
+      <div className="section-head">
+        <div className="cluster">
+          <h2>合并证明源码</h2>
+          <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
+          {typeof task.merge_version === 'number' && task.merge_version > 0 ? (
+            <Badge tone="muted">合并版本 v{task.merge_version}</Badge>
+          ) : null}
+        </div>
+        <div className="cluster">
+          <button type="button" className="button button-small button-quiet" onClick={refresh} disabled={loading}>
+            {loading ? '读取中…' : '刷新'}
+          </button>
+          {source ? (
+            <>
+              <CopyButton text={source} label="合并证明" />
+              <button type="button" className="button button-small button-primary" onClick={handleDownload}>
+                下载 .lean
+              </button>
+            </>
+          ) : null}
+        </div>
+      </div>
+
+      {forbidden ? (
+        <div className="wb-callout">
+          <strong>当前身份无权查看完整合并源码</strong>
+          <p className="hint">{errorMessage(error)}（仅 Planner 或管理员可访问合并证明接口）。</p>
+        </div>
+      ) : error && !source ? (
+        <div className="empty-state" role="alert">
+          <p>读取合并证明失败：{errorMessage(error)}</p>
+          <button type="button" className="button button-small" onClick={refresh}>
+            重试
+          </button>
+        </div>
+      ) : loading && !data && !source ? (
+        <div className="skeleton-card" aria-busy="true" />
+      ) : (
+        <>
+          {mergeError ? (
+            <div className="wb-callout wb-callout-warn" role="alert">
+              <strong>合入错误</strong>
+              <pre className="wb-pre-plain">{mergeError}</pre>
+            </div>
+          ) : null}
+
+          {source ? (
+            <>
+              {status !== 'MERGED' ? (
+                <p className="hint">
+                  任务当前状态为「{statusMeta.label}」，尚未最终合入；以下为当前节点的组装预览源码。
+                </p>
+              ) : null}
+              <LeanCode code={source} title={fileName} copyLabel="合并源码" />
+            </>
+          ) : (
+            <div className="empty">
+              <p>
+                {status === 'MERGE_FAILED'
+                  ? '该任务合入失败，尚未生成可导出的合并 Lean 文件。'
+                  : status === 'MERGED'
+                    ? '任务已标记为已合并，但当前未返回源码内容。'
+                    : `任务当前状态为「${statusMeta.label}」，所有叶子验证完成并合入后将在此展示完整 Lean 源码。`}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

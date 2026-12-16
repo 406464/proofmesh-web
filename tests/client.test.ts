@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiClient, ApiError, checkVerificationResult, errorMessage } from '../src/api/client';
+import { ApiClient, ApiError, errorMessage } from '../src/api/client';
 
 function respond(status: number, body: unknown, headers: Record<string, string> = {}) {
   return {
@@ -91,12 +91,6 @@ describe('ApiClient', () => {
 });
 
 describe('error helpers', () => {
-  it('turns ok:false verification payloads into errors', () => {
-    expect(() => checkVerificationResult({ ok: false, errors: ['类型不匹配'] })).toThrow('类型不匹配');
-    expect(() => checkVerificationResult({ ok: true })).not.toThrow();
-    expect(() => checkVerificationResult(null)).not.toThrow();
-  });
-
   it('never returns undefined messages', () => {
     expect(errorMessage(new Error('boom'))).toBe('boom');
     expect(errorMessage('text')).toBe('text');

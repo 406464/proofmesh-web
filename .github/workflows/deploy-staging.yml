@@ -45,6 +45,14 @@ jobs:
         run: npm ci
       - name: Build static artifacts
         run: npm run build
+      - name: Check the DEV installer before updating staging invitations
+        run: |
+          set -euo pipefail
+          channel=https://raw.githubusercontent.com/ProofMesh-org/ProofMesh/v3-dev-dist
+          curl -fsS --retry 3 "$channel/client-bundle.json" |
+            jq -e '.schema == 1 and .channel == "dev" and (.client_version | contains(".dev")) and
+                   (.engine_commit | test("^[0-9a-f]{40}$")) and
+                   (.files | has("install.sh") and has("install.ps1") and has("client.pyz"))'
       - name: Deploy static release archive over SSH
         env:
           STAGING_HOST: ${{ secrets.STAGING_HOST }}

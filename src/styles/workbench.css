@@ -1,0 +1,968 @@
+/* ProofMesh Workbench — v2 avocado minimalist styles.
+ *
+ * Uses only theme tokens defined in global.css so both dark and light themes
+ * stay consistent and meet WCAG AA contrast requirements.
+ */
+
+.workbench {
+  padding-top: 8px;
+}
+
+.wb-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.wb-mono {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-mono-input {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.wb-code-input {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+/* -------------------------------- auth gate -------------------------------- */
+
+.wb-gate {
+  display: grid;
+  gap: 20px;
+  max-width: 560px;
+}
+
+.wb-gate h2 {
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.wb-gate-form {
+  display: grid;
+  gap: 14px;
+}
+
+/* ---------------------------- filter bars & pills -------------------------- */
+
+.wb-toolbar-card {
+  padding: 16px 20px;
+}
+
+.wb-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.wb-search-input {
+  flex: 1 1 240px;
+  height: 36px;
+}
+
+.wb-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    color var(--speed) var(--ease),
+    border-color var(--speed) var(--ease),
+    background-color var(--speed) var(--ease);
+}
+
+.wb-pill:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.wb-pill[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent-text) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.wb-pill-count {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+
+/* ------------------------------ task directory ----------------------------- */
+
+.wb-task-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.wb-task-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.wb-task-trigger {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  padding: 20px 22px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--speed) var(--ease);
+}
+
+.wb-task-trigger:hover {
+  background: var(--accent-soft);
+}
+
+.wb-task-trigger:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+  border-radius: var(--radius-lg);
+}
+
+.wb-task-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-task-id {
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wb-task-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.wb-progress-row {
+  display: grid;
+  gap: 6px;
+}
+
+.wb-progress-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.wb-progress-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bar-idle);
+  overflow: hidden;
+}
+
+.wb-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--tone-skin), var(--accent));
+  transition: width 240ms var(--ease);
+}
+
+.wb-task-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-metric-warn {
+  color: color-mix(in srgb, var(--pit) 82%, var(--text));
+  font-weight: 500;
+}
+
+.wb-task-tags {
+  gap: 6px;
+}
+
+.wb-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+.wb-chip-button {
+  cursor: pointer;
+  color: var(--accent-text);
+  transition: border-color var(--speed) var(--ease), background-color var(--speed) var(--ease);
+}
+
+.wb-chip-button:hover {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+/* ---------------------------- task detail header --------------------------- */
+
+.wb-detail-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+}
+
+.wb-switcher {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.wb-switcher select {
+  width: 100%;
+  max-width: min(320px, 100%);
+}
+
+.wb-hero-card {
+  padding: 22px 24px;
+}
+
+.wb-hero-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(220px, 0.9fr);
+  gap: 16px 24px;
+  align-items: start;
+}
+
+.wb-hero-title {
+  margin: 0;
+  color: var(--text);
+  font-size: clamp(20px, 2.6vw, 26px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.wb-hero-progress {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--well);
+}
+
+.wb-hero-meta {
+  gap: 8px 14px;
+  padding-top: 4px;
+}
+
+.wb-disclosure {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.wb-disclosure summary {
+  color: var(--accent-text);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.wb-subtabs-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* ------------------------- proof tree & inspector -------------------------- */
+
+.wb-tree-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.wb-tree-panel {
+  padding: 12px;
+}
+
+.wb-tree-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Upstream #69: visual indentation is driven by --tree-indent which is strictly
+ * clamped to 0..4, preventing deep proof trees from squeezing into vertical strips. */
+.wb-tree-row {
+  position: relative;
+  padding-left: calc(var(--tree-indent, 0) * 16px);
+  min-width: 0;
+}
+
+.wb-tree-row:not([data-visual-depth='0'])::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: calc(var(--tree-indent, 1) * 16px - 8px);
+  width: 1px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+.wb-tree-item {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  transition: background-color var(--speed) var(--ease), border-color var(--speed) var(--ease);
+}
+
+.wb-tree-item:hover {
+  background: var(--accent-soft);
+}
+
+.wb-tree-row[data-selected='true'] .wb-tree-item {
+  border-color: color-mix(in srgb, var(--accent-text) 48%, transparent);
+  background: var(--accent-soft);
+}
+
+.wb-tree-caret,
+.wb-tree-caret-spacer {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  min-height: 36px;
+  color: var(--subtle);
+  font-size: 12px;
+}
+
+.wb-tree-caret {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+
+.wb-tree-caret:hover {
+  color: var(--text);
+  background: var(--well);
+}
+
+.wb-tree-select {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  padding: 9px 12px 9px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-tree-select:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.wb-tree-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wb-node-id {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.wb-depth-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.wb-depth-badge[data-overflow='true'] {
+  border-color: color-mix(in srgb, var(--pit) 50%, transparent);
+  background: color-mix(in srgb, var(--pit) 15%, transparent);
+  color: color-mix(in srgb, var(--pit) 75%, var(--text));
+  font-weight: 600;
+}
+
+.wb-tree-preview {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-tree-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.wb-tree-meta {
+  color: var(--subtle);
+}
+
+.wb-tree-meta-accent {
+  color: var(--accent-text);
+}
+
+/* ----------------------------- node inspector ------------------------------ */
+
+.wb-inspector {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding: 22px 24px;
+}
+
+.wb-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wb-inspector-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.wb-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.wb-section-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-section-bar h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.wb-guidance-box {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 32%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-callout {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  font-size: 13.5px;
+}
+
+.wb-callout-warn {
+  border-color: color-mix(in srgb, var(--pit) 48%, transparent);
+  background: color-mix(in srgb, var(--pit) 12%, transparent);
+}
+
+.wb-callout strong {
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.wb-subcard {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--well);
+}
+
+.wb-order-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-order-card[data-selected='true'] {
+  border-color: color-mix(in srgb, var(--accent-text) 50%, transparent);
+  background: var(--accent-soft);
+}
+
+.wb-order-card[data-status='OPEN'] {
+  border-inline-start: 3px solid var(--accent-text);
+}
+
+.wb-pre-plain {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-ce-summary {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--well);
+  font-size: 13.5px;
+}
+
+.wb-ce-line {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* --------------------------- notes & proposals ----------------------------- */
+
+.wb-timeline {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-timeline-item {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--well);
+}
+
+.wb-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-note-author {
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.wb-note-body {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.65;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-guidance-box,
+.wb-note-body,
+.editor-preview {
+  white-space: normal;
+}
+
+.wb-guidance-box > :first-child,
+.wb-note-body > :first-child,
+.editor-preview > :first-child {
+  margin-top: 0;
+}
+
+.wb-guidance-box > :last-child,
+.wb-note-body > :last-child,
+.editor-preview > :last-child {
+  margin-bottom: 0;
+}
+
+.wb-guidance-box h1,
+.wb-guidance-box h2,
+.wb-guidance-box h3,
+.wb-guidance-box h4,
+.wb-note-body h1,
+.wb-note-body h2,
+.wb-note-body h3,
+.wb-note-body h4,
+.editor-preview h1,
+.editor-preview h2,
+.editor-preview h3,
+.editor-preview h4 {
+  margin: 0.8em 0 0.35em;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.wb-guidance-box p,
+.wb-note-body p,
+.editor-preview p {
+  margin: 0.45em 0;
+}
+
+.wb-guidance-box ul,
+.wb-guidance-box ol,
+.wb-note-body ul,
+.wb-note-body ol,
+.editor-preview ul,
+.editor-preview ol {
+  margin: 0.45em 0;
+  padding-inline-start: 1.5em;
+}
+
+.wb-guidance-box blockquote,
+.wb-note-body blockquote,
+.editor-preview blockquote {
+  margin: 0.6em 0;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.wb-guidance-box code,
+.wb-note-body code,
+.editor-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.wb-guidance-box :not(pre) > code,
+.wb-note-body :not(pre) > code,
+.editor-preview :not(pre) > code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+}
+
+.wb-guidance-box pre,
+.wb-note-body pre,
+.editor-preview pre {
+  max-width: 100%;
+  margin: 0.65em 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.wb-guidance-box table,
+.wb-note-body table,
+.editor-preview table {
+  display: block;
+  max-width: 100%;
+  margin: 0.65em 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.wb-guidance-box th,
+.wb-guidance-box td,
+.wb-note-body th,
+.wb-note-body td,
+.editor-preview th,
+.editor-preview td {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: start;
+}
+
+.wb-guidance-box a,
+.wb-note-body a,
+.editor-preview a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.workbench-math-display {
+  display: block;
+  max-width: 100%;
+  margin: 0.65em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 4px;
+}
+
+.workbench-math-source {
+  display: inline-block;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.editor-tabs {
+  display: inline-flex;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--well);
+}
+
+.editor-tab {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.editor-tab[aria-selected='true'] {
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+.editor-tab:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+.editor-preview {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 96px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--well);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.wb-proposal-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--well);
+}
+
+.wb-proposal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wb-proposal-id {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.wb-proposal-rationale {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+/* ------------------------- explorations & toolkit -------------------------- */
+
+.wb-compact-stats {
+  margin: 0;
+}
+
+.wb-toolkit-meta {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wb-toolkit-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.wb-import-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+}
+
+.wb-import-bar code {
+  color: var(--accent-text);
+  overflow-wrap: anywhere;
+}
+
+.wb-symbols-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-diagnostic {
+  gap: 6px;
+}
+
+/* ------------------------------- responsive -------------------------------- */
+
+@media (max-width: 860px) {
+  .wb-task-grid,
+  .wb-hero-top,
+  .wb-tree-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wb-inspector {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+  }
+}
+
+@media (max-width: 560px) {
+  .wb-tree-row {
+    padding-left: calc(var(--tree-indent, 0) * 11px);
+  }
+
+  .wb-tree-row:not([data-visual-depth='0'])::before {
+    left: calc(var(--tree-indent, 1) * 11px - 6px);
+  }
+
+  .wb-switcher {
+    width: 100%;
+  }
+
+  .wb-switcher select {
+    max-width: 100%;
+  }
+
+  .wb-hero-card,
+  .wb-inspector {
+    padding: 18px 16px;
+  }
+
+  .wb-task-trigger {
+    padding: 16px 16px;
+  }
+}
