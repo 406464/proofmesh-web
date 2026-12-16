@@ -618,6 +618,57 @@ describe('monitor leaderboard tab', () => {
     expect(container.innerHTML).not.toContain('secret-completion-frank');
     expect(container.innerHTML).not.toContain('secret-node-x');
   });
+
+  it('merges snapshot presence into leaderboard member names with a text fallback', async () => {
+    const snap = sampleSnapshot();
+    (snap as Record<string, unknown>).leaderboards = {
+      ...(sampleSnapshot().leaderboards as Record<string, unknown>),
+      members: [
+        { member: 'ada', online: true },
+        { member: 'bob', online: false },
+      ],
+    };
+    const credits = (member: string, total_score: number) => ({
+      member,
+      total_score,
+      share_pct: member === 'ada' ? 55 : 45,
+      verified_leaves: 12,
+      accepted_decompositions: 3,
+      assisted_handoffs: 1,
+      research_events: 2,
+      active_minutes: 90,
+      verify_calls: 11,
+      research_self_reported_tokens: 0,
+      self_reported_tokens: 1200,
+    });
+
+    mockHost(
+      authenticatedHost(
+        { body: snap },
+        {
+          '/api/leaderboard': {
+            body: {
+              tasks_total: 42,
+              tasks_merged: 5,
+              scoring_formula: 'score = verified_leaves',
+              members: [credits('ada', 320), credits('bob', 300), credits('charlie', 200)],
+            },
+          },
+        },
+      ),
+    );
+
+    const { container } = renderMonitorIsolated('/monitor?tab=leaderboard');
+    const online = await screen.findByTitle('ada · 在线');
+    const offline = screen.getByTitle('bob · 离线');
+    expect(online).toHaveClass('status-id', 'is-online');
+    expect(offline).toHaveClass('status-id', 'is-offline');
+    expect(online).toHaveAttribute('aria-label', 'ada（在线）');
+    expect(offline).toHaveAttribute('aria-label', 'bob（离线）');
+    expect(container.querySelectorAll('.status-id')).toHaveLength(2);
+    expect(screen.getByText('charlie')).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: '状态' })).toBeNull();
+  });
 });
 
 describe('monitor helpers', () => {

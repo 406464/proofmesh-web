@@ -13,6 +13,7 @@ import { paths, reads } from '@/api/endpoints';
 import type { LiveEfficiencyRow, LiveSnapshot } from '@/api/live';
 import type { CreditMember, Leaderboard } from '@/api/types';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
+import { StatusId } from '@/components/StatusId';
 import { formatClock, formatCompact, formatInteger, formatMillis, formatPercent } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
@@ -20,6 +21,7 @@ import { tierTone } from './types';
 
 interface RankedMember extends CreditMember {
   rank: number;
+  online?: boolean;
 }
 
 export function LeaderboardTab({ snapshot }: { snapshot: LiveSnapshot | null }) {
@@ -43,9 +45,22 @@ export function LeaderboardTab({ snapshot }: { snapshot: LiveSnapshot | null }) 
     };
   }, [snapshot, leaderboardQuery.data]);
 
+  const presenceByMember = useMemo(() => {
+    const presence = new Map<string, boolean>();
+    for (const member of snapshot?.leaderboards?.members ?? []) {
+      if (typeof member.online === 'boolean') presence.set(member.member, member.online);
+    }
+    return presence;
+  }, [snapshot]);
+
   const rankedMembers = useMemo<RankedMember[]>(
-    () => (leaderboardQuery.data?.members ?? []).map((item, index) => ({ ...item, rank: index + 1 })),
-    [leaderboardQuery.data],
+    () =>
+      (leaderboardQuery.data?.members ?? []).map((item, index) => ({
+        ...item,
+        rank: index + 1,
+        online: presenceByMember.get(item.member),
+      })),
+    [leaderboardQuery.data, presenceByMember],
   );
 
   const memberColumns = useMemo<Array<DataColumn<RankedMember>>>(
@@ -63,7 +78,12 @@ export function LeaderboardTab({ snapshot }: { snapshot: LiveSnapshot | null }) 
         header: '成员',
         mono: true,
         sortValue: (row) => row.member,
-        render: (row) => row.member,
+        render: (row) =>
+          typeof row.online === 'boolean' ? (
+            <StatusId id={row.member} online={row.online} />
+          ) : (
+            row.member
+          ),
       },
       {
         key: 'score',
