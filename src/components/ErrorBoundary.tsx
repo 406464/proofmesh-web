@@ -26,7 +26,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     /* Keep diagnostics in the console without taking down the route. */
-  console.error(`[panel] ${this.props.label ?? 'panel'} render failed`, error, info.componentStack);
+    console.error(`[panel] ${this.props.label ?? 'panel'} render failed`, error, info.componentStack);
   }
 
   private reset = (): void => {

@@ -610,7 +610,6 @@ const STATE = {
     backend: { key: 'backend', label: '验证后端', help: 'mock 仅用于演示', value: 'mock', startup: 'mock', overridden: false, choices: { mock: 'mock 模拟', lean: 'lean 真实编译' }, disabled_choices: [] },
     l1_sandbox: { key: 'l1_sandbox', label: 'L1 沙箱', help: 'none 表示不隔离', value: 'none', startup: 'none', overridden: false, choices: { none: 'none', docker: 'docker', bwrap: 'bubblewrap' }, disabled_choices: [] },
     exploration_enabled: { key: 'exploration_enabled', label: '开放协同探索', help: '允许 S/A 档模型领取探索工单', value: true, startup: false, overridden: true, boolean: true },
-    advanced_worker_overrides: { key: 'advanced_worker_overrides', label: '高级 Worker 覆盖', help: '按成员授予整题证书权限', value: {}, startup: {}, overridden: false, json: true },
   },
   plannerCanCreate: { value: MOCK_PLANNER_CAN_CREATE_TASKS, startup: MOCK_PLANNER_CAN_CREATE_TASKS, overridden: false, version: 0 },
   goldbach: { enabled: true, focus_limit: 3, mode: 'auto', task_ids: ['L-task-001', 'L-task-006'] },

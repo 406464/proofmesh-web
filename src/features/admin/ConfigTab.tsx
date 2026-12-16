@@ -134,6 +134,8 @@ const SNAPSHOT_SETTING_KEYS = [
   'advanced_worker_authorization',
 ] as const;
 
+const RETIRED_SETTING_KEYS = new Set(['advanced_worker_overrides']);
+
 /** A `Record<string, RuntimeSettingValue>` entry always carries the versioned
  *  `value` + `startup` + `overridden` fields. Snapshot fields such as
  *  `goldbach_focus` (no `startup`) or `version: null` do not. */
@@ -239,6 +241,7 @@ export function ConfigTab({ overview, overviewReady, overviewError, onRefreshOve
     const entries: Array<[string, RuntimeSettingValue]> = [];
     let dropped = 0;
     for (const [key, entry] of Object.entries(data)) {
+      if (RETIRED_SETTING_KEYS.has(key)) continue;
       if (isRuntimeSettingValue(entry)) entries.push([key, entry]);
       else dropped += 1;
     }
@@ -262,7 +265,7 @@ export function ConfigTab({ overview, overviewReady, overviewError, onRefreshOve
   /* Engine 3.1.0 removed this key. Ignore it even if an older snapshot still
      advertises it, so the console can never submit the retired payload shape. */
   const overviewControls = useMemo(
-    () => (overview?.config?.controls ?? []).filter((control) => control.key !== 'advanced_worker_overrides'),
+    () => (overview?.config?.controls ?? []).filter((control) => !RETIRED_SETTING_KEYS.has(control.key)),
     [overview?.config?.controls],
   );
 

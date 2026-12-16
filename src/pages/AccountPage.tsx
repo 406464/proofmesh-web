@@ -170,39 +170,11 @@ export function AccountPage() {
 
     if (accountError) {
       if (accountError instanceof ApiError && accountError.status === 404) {
-        if (token) {
-          return (
-            <>
-              <TokenIdentityCard
-                health={health}
-                roles={roles}
-                memberId={memberId}
-                onSignOut={handleSignOutToken}
-              />
-              <AgentsSection identityKey={`token:${authEpoch}:${memberId ?? ''}`} />
-            </>
-          );
-        }
         return <TokenSignInCard onConnect={handleConnectToken} />;
       }
 
       if (accountError instanceof ApiError && accountError.unauthorized) {
-        return (
-          <>
-            <GithubSignInCard />
-            {token ? (
-              <>
-                <TokenIdentityCard
-                  health={health}
-                  roles={roles}
-                  memberId={memberId}
-                  onSignOut={handleSignOutToken}
-                />
-                <AgentsSection identityKey={`compat-token:${authEpoch}:${memberId ?? ''}`} />
-              </>
-            ) : null}
-          </>
-        );
+        return <GithubSignInCard />;
       }
 
       return <AccountErrorCard error={accountError} onRetry={accountQuery.refresh} />;

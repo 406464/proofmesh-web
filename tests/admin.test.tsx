@@ -726,7 +726,7 @@ describe('Tab 3 hardening: settings shapes & notices resilience', () => {
     };
   };
 
-  it('ignores a retired advanced_worker_overrides control if a stale snapshot still advertises it', async () => {
+  it('ignores a retired advanced_worker_overrides entry from both settings response shapes', async () => {
     const overview = sampleOverview();
     const controls = overview.config.controls as unknown as Array<Record<string, unknown>>;
     controls.push({
@@ -740,6 +740,12 @@ describe('Tab 3 hardening: settings shapes & notices resilience', () => {
     });
     configHost({
       '/api/admin/overview': { body: overview },
+      '/api/admin/settings': {
+        body: {
+          planner_can_create_tasks: { value: true, startup: true, overridden: false, version: 0 },
+          advanced_worker_overrides: { value: { bob: true }, startup: {}, overridden: true },
+        },
+      },
       '/api/site-notices': { body: { notices: [], next_cursor: 0 } },
     });
     renderAdmin('/admin?tab=config');

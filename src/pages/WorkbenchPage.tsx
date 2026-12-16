@@ -325,7 +325,7 @@ export function WorkbenchPage() {
               </div>
 
               <div {...subTabPanelProps('wb-task', activeTab)}>
-                <ErrorBoundary key={activeTab} label="任务工作台内容">
+                <ErrorBoundary key={`${task.task_id}:${activeTab}`} label="任务工作台内容">
                   <Suspense fallback={<TabFallback label="正在加载工作台页签…" />}>
                     {activeTab === 'tree' ? (
                       <ProofTreeTab
