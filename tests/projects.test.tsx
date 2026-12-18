@@ -20,7 +20,7 @@ const project = {
   acceptance: ['先核对权限'],
   recent_results: ['阶段一只读检查'],
   binding_status: 'configured' as const,
-  binding_note: '任务已按服务端配置关联。',
+  binding_note: '任务已按服务端配置关联；可见性、资格、预算与租约仍以原任务页为准。',
   task_bindings: [
     {
       task_id: 'L-task-a',
@@ -138,5 +138,27 @@ describe('ProjectsPage #725 entry', () => {
     renderProjects();
     expect(await screen.findByRole('heading', { name: '项目服务暂不可用' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新读取' })).toBeInTheDocument();
+  });
+
+  it('shows visible bound work without offering an unauthorized claim action', async () => {
+    writeStoredToken('tok-prover');
+    mockHost(authRoutes());
+    renderProjects();
+    expect(await screen.findByRole('link', { name: 'L-task-a' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /认领|领取|自动/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/可见性、资格、预算与租约仍以原任务页为准/)).toBeInTheDocument();
+  });
+
+  it('shows an explicit empty state when the server returns no visible project', async () => {
+    writeStoredToken('tok-prover');
+    mockHost(
+      authRoutes({
+        'GET /api/research/projects': {
+          body: { schema_version: 1, read_only: true, catalog_version: [], projects: [] },
+        },
+      }),
+    );
+    renderProjects();
+    expect(await screen.findByText('当前没有可见的研究项目')).toBeInTheDocument();
   });
 });
