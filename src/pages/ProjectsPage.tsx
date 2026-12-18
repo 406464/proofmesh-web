@@ -206,6 +206,15 @@ export function ProjectsPage() {
         </div>
         <Link className="button button-small" to="/workbench">工作台</Link>
       </div>
+      <section className="card" aria-label="客户端操作指引">
+        <h2>从网页到客户端</h2>
+        <p className="hint">
+          网页只展示经批准的项目范围，不在浏览器保存长期令牌，也不显示未经核实的可领数。
+          客户端用既有 <code>proofmesh-client api /api/research/projects --url ... --token-file ...</code>
+          读取同一项目标识，再由 <code>mcp</code> 按任务页批准的范围参与；关注不会自动认领或启动模型调用。
+          项目接口暂不可用时会保留重试提示，不退回成“可领”状态。
+        </p>
+      </section>
       {projects.length === 0 ? (
         <section className="card">
           <h2>当前没有可见的研究项目</h2>
