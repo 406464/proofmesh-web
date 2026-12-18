@@ -41,6 +41,9 @@ const MonitorPage = lazy(() =>
 const WorkbenchPage = lazy(() =>
   import('@/pages/WorkbenchPage').then((module) => ({ default: module.WorkbenchPage })),
 );
+const ProjectsPage = lazy(() =>
+  import('@/pages/ProjectsPage').then((module) => ({ default: module.ProjectsPage })),
+);
 const PatrolPage = lazy(() =>
   import('@/pages/PatrolPage').then((module) => ({ default: module.PatrolPage })),
 );
@@ -166,8 +169,9 @@ export default function App() {
         <Route element={<SessionLayout />}>
           <Route index element={<Home />} />
           <Route path="monitor" element={<MonitorPage />} />
-          <Route path="workbench" element={<WorkbenchPage />} />
-          <Route path="workbench/:taskId" element={<WorkbenchPage />} />
+        <Route path="workbench" element={<WorkbenchPage />} />
+        <Route path="workbench/:taskId" element={<WorkbenchPage />} />
+        <Route path="projects" element={<ProjectsPage />} />
           <Route path="patrol" element={<PatrolPage />} />
           <Route path="tasks" element={<Navigate to="/workbench" replace />} />
           <Route path="tasks/:taskId" element={<TaskAliasRedirect />} />

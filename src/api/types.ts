@@ -1151,3 +1151,45 @@ export interface PatrolRunReport {
   reappeared: number;
   status_upgrades: Array<{ task_id: string; node_id: string; from: string; to: string }>;
 }
+
+/** #725 1B: server-controlled research project catalogue (read-only). */
+export interface ResearchProjectDirection {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ResearchProjectTaskBinding {
+  task_id: string;
+  node_scope: string[];
+  authorization_source: string;
+  allowed_work_types: string[];
+  max_concurrent: number;
+  enabled: boolean;
+}
+
+export interface ResearchProject {
+  project_id: string;
+  display_name: string;
+  status: 'active' | 'paused' | 'archived';
+  version: string;
+  summary: string;
+  directions: ResearchProjectDirection[];
+  maintainers: string[];
+  cost_hint: string;
+  acceptance: string[];
+  recent_results: string[];
+  binding_status: 'pending' | 'configured';
+  binding_note: string;
+  task_bindings: ResearchProjectTaskBinding[];
+  claimable_count: null;
+  work_count_status: 'not_evaluated';
+  scope_note: string;
+}
+
+export interface ResearchProjectCatalog {
+  schema_version: number;
+  read_only: boolean;
+  catalog_version: string[];
+  projects: ResearchProject[];
+}
