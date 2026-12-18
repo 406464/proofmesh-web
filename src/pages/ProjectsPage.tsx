@@ -1,0 +1,231 @@
+/* #725 1B research project entry.
+ *
+ * The host catalogue is the single source of truth for approved project/task
+ * associations. This page only reads it; following is a browser-local
+ * preference and never starts a model call, claim or background loop.
+ */
+
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { errorMessage } from '@/api/client';
+import { reads } from '@/api/endpoints';
+import type { ResearchProject, ResearchProjectCatalog } from '@/api/types';
+import { Badge } from '@/components/ui';
+import { useQuery } from '@/core/hooks';
+import { useSession } from '@/core/session';
+import { WorkbenchAuthGate } from '@/features/workbench/AuthGate';
+
+function followKey(memberId: string | null): string {
+  const scope = typeof window === 'undefined' ? 'no-window' : window.location.host;
+  return `proofmesh:research-projects:follow:${scope}:${memberId ?? 'anonymous'}`;
+}
+
+function readFollowed(memberId: string | null): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(followKey(memberId));
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeFollowed(memberId: string | null, followed: Set<string>): void {
+  try {
+    window.localStorage.setItem(followKey(memberId), JSON.stringify([...followed]));
+  } catch {
+    /* Private mode can deny localStorage; following is best-effort only. */
+  }
+}
+
+function statusLabel(status: ResearchProject['status']): string {
+  return status === 'active' ? '进行中' : status === 'paused' ? '已暂停' : '已归档';
+}
+
+function ProjectCard({
+  project,
+  followed,
+  onToggleFollow,
+}: {
+  project: ResearchProject;
+  followed: boolean;
+  onToggleFollow: () => void;
+}) {
+  const configured = project.binding_status === 'configured';
+  return (
+    <article className="card project-card" aria-label={project.display_name}>
+      <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <div className="stack" data-gap="xs">
+          <div className="cluster">
+            <h2>{project.display_name}</h2>
+            <Badge>{project.project_id}</Badge>
+            <Badge>{statusLabel(project.status)}</Badge>
+            <Badge>v{project.version}</Badge>
+          </div>
+          <p>{project.summary}</p>
+        </div>
+        <button
+          type="button"
+          className={followed ? 'button button-small' : 'button button-small button-quiet'}
+          aria-pressed={followed}
+          onClick={onToggleFollow}
+        >
+          {followed ? '取消关注' : '关注'}
+        </button>
+      </div>
+
+      <div className="stack project-section" data-gap="xs">
+        <h3>研究方向</h3>
+        <ul>
+          {project.directions.map((direction) => (
+            <li key={direction.id}>
+              <strong>{direction.id} · {direction.label}</strong>：{direction.description}
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="cluster project-meta">
+        <span><strong>维护者：</strong>{project.maintainers.length ? project.maintainers.join('、') : '待核对'}</span>
+        <span><strong>预计开销：</strong>{project.cost_hint || '以任务页和调用方预算为准'}</span>
+      </div>
+
+      <div className="stack project-section" data-gap="xs">
+        <h3>工作范围</h3>
+        <p>
+          <Badge>{configured ? '已关联任务' : '待关联'}</Badge>{' '}
+          {project.binding_note}
+        </p>
+        <p className="hint">
+          当前接口只展示服务端批准的范围；可领数与资格尚未评估，以任务页和当前身份为准。
+          {project.scope_note}
+        </p>
+        {configured ? (
+          <ul>
+            {project.task_bindings.map((binding) => (
+              <li key={binding.task_id}>
+                <Link to={`/workbench/${encodeURIComponent(binding.task_id)}`}>
+                  {binding.task_id}
+                </Link>
+                <span className="hint">
+                  {' '}· {binding.allowed_work_types.join(' / ')}
+                  {binding.node_scope.length ? ` · 节点范围 ${binding.node_scope.join(', ')}` : ' · 整题范围待核对'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+
+      <div className="stack project-section" data-gap="xs">
+        <h3>验收标准</h3>
+        <ul>
+          {project.acceptance.map((item) => <li key={item}>{item}</li>)}
+        </ul>
+      </div>
+
+      <div className="stack project-section" data-gap="xs">
+        <h3>最近成果</h3>
+        {project.recent_results.length ? (
+          <ul>
+            {project.recent_results.map((item) => <li key={item}>{item}</li>)}
+          </ul>
+        ) : <p className="hint">暂无可公开的最近成果。</p>}
+      </div>
+
+      <div className="cluster project-actions">
+        <Link className="button button-small" to="/workbench">回到工作台</Link>
+        {configured && project.task_bindings[0] ? (
+          <Link
+            className="button button-small button-primary"
+            to={`/workbench/${encodeURIComponent(project.task_bindings[0].task_id)}`}
+          >
+            查看任务
+          </Link>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+export function ProjectsPage() {
+  const session = useSession();
+  const memberId = session.memberId;
+  const [followed, setFollowed] = useState<Set<string>>(() => readFollowed(memberId));
+  const query = useQuery<ResearchProjectCatalog>({
+    key: session.connected ? `research-projects:${memberId ?? ''}:${session.authEpoch}` : null,
+    enabled: session.connected,
+    fetcher: (signal) => reads.researchProjects(session.client, signal),
+  });
+  const followStorageKey = useMemo(() => followKey(memberId), [memberId]);
+
+  if (!session.connected) {
+    return (
+      <div className="section">
+        <h1>研究项目 / #725</h1>
+        <WorkbenchAuthGate />
+      </div>
+    );
+  }
+  if (!session.bootstrapReady || query.loading) {
+    return (
+      <div className="section">
+        <h1>研究项目 / #725</h1>
+        <p>正在读取项目目录…</p>
+      </div>
+    );
+  }
+  if (query.error) {
+    return (
+      <div className="section">
+        <h1>研究项目 / #725</h1>
+        <section className="card" role="alert">
+          <h2>项目服务暂不可用</h2>
+          <p className="hint">{errorMessage(query.error)}</p>
+          <button type="button" className="button button-small" onClick={() => query.refresh()}>
+            重新读取
+          </button>
+        </section>
+      </div>
+    );
+  }
+  const projects = query.data?.projects ?? [];
+  const toggle = (projectId: string) => {
+    const next = new Set(followed);
+    if (next.has(projectId)) next.delete(projectId);
+    else next.add(projectId);
+    setFollowed(next);
+    writeFollowed(memberId, next);
+  };
+  return (
+    <div className="section">
+      <div className="cluster" style={{ justifyContent: 'space-between' }}>
+        <div>
+          <h1>研究项目 / #725</h1>
+          <p className="hint">项目入口只读：展示服务端批准的范围、方向和验收标准；关注只保存在本浏览器，不自动认领或启动模型。</p>
+        </div>
+        <Link className="button button-small" to="/workbench">工作台</Link>
+      </div>
+      {projects.length === 0 ? (
+        <section className="card">
+          <h2>当前没有可见的研究项目</h2>
+          <p className="hint">请联系维护者确认项目配置和当前身份的可见范围。</p>
+        </section>
+      ) : (
+        <div className="stack" data-gap="md">
+          {projects.map((project) => (
+            <ProjectCard
+              key={project.project_id}
+              project={project}
+              followed={followed.has(project.project_id)}
+              onToggleFollow={() => toggle(project.project_id)}
+            />
+          ))}
+        </div>
+      )}
+      <p className="hint" data-follow-scope={followStorageKey}>
+        关注偏好按当前 Host 与成员身份保存在浏览器作用域；退出登录、切换身份或版本变化后需重新核对项目。
+      </p>
+    </div>
+  );
+}

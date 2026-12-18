@@ -51,6 +51,7 @@ import type {
   PatrolReviewBody,
   PatrolReviewResponse,
   PatrolRunReport,
+  ResearchProjectCatalog,
   PostNoteBody,
   PostNoteResult,
   ProposalReviewBody,
@@ -149,6 +150,7 @@ export const paths = {
 
   /* tasks & workbench */
   tasks: () => '/api/tasks',
+  researchProjects: () => '/api/research/projects',
   task: (taskId: string) => `/api/tasks/${enc(taskId)}`,
   taskMerged: (taskId: string) => `${paths.task(taskId)}/merged`,
   taskCredits: (taskId: string) => `${paths.task(taskId)}/credits`,
@@ -240,6 +242,8 @@ export const reads = {
 
   /* tasks & workbench */
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
+  researchProjects: (api: Reader, signal?: Signal) =>
+    api.get<ResearchProjectCatalog>(paths.researchProjects(), { signal }),
   task: (api: Reader, taskId: string, signal?: Signal) => api.get<TaskDetail>(paths.task(taskId), { signal }),
   taskSummary: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 0 }), { signal }),
