@@ -191,11 +191,13 @@ function renderWorkspace(path = '/projects/parity-725') {
 }
 
 beforeEach(() => {
+  window.__PROOFMESH_CONFIG__ = { project_api: 'legacy' };
   localStorage.clear();
   sessionStorage.clear();
 });
 
 afterEach(() => {
+  delete window.__PROOFMESH_CONFIG__;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -207,6 +209,9 @@ describe('ProjectWorkbenchPage #725 E2', () => {
     renderWorkspace();
 
     expect(await screen.findByRole('heading', { name: 'ProofMesh #725 · Parity-Lab 1218' })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.title).toBe('ProofMesh #725 · Parity-Lab 1218 · 研究项目 · ProofMesh'),
+    );
     expect((await screen.findAllByText(/可领数：未知/)).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('leaf-open')).length).toBeGreaterThan(0);
     expect(screen.getByText(/lemma open-one/)).toBeInTheDocument();

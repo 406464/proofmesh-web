@@ -153,6 +153,8 @@ export const paths = {
 
   /* tasks & workbench */
   tasks: () => '/api/tasks',
+  memberProjects: (after?: string) => withQuery('/api/v4/projects', { after }),
+  memberProject: (id: string) => '/api/v4/projects/' + enc(id),
   researchProjects: () => '/api/research/projects',
   researchCloseoutDeliveries: (params: {
     project_id: string;
@@ -212,7 +214,7 @@ export const paths = {
 } as const;
 
 export interface Reader {
-  get<T>(path: string, options?: { signal?: AbortSignal; noCache?: boolean }): Promise<T>;
+  get<T>(path: string, options?: { signal?: AbortSignal; noCache?: boolean; timeoutMs?: number }): Promise<T>;
 }
 
 export interface Writer {
@@ -225,7 +227,8 @@ export const reads = {
   /* deployment & identity */
   bootstrap: (api: Reader) => api.get<Partial<BootstrapResponse>>(paths.bootstrap()),
   runtime: (api: Reader) => api.get<HostRuntime>(paths.runtime()),
-  health: (api: Reader) => api.get<HostHealth>(paths.health()),
+  health: (api: Reader, signal?: Signal, timeoutMs?: number) =>
+    api.get<HostHealth>(paths.health(), { signal, timeoutMs }),
   joinPolicy: (api: Reader, signal?: Signal) =>
     api.get<{ open_registration: boolean }>(paths.githubJoin(), { signal }),
   githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession()),
@@ -252,8 +255,8 @@ export const reads = {
 
   /* tasks & workbench */
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
-  researchProjects: (api: Reader, signal?: Signal) =>
-    api.get<ResearchProjectCatalog>(paths.researchProjects(), { signal }),
+  researchProjects: (api: Reader, signal?: Signal, timeoutMs?: number) =>
+    api.get<ResearchProjectCatalog>(paths.researchProjects(), { signal, timeoutMs }),
   researchCloseoutDeliveries: (
     api: Reader,
     params: { project_id: string; task_id: string; after_delivery_id?: number; limit?: number },
