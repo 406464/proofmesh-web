@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeRow, TaskDetail, TaskListItem } from '../src/api/types';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
-import { SessionProvider, writeStoredToken } from '../src/core/session';
+import { SessionProvider, useSession, writeStoredToken } from '../src/core/session';
 import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
@@ -296,6 +296,166 @@ describe('WorkbenchPage · auth gate & role boundaries', () => {
     renderWorkbench('/workbench');
     const link = await screen.findByRole('link', { name: '使用 GitHub 登录' });
     expect(link).toHaveAttribute('href', '/auth/github/start');
+  });
+
+  it('waits for /api/health roles before requesting /api/tasks', async () => {
+    writeStoredToken('tok-verifier');
+    let resolveHealth!: (response: Response) => void;
+    const pendingHealth = new Promise<Response>((resolve) => {
+      resolveHealth = resolve;
+    });
+    const calls: string[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      calls.push(url.pathname + url.search);
+      if (url.pathname === '/api/web/bootstrap') {
+        return json({ github_enabled: false, tokenless_workbench: false });
+      }
+      if (url.pathname === '/api/health') return pendingHealth;
+      if (url.pathname === '/api/tasks') return json([]);
+      return json({});
+    }));
+
+    renderWorkbench('/workbench');
+    await waitFor(() => expect(calls).toContain('/api/health'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls.some((path) => path.startsWith('/api/tasks'))).toBe(false);
+
+    resolveHealth(json({ ok: true, role: 'verifier', roles: ['verifier'], member_id: 'vera' }));
+    expect(await screen.findByText('当前身份无权访问证明工作台')).toBeInTheDocument();
+    expect(calls.some((path) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
+  it('waits for delayed /api/health without flashing the empty task directory', async () => {
+    writeStoredToken('tok-prover');
+    let resolveHealth!: (response: Response) => void;
+    const pendingHealth = new Promise<Response>((resolve) => {
+      resolveHealth = resolve;
+    });
+    const calls: string[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      calls.push(url.pathname + url.search);
+      if (url.pathname === '/api/web/bootstrap') {
+        return json({ github_enabled: false, tokenless_workbench: false });
+      }
+      if (url.pathname === '/api/health') return pendingHealth;
+      if (url.pathname === '/api/tasks') return json(SAMPLE_TASKS);
+      return json({});
+    }));
+
+    renderWorkbench('/workbench');
+    await waitFor(() => expect(calls).toContain('/api/health'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls.some((path) => path.startsWith('/api/tasks'))).toBe(false);
+    expect(screen.queryByText('暂无证明任务')).not.toBeInTheDocument();
+
+    resolveHealth(json({ ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' }));
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+  });
+
+  it('shows a recoverable health card on /workbench after a failed health check', async () => {
+    writeStoredToken('tok-prover');
+    let failures = 1;
+    mockHost(authRoutes('prover', {
+      'GET /api/health': () => {
+        if (failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { error: 'health unavailable' } };
+        }
+        return { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } };
+      },
+    }));
+
+    renderWorkbench('/workbench');
+    expect(await screen.findByRole('heading', { name: '身份校验失败' })).toBeInTheDocument();
+    expect(screen.queryByText('暂无证明任务')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试校验' }));
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+  });
+
+  it('keeps the tokenless workbench readable for anonymous visitors', async () => {
+    const { calls } = mockHost({
+      'GET /api/web/bootstrap': { body: { github_enabled: false, tokenless_workbench: true } },
+      'GET /api/tasks': { body: SAMPLE_TASKS },
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: makeDeepTaskDetail() },
+    });
+
+    renderWorkbench('/workbench');
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/health')).toBe(false);
+  });
+
+  it('does not issue 403 task reads when switching from prover to a verifier token', async () => {
+    writeStoredToken('tok-prover');
+    const taskAuth: Array<string | null> = [];
+    const healthAuth: Array<string | null> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost');
+      const auth = new Headers(init?.headers).get('Authorization');
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.pathname === '/api/web/bootstrap') {
+        return json({ github_enabled: false, tokenless_workbench: false });
+      }
+      if (url.pathname === '/api/health') {
+        healthAuth.push(auth);
+        return json(
+          auth === 'Bearer tok-verifier'
+            ? { ok: true, role: 'verifier', roles: ['verifier'], member_id: 'vera' }
+            : { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' },
+        );
+      }
+      if (url.pathname === '/api/tasks') {
+        taskAuth.push(auth);
+        return json(SAMPLE_TASKS);
+      }
+      return json({});
+    }));
+
+    function SwitchToken() {
+      const { setToken } = useSession();
+      return (
+        <button type="button" onClick={() => setToken('tok-verifier')}>
+          switch-verifier
+        </button>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/workbench']}>
+        <SessionProvider>
+          <ToastProvider>
+            <ConfirmProvider>
+              <SwitchToken />
+              <Routes>
+                <Route path="/workbench" element={<WorkbenchPage />} />
+              </Routes>
+            </ConfirmProvider>
+          </ToastProvider>
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+    expect(taskAuth.every((value) => value === 'Bearer tok-prover')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'switch-verifier' }));
+    expect(await screen.findByText('当前身份无权访问证明工作台')).toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(healthAuth).toContain('Bearer tok-verifier');
+    expect(taskAuth.every((value) => value === 'Bearer tok-prover')).toBe(true);
   });
 
   it('blocks verifier-only credentials without requesting /api/tasks', async () => {

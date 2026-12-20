@@ -23,12 +23,12 @@ export interface NotesTabProps {
 }
 
 export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProps) {
-  const { client, connected, isPlanner, isAdmin, roles } = useSession();
+  const { client, connected, isPlanner, isAdmin, roles, rolesReady } = useSession();
   const toast = useToast();
 
   const { data, error, loading, refresh } = query;
   const notes = data ?? task.recent_notes ?? [];
-  const canPost = connected && !isVerifierOnlyRoles(roles);
+  const canPost = connected && rolesReady && !isVerifierOnlyRoles(roles);
   const canBroadcast = isPlanner || isAdmin;
 
   const [kind, setKind] = useState('proof_idea');

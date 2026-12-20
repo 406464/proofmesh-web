@@ -48,6 +48,10 @@ export interface SessionValue {
   refreshHealth: () => void;
   /** Roles of the caller (empty while anonymous or before /api/health answers). */
   roles: string[];
+  /** True when `roles` reflects the current credential: anonymous sessions are
+   *  ready immediately, authenticated sessions only after /api/health returns a
+   *  valid identity for the current credential. */
+  rolesReady: boolean;
   memberId: string | null;
   isAdmin: boolean;
   /** Planner or admin: may manage tasks, nodes and proposals. */
@@ -373,20 +377,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const connected = Boolean(bootstrap.github_bound || token);
   connectedRef.current = connected;
 
+  const healthQueryKey = `health:${connected ? 'auth' : 'anon'}:${authEpoch}`;
+  /** Key of the latest settled health probe, used to hide a previous
+   *  credential's health payload/error during the first render after a switch. */
+  const healthResolvedKeyRef = useRef<string | null>(null);
   const {
     data: health,
     loading: healthLoading,
     error: healthError,
     refresh: reloadHealth,
   } = useQuery<HostHealth>({
-    key: `health:${connected ? 'auth' : 'anon'}:${authEpoch}`,
+    key: healthQueryKey,
     enabled: connected,
     interval: POLL_INTERVAL_MS,
     fetcher: async (signal) => {
+      const requestKey = healthQueryKey;
       const epoch = healthEpochRef.current;
       const wasAdmin403Reload = admin403InFlightRef.current;
       try {
         const resolved = await reads.health(client, signal, HEALTH_TIMEOUT_MS);
+        if (!signal.aborted) healthResolvedKeyRef.current = requestKey;
         if (!signal.aborted && epoch === healthEpochRef.current) {
           admin403InFlightRef.current = false;
           setHealthInvalidated(false);
@@ -398,6 +408,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
         return resolved;
       } catch (error) {
+        if (!signal.aborted) healthResolvedKeyRef.current = requestKey;
         if (!signal.aborted && epoch === healthEpochRef.current) {
           admin403InFlightRef.current = false;
         }
@@ -465,14 +476,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
   unauthorizedHandlerRef.current = handleUnauthorized;
 
+  const healthMatchesKey = healthResolvedKeyRef.current === healthQueryKey;
+  const boundHealth = connected && healthMatchesKey ? health : null;
+  const boundHealthError = connected && healthMatchesKey ? healthError : null;
+  const boundHealthLoading = connected ? (healthMatchesKey ? healthLoading : true) : false;
   const healthAuthFailed =
-    healthError instanceof ApiError && (healthError.status === 401 || healthError.status === 403);
+    boundHealthError instanceof ApiError
+    && (boundHealthError.status === 401 || boundHealthError.status === 403);
   // An auth-failed or invalidated health probe must never keep serving the
   // previous identity as if the session or admin role were still valid.
-  const currentHealth = connected && !healthAuthFailed && !healthInvalidated ? health : null;
-  const currentHealthLoading = connected ? healthLoading : false;
-  const currentHealthError = connected ? healthError : null;
+  const currentHealth = connected && !healthAuthFailed && !healthInvalidated ? boundHealth : null;
+  const currentHealthLoading = boundHealthLoading;
+  const currentHealthError = boundHealthError;
   const roles = useMemo(() => healthRoles(currentHealth), [currentHealth]);
+  /* An authenticated caller's roles are unknown until /api/health resolves;
+     role-gated reads must wait instead of treating [] as "not verifier-only". */
+  const rolesReady = !connected || currentHealth !== null;
 
   const value = useMemo<SessionValue>(() => {
     const isAdmin = isHealthAdmin(currentHealth);
@@ -489,6 +508,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       healthError: currentHealthError,
       refreshHealth,
       roles,
+      rolesReady,
       memberId: currentHealth?.member_id ?? null,
       isAdmin,
       isPlanner: isAdmin || roles.includes('planner'),
@@ -511,6 +531,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     currentHealthError,
     refreshHealth,
     roles,
+    rolesReady,
     setToken,
     signOutGithub,
     githubLogoutFailed,

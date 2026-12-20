@@ -15,6 +15,7 @@ import { errorMessage } from '@/api/client';
 import { reads, commands } from '@/api/endpoints';
 import type { PatrolCandidate, PatrolDigest } from '@/api/types';
 import { Badge, useToast } from '@/components/ui';
+import { HealthRecoveryCard } from '@/components/HealthRecoveryCard';
 import { useQuery } from '@/core/hooks';
 import { Link } from 'react-router-dom';
 import { githubBindingState, useSession } from '@/core/session';
@@ -59,10 +60,14 @@ export function PatrolPage() {
   // #99 review round 2: the Host answers 403 to verifier-only credentials on
   // the patrol reads (same boundary as the task queue), so those callers must
   // not fire the queries at all — they get a role notice instead of an error.
-  // bootstrapReady holds the gate until /api/health has resolved the roles,
-  // so no request fires in the gap before verifier-only roles are known.
+  // `rolesReady` holds the gate until /api/health has resolved the roles for
+  // the current credential, so no request fires in the gap before verifier-only
+  // roles are known.
   const canRead =
-    session.bootstrapReady && session.connected && !isVerifierOnlyRoles(session.roles);
+    session.bootstrapReady
+    && session.connected
+    && session.rolesReady
+    && !isVerifierOnlyRoles(session.roles);
 
   useEffect(() => {
     document.title = '成果巡检 · ProofMesh';
@@ -158,6 +163,24 @@ export function PatrolPage() {
             <p>成果巡检队列仅对已认证成员开放。请先登录后再回到本页。</p>
           )}
         </div>
+      </div>
+    );
+  }
+
+  // /api/health has not resolved the current credential's roles yet (or its
+  // identity check failed). Never fall through to the verifier-only gate or
+  // fire patrol reads with a stale/unknown role set.
+  if (!session.rolesReady) {
+    return (
+      <div className="patrol">
+        <div className="page-head">
+          <h1>成果巡检</h1>
+        </div>
+        {session.healthError ? (
+          <HealthRecoveryCard />
+        ) : (
+          <div className="card skeleton-card" aria-busy="true" />
+        )}
       </div>
     );
   }

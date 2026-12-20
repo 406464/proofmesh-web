@@ -11,6 +11,7 @@ import { commands, mcpToolResult, reads } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskListItem } from '@/api/types';
 import { CopyButton } from '@/components/CopyButton';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { HealthRecoveryCard } from '@/components/HealthRecoveryCard';
 import { Badge, LeanCode, SubTabs, TabFallback, subTabPanelProps, type SubTab } from '@/components/ui';
 import { formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
@@ -105,9 +106,10 @@ export function WorkbenchPage() {
 
   const requestedTab = parseWorkbenchTab(searchParams.get('tab'));
   const verifierOnly = session.connected && isVerifierOnlyRoles(session.roles);
-  const canLoadWorkbench = session.bootstrapReady && session.canOpenWorkbench && !verifierOnly;
+  const canLoadWorkbench =
+    session.bootstrapReady && session.canOpenWorkbench && session.rolesReady && !verifierOnly;
   const canCreateTask = session.isPlanner || session.isAdmin;
-  const canVerifyDraft = session.connected && !verifierOnly;
+  const canVerifyDraft = session.connected && session.rolesReady && !verifierOnly;
 
   const [createOpen, setCreateOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>(requestedTab);
@@ -232,6 +234,21 @@ export function WorkbenchPage() {
           <h1>证明工作台</h1>
         </div>
         <WorkbenchAuthGate />
+      </div>
+    );
+  }
+
+  if (session.connected && !session.rolesReady) {
+    return (
+      <div className="workbench stack">
+        <div className="page-head">
+          <h1>证明工作台</h1>
+        </div>
+        {session.healthError ? (
+          <HealthRecoveryCard />
+        ) : (
+          <div className="card skeleton-card" aria-busy="true" />
+        )}
       </div>
     );
   }
