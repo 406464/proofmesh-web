@@ -9,7 +9,7 @@ const base = '/api/v4/projects/alpha';
 const jobs = base + '/work?claimable=true&limit=4';
 const inbox = base + '/deliveries?pending=true&limit=4';
 const health = { ok: true, role: 'prover', roles: ['prover'], member_id: 'Ada' };
-const project = { project_id: 'alpha', title: '成员项目', owner_id: 'Plan', benches: [] };
+const project = { project_id: 'alpha', title: '成员项目', owner_id: 'Plan', visibility: 'public', benches: [] };
 // Fields follow the standalone PG16 Host responses for both filtered collections.
 const work = {
   project_id: 'alpha', work_id: 'probe-00', bench_id: 'parity-725', manifest_version: '0.1.0',
@@ -27,6 +27,8 @@ const empty = { items: [], next_after: null };
 const defaults = {
   '/api/health': { body: health },
   [base]: { body: project },
+  [base + '/work']: { body: empty },
+  [base + '/deliveries']: { body: empty },
   [jobs]: { body: { items: [work], next_after: null } },
   [inbox]: { body: { items: [delivery], next_after: null } },
 };
@@ -93,7 +95,7 @@ it('pages each read independently and only reads summaries until the member refr
   fireEvent.click(available.getByRole('button', { name: '刷新并返回首页' }));
   await available.findByText('复查样本');
   expect(calls.filter(({ path }) => path.startsWith(base)).every(({ method, path }) =>
-    method === 'GET' && [base, jobs, inbox, jobs + '&after=probe-00', inbox + '&after=d-01'].includes(path),
+    method === 'GET' && [base, base + '/work', base + '/deliveries', jobs, inbox, jobs + '&after=probe-00', inbox + '&after=d-01'].includes(path),
   )).toBe(true);
 });
 
@@ -141,6 +143,8 @@ it('discards a late response and resets both pagers when moving to another proje
   const { fetchMock, calls } = mockHost({
     ...defaults,
     [route]: { body: { ...project, project_id: 'beta', title: '另一个项目' } },
+    [route + '/work']: { body: empty },
+    [route + '/deliveries']: { body: empty },
     [jobs.replace('alpha', 'beta')]: { body: empty },
     [inbox.replace('alpha', 'beta')]: { body: empty },
   });

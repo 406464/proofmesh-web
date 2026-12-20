@@ -50,7 +50,7 @@ function baseRoutes(overrides: Record<string, Route> = {}): Record<string, Route
     },
     'GET /api/research/projects': { body: catalog },
     'GET /api/v4/projects': {
-      body: { items: [{ project_id: project.project_id, title: project.display_name, owner_id: 'ada' }], next_after: null },
+      body: { items: [{ project_id: project.project_id, title: project.display_name, owner_id: 'ada', visibility: 'public' }], next_after: null },
     },
     'GET /api/site-notices': { body: { notices: [] } },
     'GET /api/me/agents?activity=1': { body: emptyAgents },
@@ -108,15 +108,17 @@ describe('GitHub identity state consistency', () => {
     expect(accountLink).toHaveAttribute('href', '/account');
     expect(accountLink.closest('.account-chip')).toHaveClass('account-chip-unbound');
 
-    const gate = await screen.findByLabelText('工作台身份绑定引导');
-    expect(within(gate).getByRole('heading', { name: '完成绑定后进入证明工作台' })).toBeInTheDocument();
-    expect(gate).toHaveTextContent('GitHub 已登录为 Crescent12138，但尚未绑定 ProofMesh 成员身份。');
-    expect(within(gate).getByRole('link', { name: '完成加入团队' })).toHaveAttribute('href', '/account');
+    const notice = await screen.findByLabelText('公开只读说明');
+    expect(within(notice).getByRole('heading', { name: 'GitHub 已登录，尚未绑定 ProofMesh 成员身份' })).toBeInTheDocument();
+    expect(notice).toHaveTextContent('当前可以只读浏览公开项目、工单与交付记录。');
+    expect(within(notice).getByRole('link', { name: '完成加入团队' })).toHaveAttribute('href', '/account');
+    expect(await screen.findByText('ProofMesh #725 · Parity-Lab 1218')).toBeInTheDocument();
 
     expect(screen.queryByRole('link', { name: '使用 GitHub 登录' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'GitHub 登录' })).not.toBeInTheDocument();
     expect(document.querySelector('a[href="/auth/github/start"]')).toBeNull();
-    expect(calls.some((call) => ['/api/research/projects', '/api/v4/projects'].includes(call.path))).toBe(false);
+    expect(calls.some((call) => call.path === '/api/v4/projects')).toBe(true);
+    expect(screen.queryByLabelText('工作台身份绑定引导')).not.toBeInTheDocument();
   });
 
   it('keeps the normal chip and catalog for a bound GitHub account', async () => {
@@ -222,7 +224,7 @@ describe('GitHub identity state consistency', () => {
     expect(screen.queryByRole('link', { name: '使用 GitHub 登录' })).not.toBeInTheDocument();
   });
 
-  it('waits for bootstrap before showing the project auth gate', async () => {
+  it('waits for bootstrap before rendering the read-only project browser', async () => {
     let resolveBootstrap!: (response: Response) => void;
     const bootstrapResponse = new Promise<Response>((resolve) => {
       resolveBootstrap = resolve;
@@ -234,6 +236,9 @@ describe('GitHub identity state consistency', () => {
         if (url.pathname === '/api/web/bootstrap') return bootstrapResponse;
         if (url.pathname === '/api/site-notices') {
           return new Response(JSON.stringify({ notices: [] }), { status: 200 });
+        }
+        if (url.pathname === '/api/v4/projects') {
+          return new Response(JSON.stringify({ items: [], next_after: null }), { status: 200 });
         }
         return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
       }),
@@ -257,7 +262,8 @@ describe('GitHub identity state consistency', () => {
       ),
     );
 
-    expect(await screen.findByLabelText('工作台身份绑定引导')).toBeInTheDocument();
+    expect(await screen.findByLabelText('公开只读说明')).toBeInTheDocument();
+    expect(await screen.findByText('当前没有可见的研究项目')).toBeInTheDocument();
   });
 
   it.each([false, true])('refreshes after joining with injected bootstrap=%s', async (injected) => {
@@ -315,8 +321,8 @@ describe('GitHub identity state consistency', () => {
 
     renderAt('/projects');
 
-    const gate = await screen.findByLabelText('工作台身份绑定引导');
-    fireEvent.click(within(gate).getByRole('link', { name: '完成加入团队' }));
+    const notice = await screen.findByLabelText('公开只读说明');
+    fireEvent.click(within(notice).getByRole('link', { name: '完成加入团队' }));
     expect(await screen.findByRole('heading', { name: '个人中心' })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: '选择成员身份' })).toBeInTheDocument();
     expect((screen.getByLabelText('期望成员 ID') as HTMLInputElement).value).toBe('newuser');

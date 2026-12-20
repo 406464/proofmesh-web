@@ -23,6 +23,8 @@ import type {
   CooldownBody,
   CreateInviteBody,
   CreateInviteResult,
+  CreateMemberProjectBody,
+  CreateMemberProjectResult,
   CreateTaskBody,
   DispatchQueue,
   ExplorationFeed,
@@ -156,6 +158,16 @@ export const paths = {
   tasks: () => '/api/tasks',
   memberProjects: (after?: string) => withQuery('/api/v4/projects', { after }),
   memberProject: (id: string) => '/api/v4/projects/' + enc(id),
+  /** Full project work list (public read-only browsing). */
+  memberWorkList: (id: string, after?: string) =>
+    withQuery('/api/v4/projects/' + enc(id) + '/work', { after }),
+  memberWorkDetail: (id: string, workId: string) =>
+    '/api/v4/projects/' + enc(id) + '/work/' + enc(workId),
+  /** Full delivery list (public read-only browsing). */
+  memberDeliveryList: (id: string, after?: string) =>
+    withQuery('/api/v4/projects/' + enc(id) + '/deliveries', { after }),
+  memberDeliveryDetail: (id: string, deliveryId: string) =>
+    '/api/v4/projects/' + enc(id) + '/deliveries/' + enc(deliveryId),
   claimableWork: (id: string, after?: string) =>
     withQuery('/api/v4/projects/' + enc(id) + '/work', { claimable: true, limit: 4, after }),
   pendingDeliveries: (id: string, after?: string) =>
@@ -334,6 +346,8 @@ export const commands = {
   redeemInvite: (api: Writer, body: RedeemInviteBody) => api.post<RedeemResponse>(paths.invitesRedeem(), body),
 
   /* tasks & workbench */
+  createMemberProject: (api: Writer, body: CreateMemberProjectBody) =>
+    api.post<CreateMemberProjectResult>(paths.memberProjects(), body),
   createTask: (api: Writer, body: CreateTaskBody) => api.post<TaskDetail>(paths.tasks(), body),
   postNote: (api: Writer, taskId: string, body: PostNoteBody) =>
     api.post<PostNoteResult>(paths.taskNotes(taskId), body),

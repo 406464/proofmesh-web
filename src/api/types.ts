@@ -1267,3 +1267,19 @@ export interface CloseoutDeliveryDecisionResponse {
   delivery: CloseoutDeliveryRecord;
   events: CloseoutDeliveryEventRecord[];
 }
+
+/* v4 research projects (#878 / migration 0018): public read-only browsing. */
+export type ProjectVisibility = 'public' | 'private';
+
+export interface CreateMemberProjectBody {
+  project_id: string;
+  title: string;
+  visibility?: ProjectVisibility;
+  members?: string[];
+}
+
+export interface CreateMemberProjectResult {
+  project_id: string;
+  owner_id: string;
+  visibility: ProjectVisibility;
+}

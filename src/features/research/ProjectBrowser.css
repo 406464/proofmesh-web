@@ -1,0 +1,132 @@
+.project-access {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-access h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: normal;
+  color: var(--text);
+}
+
+.project-access .cluster,
+.project-detail .cluster {
+  flex-wrap: wrap;
+}
+
+.project-browser {
+  margin-top: 18px;
+}
+
+.project-browser-row-head {
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.project-browser-row-head strong,
+.project-browser-row-head h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-browser li p {
+  margin: 3px 0;
+}
+
+.project-browser li .button {
+  margin-top: 6px;
+}
+
+.project-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-detail h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: normal;
+  color: var(--text);
+}
+
+.project-detail-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 16px 0;
+  font-size: 13.5px;
+}
+
+.project-detail-grid dt {
+  color: var(--muted);
+}
+
+.project-detail-grid dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-detail-grid code {
+  font: 12.5px/1.5 var(--font-mono);
+  word-break: break-all;
+}
+
+.project-detail-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.project-detail-section h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.project-json,
+.project-delivery-content {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 420px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: 12.5px/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.project-event-list {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+}
+
+.project-event-list li {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.project-visibility-field {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.project-visibility-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.project-visibility-option + .field-hint {
+  margin-left: 24px;
+}
