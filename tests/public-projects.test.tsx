@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import App from '../src/App';
+import { readStoredToken, writeStoredToken } from '../src/core/session';
 import { mockHost, type Route } from './helpers';
 
 const publicProject = { project_id: 'sample', title: 'Synthetic', owner_id: 'Plan', visibility: 'public' };
@@ -145,6 +146,7 @@ describe('public read-only project browsing (#878)', () => {
     expect(article.getByText('尚未验证')).toBeInTheDocument();
     expect(article.getByText('work.created')).toBeInTheDocument();
     expect(article.getByText(/执行者 Plan/)).toBeInTheDocument();
+    expect(articleEl).toHaveTextContent('执行者 Plan · 版本 1 · 轮次 0 · 交付 —');
     expect(articleEl).toHaveTextContent('"hypothesis": "样本间距在小 N 下稳定"');
     expect(screen.getByRole('link', { name: '返回项目' })).toHaveAttribute('href', '/projects/sample');
     expect(screen.queryByRole('button', { name: /认领|提交|复核/ })).not.toBeInTheDocument();
@@ -269,5 +271,255 @@ describe('public read-only project browsing (#878)', () => {
     expect(await screen.findByText('Hidden Lab')).toBeInTheDocument();
     expect(screen.getByText('私有 · private')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '新建项目' })).not.toBeInTheDocument();
+  });
+
+  it('renders integer source/event versions and only links non-empty string delivery ids', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: anonymousBootstrap };
+    const withSource = {
+      ...workDetail,
+      source: {
+        project_id: 'sample', work_id: 'probe-02', delivery_id: 'delivery-01', version: 3,
+        evidence_level: 'numerical', content_sha256: 'a'.repeat(64),
+        verification_status: 'unverified', review_status: 'accepted', reviewer_id: 'Plan',
+      },
+      events: [
+        { event_id: 1, event_kind: 'work.created', actor_id: 'Plan', work_version: 2, lease_epoch: 0, delivery_id: null, created_at: 1797000000 },
+        { event_id: 2, event_kind: 'delivery.submitted', actor_id: 'bob', work_version: 2, lease_epoch: 1, delivery_id: 'delivery-01', created_at: 1797000100 },
+      ],
+    };
+    mockHost(projectsRoutes({
+      'GET /api/v4/projects/sample/work/probe-01': { body: withSource },
+    }));
+
+    renderAt('/projects/sample/work/probe-01');
+
+    const articleEl = await screen.findByLabelText('工单详情');
+    const article = within(articleEl);
+    const source = within(article.getByRole('region', { name: '来源交付' }));
+    expect(source.getByRole('link', { name: 'delivery-01' })).toHaveAttribute(
+      'href',
+      '/projects/sample/deliveries/delivery-01',
+    );
+    expect(article.getByRole('region', { name: '来源交付' })).toHaveTextContent(
+      '版本 3 · 数值证据 · 已通过',
+    );
+    const events = article.getAllByRole('listitem');
+    expect(events[0]).toHaveTextContent('执行者 Plan · 版本 2 · 轮次 0 · 交付 —');
+    expect(events[1]).toHaveTextContent('执行者 bob · 版本 2 · 轮次 1 · 交付 delivery-01');
+    expect(within(events[1]).getByRole('link', { name: 'delivery-01' })).toHaveAttribute(
+      'href',
+      '/projects/sample/deliveries/delivery-01',
+    );
+  });
+
+  it('does not render delivery links for numeric or blank delivery ids in source or events', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: anonymousBootstrap };
+    const malformed = {
+      ...workDetail,
+      source: {
+        project_id: 'sample', work_id: 'probe-02', delivery_id: 42, version: '3',
+        evidence_level: 'numerical', content_sha256: 'a'.repeat(64),
+        verification_status: 'unverified', review_status: 'accepted', reviewer_id: 'Plan',
+      },
+      events: [
+        { event_id: 1, event_kind: 'work.created', actor_id: 'Plan', work_version: 2, lease_epoch: 0, delivery_id: 42, created_at: '2026-12-20T15:00:00Z' },
+        { event_id: 2, event_kind: 'work.claimed', actor_id: 'bob', work_version: 2, lease_epoch: 1, delivery_id: '   ', created_at: '2026-12-20T15:01:00Z' },
+      ],
+    };
+    mockHost(projectsRoutes({
+      'GET /api/v4/projects/sample/work/probe-01': { body: malformed },
+    }));
+
+    renderAt('/projects/sample/work/probe-01');
+
+    const articleEl = await screen.findByLabelText('工单详情');
+    const article = within(articleEl);
+    expect(articleEl.querySelector('a[href*="/deliveries/42"]')).toBeNull();
+    expect(articleEl.querySelector('a[href*="%20"]')).toBeNull();
+    expect(articleEl).not.toHaveTextContent('/deliveries/—');
+    expect(article.getByRole('region', { name: '来源交付' })).toHaveTextContent('— · 版本 3');
+    const events = article.getAllByRole('listitem');
+    expect(events[0]).toHaveTextContent('交付 —');
+    expect(events[1]).toHaveTextContent('交付 —');
+  });
+
+  it('keeps the read-only notice above a project error and guides token login when GitHub is off', async () => {
+    window.__PROOFMESH_CONFIG__ = {
+      bootstrap: { github_enabled: false, github_username: null, github_bound: false, installer_origin: null },
+    };
+    mockHost(projectsRoutes({
+      'GET /api/v4/projects/sample': { status: 404, body: { error: 'project_resource_not_found' } },
+    }));
+
+    renderAt('/projects/sample');
+
+    const notice = await screen.findByLabelText('公开只读说明');
+    expect(notice).toHaveTextContent('本 Host 未启用 GitHub 登录');
+    expect(within(notice).getByRole('link', { name: '查看接入指南' })).toHaveAttribute('href', '/join');
+    expect(within(notice).queryByRole('link', { name: '使用 GitHub 登录' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('项目不存在或无权查看');
+  });
+
+  it('refreshes the paged listing after creating a project instead of appending off-page', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('lin') };
+    const second = { ...publicProject, project_id: 'sample-2', title: 'Second Page' };
+    const { calls } = mockHost(projectsRoutes({
+      'GET /api/health': { body: plannerHealth },
+      'GET /api/v4/projects': { body: { items: [publicProject], next_after: 'sample' } },
+      'GET /api/v4/projects?after=sample': { body: { items: [second], next_after: null } },
+      'POST /api/v4/projects': {
+        body: { project_id: 'paged-new', owner_id: 'lin', visibility: 'private' },
+      },
+    }));
+
+    renderAt('/projects');
+    fireEvent.click(await screen.findByRole('button', { name: '下一页' }));
+    expect(await screen.findByRole('link', { name: 'Second Page' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
+    const dialog = within(screen.getByRole('dialog', { name: '新建项目' }));
+    fireEvent.change(dialog.getByLabelText('项目 ID'), { target: { value: 'paged-new' } });
+    fireEvent.change(dialog.getByLabelText('项目名称'), { target: { value: 'Paged New' } });
+    fireEvent.click(dialog.getByRole('button', { name: '创建项目' }));
+
+    await waitFor(() => expect(
+      calls.filter((call) => call.method === 'GET' && call.path === '/api/v4/projects?after=sample'),
+    ).toHaveLength(2));
+    expect(screen.getByText('已创建项目 Paged New（私有）。')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Paged New' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Second Page' })).toBeInTheDocument();
+  });
+});
+
+describe('project role gate and detail recovery (#156)', () => {
+  it('waits for /api/health roles before any verifier-only gate or v4 read', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('vera') };
+    let release!: (response: Response) => void;
+    const pendingHealth = new Promise<Response>((resolve) => { release = resolve; });
+    const { calls, fetchMock } = mockHost(projectsRoutes({
+      'GET /api/health': { body: { ok: true, role: 'verifier', roles: ['verifier'], member_id: 'vera' } },
+    }));
+    const normal = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith('/api/health') ? pendingHealth : normal(input, init));
+
+    renderAt('/projects');
+
+    expect(await screen.findByRole('heading', { name: '研究项目' })).toBeInTheDocument();
+    expect(document.querySelector('.skeleton-card[aria-busy="true"]')).not.toBeNull();
+    expect(screen.queryByLabelText('公开只读说明')).not.toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/v4/projects')).toBe(false);
+
+    await act(async () => {
+      release(Response.json({ ok: true, role: 'verifier', roles: ['verifier'], member_id: 'vera' }));
+    });
+    expect(await screen.findByRole('heading', { name: '当前身份无权访问证明工作台' })).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/v4/projects')).toBe(false);
+  });
+
+  it('keeps the recovery card and stored token after a health 401 until the retry succeeds', async () => {
+    window.__PROOFMESH_CONFIG__ = {
+      bootstrap: { github_enabled: true, github_username: null, github_bound: false, installer_origin: null },
+    };
+    writeStoredToken('tok-prover-156');
+    let healthCalls = 0;
+    const { calls } = mockHost(projectsRoutes({
+      'GET /api/health': () => {
+        healthCalls += 1;
+        return healthCalls === 1
+          ? { status: 401, body: { error: 'invalid or expired member token' } }
+          : { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } };
+      },
+    }));
+
+    renderAt('/projects');
+
+    expect(await screen.findByRole('heading', { name: '身份鉴权失效' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '清理令牌' })).toBeInTheDocument();
+    expect(readStoredToken()).toBe('tok-prover-156');
+    expect(calls.some((call) => call.path === '/api/v4/projects')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: '重试校验' }));
+
+    expect(await screen.findByRole('link', { name: 'Synthetic' })).toHaveAttribute('href', '/projects/sample');
+    expect(healthCalls).toBeGreaterThanOrEqual(2);
+    expect(calls.some((call) => call.path === '/api/v4/projects')).toBe(true);
+    expect(readStoredToken()).toBe('tok-prover-156');
+  });
+
+  it('ignores a second create submit while the first request is still in flight', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('lin') };
+    let release!: (response: Response) => void;
+    const pendingCreate = new Promise<Response>((resolve) => { release = resolve; });
+    let postCalls = 0;
+    const { fetchMock } = mockHost(projectsRoutes({
+      'GET /api/health': { body: plannerHealth },
+      'GET /api/v4/projects': { body: { items: [], next_after: null } },
+    }));
+    const normal = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'POST' && String(input).endsWith('/api/v4/projects')) {
+        postCalls += 1;
+        return pendingCreate;
+      }
+      return normal(input, init);
+    });
+
+    renderAt('/projects');
+    fireEvent.click(await screen.findByRole('button', { name: '新建项目' }));
+    const dialog = within(screen.getByRole('dialog', { name: '新建项目' }));
+    fireEvent.change(dialog.getByLabelText('项目 ID'), { target: { value: 'once-156' } });
+    fireEvent.change(dialog.getByLabelText('项目名称'), { target: { value: 'Once Only' } });
+    const form = dialog.getByLabelText('项目 ID').closest('form') as HTMLFormElement;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    await waitFor(() => expect(postCalls).toBe(1));
+    await act(async () => {
+      release(Response.json({ project_id: 'once-156', owner_id: 'lin', visibility: 'private' }));
+    });
+    expect(await screen.findByRole('link', { name: 'Once Only' })).toBeInTheDocument();
+    expect(screen.getByText('已创建项目 Once Only（私有）。')).toBeInTheDocument();
+    expect(postCalls).toBe(1);
+    expect(screen.queryByRole('dialog', { name: '新建项目' })).not.toBeInTheDocument();
+  });
+
+  it('keeps existing work and delivery bodies visible when a background refresh fails', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: anonymousBootstrap };
+    let workCalls = 0;
+    let deliveryCalls = 0;
+    mockHost(projectsRoutes({
+      'GET /api/v4/projects/sample/work/probe-01': () => {
+        workCalls += 1;
+        return workCalls === 1
+          ? { body: workDetail }
+          : { status: 404, body: { error: 'project_resource_not_found' } };
+      },
+      'GET /api/v4/projects/sample/deliveries/delivery-01': () => {
+        deliveryCalls += 1;
+        return deliveryCalls === 1
+          ? { body: deliveryDetail }
+          : { status: 404, body: { error: 'project_resource_not_found' } };
+      },
+    }));
+
+    const workView = renderAt('/projects/sample/work/probe-01');
+    expect(await screen.findByLabelText('工单详情')).toHaveTextContent('复查样本间距');
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(workCalls).toBeGreaterThanOrEqual(2));
+    expect(await screen.findByText(/刷新工单失败/)).toBeInTheDocument();
+    expect(screen.getByLabelText('工单详情')).toHaveTextContent('复查样本间距');
+    expect(screen.getByLabelText('工单详情')).toHaveTextContent('work.created');
+    workView.unmount();
+
+    renderAt('/projects/sample/deliveries/delivery-01');
+    expect(await screen.findByLabelText('交付详情')).toHaveTextContent('样本间距复查报告');
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(deliveryCalls).toBeGreaterThanOrEqual(2));
+    expect(await screen.findByText(/刷新交付失败/)).toBeInTheDocument();
+    expect(screen.getByLabelText('交付详情')).toHaveTextContent('样本间距复查报告');
   });
 });

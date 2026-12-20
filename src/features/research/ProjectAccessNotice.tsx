@@ -43,16 +43,19 @@ export function ProjectAccessNotice() {
     );
   }
 
+  const githubEnabled = session.bootstrap.github_enabled;
   return (
     <section className="card project-access" aria-label="公开只读说明">
       <div className="stack" data-gap="xs">
         <h2>公开只读浏览</h2>
         <p className="hint">
-          无需登录即可浏览公开项目、工单与交付记录；私有项目仅其成员可见。新建工作、绑定研究台、认领、提交交付与复核需 GitHub 登录并绑定成员身份。
+          {githubEnabled
+            ? '无需登录即可浏览公开项目、工单与交付记录；私有项目仅其成员可见。新建工作、绑定研究台、认领、提交交付与复核需 GitHub 登录并绑定成员身份。'
+            : '无需登录即可浏览公开项目、工单与交付记录；私有项目仅其成员可见。本 Host 未启用 GitHub 登录，参与协作需按接入指南兑换成员令牌登录。'}
         </p>
       </div>
       <div className="cluster">
-        {session.bootstrap.github_enabled ? (
+        {githubEnabled ? (
           <a className="button button-primary button-small" href={paths.githubStart()}>
             <GithubMark />
             <span>使用 GitHub 登录</span>

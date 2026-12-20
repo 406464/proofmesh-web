@@ -34,13 +34,14 @@ function inviteStatus(invite: InviteRecord): { label: string; tone: 'flesh' | 'p
   return { label: '有效', tone: 'flesh' };
 }
 
-/** Safe absolute URL (http/https without embedded credentials). */
-function safeAbsoluteUrl(value: string): string | null {
+/** Safe absolute URL (http/https without embedded credentials or backslashes). */
+function safeAbsoluteUrl(value: string): URL | null {
+  if (/[\\\u0000-\u001F\u007F]/.test(value)) return null;
   try {
     const url = new URL(value);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (url.username || url.password) return null;
-    return value;
+    return url;
   } catch {
     return null;
   }
@@ -50,10 +51,17 @@ export function inviteFullUrl(created: CreateInviteResult): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const raw = created.url?.trim();
   if (raw) {
-    if (/^https?:\/\//i.test(raw)) {
-      const safe = safeAbsoluteUrl(raw);
-      if (safe) return safe;
-    } else if (raw.startsWith('/') && !raw.startsWith('//')) {
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(raw) || raw.startsWith('//')) {
+      // Absolute invite URLs must be http(s); other schemes, protocol-relative
+      // and backslashed forms fall through to the generated invite URL.
+      const safe = /^https?:\/\//i.test(raw) ? safeAbsoluteUrl(raw) : null;
+      if (safe) {
+        if (origin && safe.origin === origin) {
+          safe.pathname = withBase(safe.pathname);
+        }
+        return safe.href;
+      }
+    } else if (raw.startsWith('/') && !raw.startsWith('//') && !/[\\\u0000-\u001F\u007F]/.test(raw)) {
       return `${origin}${withBase(raw)}`;
     }
   }

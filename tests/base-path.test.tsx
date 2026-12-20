@@ -184,4 +184,60 @@ describe('deployment base path', () => {
       '/team/welcome',
     );
   });
+
+  it('rejects hostile or traversing base values', () => {
+    for (const bad of [
+      '/\\evil.com', '\\evil.com', '/team?x=1', '/team#invite',
+      '/te\u0000am/', '/te\nam/', '/team\u007f/', 'ftp://cdn.example/team/',
+      'javascript:alert(1)', 'data:text/html,x', './../team/', '/team/../admin/',
+      '/team/%2e%2e/admin/', '../team/', 'https://cdn.example/team/?x=1', '//evil.example/team/',
+    ]) {
+      expect(normalizeBasePath(bad)).toBe('');
+    }
+    expect(normalizeBasePath('./team/sub/')).toBe('/team/sub');
+  });
+
+  it('neutralizes backslashes and control characters in in-app paths', () => {
+    expect(withBase('/\\evil.com', '/')).toBe('/evil.com');
+    expect(withBase('\\evil.com', '/team/')).toBe('/team/evil.com');
+    expect(withBase('/\\evil.com', '/team/')).toBe('/team/evil.com');
+    expect(withBase('/a\u0000b', '/team/')).toBe('/team/ab');
+    expect(withBase('/a\u007fb', '/team/')).toBe('/team/ab');
+  });
+
+  it('relocates a bare GitHub OAuth callback with a trailing slash', async () => {
+    vi.stubEnv('BASE_URL', '/team/');
+    mockHost({
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: false, github_username: null, github_bound: false, installer_origin: null },
+      },
+    });
+
+    window.history.replaceState(null, '', '/auth/github/account/?from=oauth#welcome');
+    render(<App />);
+    expect(window.location.pathname).toBe('/team/auth/github/account');
+    expect(window.location.search).toBe('?from=oauth');
+    expect(window.location.hash).toBe('#welcome');
+    expect(await screen.findByRole('heading', { level: 1, name: '个人中心' })).toBeVisible();
+  });
+
+  it('prefixes same-origin absolute invite URLs and rejects hostile schemes or slashes', () => {
+    vi.stubEnv('BASE_URL', '/team/');
+    const origin = window.location.origin;
+    const fallback = `${origin}/team/join#invite?code=pmi_x&scope=prover`;
+    expect(inviteFullUrl(invite({ url: `${origin}/join#invite?code=pmi_x` })))
+      .toBe(`${origin}/team/join#invite?code=pmi_x`);
+    expect(inviteFullUrl(invite({ url: `${origin}/team/join?x=1#invite` })))
+      .toBe(`${origin}/team/join?x=1#invite`);
+    expect(inviteFullUrl(invite({ url: `${origin}/` }))).toBe(`${origin}/team/`);
+    expect(inviteFullUrl(invite({ url: 'https://host.example' }))).toBe('https://host.example/');
+    for (const bad of [
+      'ftp://host.example/join',
+      'https://\\evil.example/join',
+      '/\\evil.com/join',
+      '\\evil.com/join',
+    ]) {
+      expect(inviteFullUrl(invite({ url: bad }))).toBe(fallback);
+    }
+  });
 });

@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { paths } from '@/api/endpoints';
+import { HealthRecoveryCard } from '@/components/HealthRecoveryCard';
 import { Badge, type BadgeTone } from '@/components/ui';
 import { useQuery } from '@/core/hooks';
 import { useSession, type SessionValue } from '@/core/session';
@@ -198,13 +199,19 @@ function ProjectListDirectory() {
           open={createOpen}
           onClose={() => setCreateOpen(false)}
           onCreated={(created) => {
-            query.mutate((current) => ({
-              items: [
-                ...(current?.items ?? []).filter((item) => item.project_id !== created.project_id),
-                created,
-              ],
-              next_after: current?.next_after ?? null,
-            }));
+            // Only patch the first loaded page; an errored or paged view
+            // refreshes from the Host instead of appending out of order.
+            if (query.error || after) {
+              query.refresh();
+            } else {
+              query.mutate((current) => ({
+                items: [
+                  ...(current?.items ?? []).filter((item) => item.project_id !== created.project_id),
+                  created,
+                ],
+                next_after: current?.next_after ?? null,
+              }));
+            }
             setNotice(`已创建项目 ${created.title}（${created.visibility === 'public' ? '公开' : '私有'}）。`);
           }}
         />
@@ -232,6 +239,7 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
           <Link className="button button-small" to="/projects">全部项目</Link>
         </div>
       </div>
+      <ProjectAccessNotice />
       {query.error ? (
         <Failure error={query.error} retry={query.refresh} busy={query.loading} />
       ) : !project ? (
@@ -271,7 +279,6 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
               </p>
             ) : null}
           </article>
-          <ProjectAccessNotice />
           {canUseMemberControls(session) ? <MemberQueues projectId={project.project_id} /> : null}
           <ProjectBrowser projectId={project.project_id} />
         </div>
@@ -348,6 +355,24 @@ export function MemberProjects() {
       <div className="section">
         <h1>研究项目</h1>
         <p role="status">正在读取项目目录…</p>
+      </div>
+    );
+  }
+  // Connected credentials must resolve `/api/health` roles before any v4
+  // read or role gate runs: verifier-only identities would otherwise race a
+  // 403 catalogue read, and a failed health probe must keep its retry card
+  // (and explicit credential cleanup) instead of silently dropping the token.
+  // Anonymous and unbound GitHub sessions are never connected, so the public
+  // read-only first screen stays free of `/api/health` calls.
+  if (session.connected && !session.rolesReady) {
+    return (
+      <div className="section">
+        <h1>研究项目</h1>
+        {session.healthError ? (
+          <HealthRecoveryCard />
+        ) : (
+          <div className="card skeleton-card" aria-busy="true" />
+        )}
       </div>
     );
   }

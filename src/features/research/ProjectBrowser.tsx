@@ -85,7 +85,13 @@ function stamp(value: unknown): string {
 }
 
 function fieldText(value: unknown): string {
-  return typeof value === 'string' && value.trim() ? value : '—';
+  if (typeof value === 'string' && value.trim()) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '—';
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
 }
 
 function ListError({
@@ -334,19 +340,44 @@ function DetailFailure({
   );
 }
 
+function RefreshAlert({
+  error,
+  loading,
+  retry,
+  what,
+}: {
+  error: Error;
+  loading: boolean;
+  retry: () => void;
+  what: string;
+}) {
+  return (
+    <div className="cluster" role="alert">
+      <span className="hint">刷新{what}失败：{errorMessage(error)}</span>
+      <button type="button" className="button button-small" disabled={loading} onClick={retry}>
+        {loading ? '重试中…' : '重试'}
+      </button>
+    </div>
+  );
+}
+
 export function WorkDetailView({ projectId, workId }: { projectId: string; workId: string }) {
   const session = useSession();
   const { data, error, loading, refresh } = useQuery<WorkDetail>({
     key: JSON.stringify(['work-detail', projectId, workId, session.authEpoch]),
     fetcher: (signal) => readWorkDetail(session.client, signal, projectId, workId),
   });
-  if (error) {
-    return <DetailFailure error={error} loading={loading} retry={refresh} what="工单" />;
+  if (!data) {
+    if (error) return <DetailFailure error={error} loading={loading} retry={refresh} what="工单" />;
+    return <p role="status">正在读取工单详情…</p>;
   }
-  if (loading || !data) return <p role="status">正在读取工单详情…</p>;
   const source = data.source;
+  const sourceDeliveryId = nonEmptyString(source?.delivery_id);
+  const currentDeliveryId = nonEmptyString(data.delivery_id);
   return (
-    <article className="card project-detail" aria-label="工单详情">
+    <>
+      {error ? <RefreshAlert error={error} loading={loading} retry={refresh} what="工单" /> : null}
+      <article className="card project-detail" aria-label="工单详情" aria-busy={loading}>
       <div className="cluster project-browser-row-head">
         <h2>{data.title}</h2>
         <Badge tone={workStatusTone(data.status)}>{workStatusLabel(data.status)}</Badge>
@@ -371,8 +402,8 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
         <dd>{verificationLabel(data.verification_status)}</dd>
         <dt>当前交付</dt>
         <dd>
-          {data.delivery_id ? (
-            <Link to={deliveryPath(projectId, data.delivery_id)}>{data.delivery_id}</Link>
+          {currentDeliveryId ? (
+            <Link to={deliveryPath(projectId, currentDeliveryId)}>{currentDeliveryId}</Link>
           ) : (
             '—'
           )}
@@ -382,9 +413,11 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
         <section className="stack project-detail-section" data-gap="xs" aria-label="来源交付">
           <h3>来源交付</h3>
           <p>
-            <Link to={deliveryPath(projectId, fieldText(source.delivery_id))}>
-              {fieldText(source.delivery_id)}
-            </Link>{' '}
+            {sourceDeliveryId ? (
+              <Link to={deliveryPath(projectId, sourceDeliveryId)}>{sourceDeliveryId}</Link>
+            ) : (
+              '—'
+            )}{' '}
             · 版本 {fieldText(source.version)} · {evidenceLabel(fieldText(source.evidence_level))} ·{' '}
             {reviewStatusLabel(fieldText(source.review_status))}
           </p>
@@ -411,27 +444,29 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
           <p className="hint">暂无事件记录。</p>
         ) : (
           <ol className="project-event-list">
-            {data.events.map((event, index) => (
-              <li key={String(event.event_id ?? index)}>
-                <strong>{fieldText(event.event_kind)}</strong>
-                {' '}· 执行者 {fieldText(event.actor_id)}
-                {' '}· 版本 {fieldText(event.work_version)}
-                {' '}· 轮次 {fieldText(event.lease_epoch)}
-                {event.delivery_id ? (
-                  <>
-                    {' '}· 交付{' '}
-                    <Link to={deliveryPath(projectId, fieldText(event.delivery_id))}>
-                      {fieldText(event.delivery_id)}
-                    </Link>
-                  </>
-                ) : null}
-                {' '}· {stamp(event.created_at)}
-              </li>
-            ))}
+            {data.events.map((event, index) => {
+              const eventDeliveryId = nonEmptyString(event.delivery_id);
+              return (
+                <li key={String(event.event_id ?? index)}>
+                  <strong>{fieldText(event.event_kind)}</strong>
+                  {' '}· 执行者 {fieldText(event.actor_id)}
+                  {' '}· 版本 {fieldText(event.work_version)}
+                  {' '}· 轮次 {fieldText(event.lease_epoch)}
+                  {' '}· 交付{' '}
+                  {eventDeliveryId ? (
+                    <Link to={deliveryPath(projectId, eventDeliveryId)}>{eventDeliveryId}</Link>
+                  ) : (
+                    '—'
+                  )}
+                  {' '}· {stamp(event.created_at)}
+                </li>
+              );
+            })}
           </ol>
         )}
       </section>
     </article>
+    </>
   );
 }
 
@@ -441,12 +476,14 @@ export function DeliveryDetailView({ projectId, deliveryId }: { projectId: strin
     key: JSON.stringify(['delivery-detail', projectId, deliveryId, session.authEpoch]),
     fetcher: (signal) => readDeliveryDetail(session.client, signal, projectId, deliveryId),
   });
-  if (error) {
-    return <DetailFailure error={error} loading={loading} retry={refresh} what="交付" />;
+  if (!data) {
+    if (error) return <DetailFailure error={error} loading={loading} retry={refresh} what="交付" />;
+    return <p role="status">正在读取交付详情…</p>;
   }
-  if (loading || !data) return <p role="status">正在读取交付详情…</p>;
   return (
-    <article className="card project-detail" aria-label="交付详情">
+    <>
+      {error ? <RefreshAlert error={error} loading={loading} retry={refresh} what="交付" /> : null}
+      <article className="card project-detail" aria-label="交付详情" aria-busy={loading}>
       <div className="cluster project-browser-row-head">
         <h2>交付 {data.delivery_id}</h2>
         <Badge tone={reviewStatusTone(data.review_status)}>{reviewStatusLabel(data.review_status)}</Badge>
@@ -490,5 +527,6 @@ export function DeliveryDetailView({ projectId, deliveryId }: { projectId: strin
         <pre className="project-delivery-content">{data.content}</pre>
       </section>
     </article>
+    </>
   );
 }

@@ -274,6 +274,13 @@ describe('workbench reads', () => {
     assert.equal(workDetail.body.work_version, 1);
     assert.ok(Array.isArray(workDetail.body.events) && workDetail.body.events.length > 0);
     assert.equal(workDetail.body.verification_status, 'unverified');
+    const probe2Detail = await get(base + '/work/probe-02', null);
+    assert.equal(probe2Detail.status, 200);
+    assert.deepEqual(probe2Detail.body.events.map((event) => event.event_id), [1, 2, 3]);
+    for (const event of probe2Detail.body.events) {
+      assert.equal(typeof event.created_at, 'string');
+      assert.ok(!Number.isNaN(Date.parse(event.created_at)));
+    }
     const deliveryDetail = await get(base + '/deliveries/delivery-01', null);
     assert.equal(deliveryDetail.status, 200);
     assert.equal(deliveryDetail.body.delivery_id, 'delivery-01');
@@ -1678,6 +1685,7 @@ describe('public project browsing and visibility (#969 / #878)', () => {
       assert.equal(unknown.status, 401, path);
       const delegated = await request(path, { token: 'pmx_forbidden' });
       assert.equal(delegated.status, 403, path);
+      assert.equal(delegated.body.error, 'research credential restricted to MCP', path);
     }
   });
 
@@ -1696,6 +1704,40 @@ describe('public project browsing and visibility (#969 / #878)', () => {
     }, 'dev-planner');
     assert.equal(invalid.status, 400);
     assert.equal(invalid.body.error, 'invalid_project_json');
+
+    const unknownField = await post('/api/v4/projects', {
+      project_id: 'unknown-field-138', title: 'Unknown field', owner: 'lin',
+    }, 'dev-planner');
+    assert.equal(unknownField.status, 400);
+    assert.equal(unknownField.body.error, 'invalid_project_json');
+    const badProjectId = await post('/api/v4/projects', {
+      project_id: 'bad id', title: 'Bad id',
+    }, 'dev-planner');
+    assert.equal(badProjectId.status, 400);
+    assert.equal(badProjectId.body.error, 'invalid_project_request');
+    const longTitle = await post('/api/v4/projects', {
+      project_id: 'long-title-138', title: 'x'.repeat(257),
+    }, 'dev-planner');
+    assert.equal(longTitle.status, 400);
+    assert.equal(longTitle.body.error, 'invalid_project_request');
+    const badMembers = await post('/api/v4/projects', {
+      project_id: 'bad-members-138', title: 'Bad members', members: ['bad member'],
+    }, 'dev-planner');
+    assert.equal(badMembers.status, 400);
+    assert.equal(badMembers.body.error, 'invalid_project_request');
+
+    const badLimit = await get('/api/v4/projects?limit=0', null);
+    assert.equal(badLimit.status, 400);
+    assert.equal(badLimit.body.error, 'invalid_project_query');
+    const badFlag = await get('/api/v4/projects/sample/work?claimable=maybe', null);
+    assert.equal(badFlag.status, 400);
+    assert.equal(badFlag.body.error, 'invalid_project_query');
+    const wrongQuery = await get('/api/v4/projects/sample/work?pending=true', null);
+    assert.equal(wrongQuery.status, 400);
+    assert.equal(wrongQuery.body.error, 'invalid_project_query');
+    const detailQuery = await get('/api/v4/projects/sample?x=1', null);
+    assert.equal(detailQuery.status, 400);
+    assert.equal(detailQuery.body.error, 'invalid_project_query');
 
     const created = await post('/api/v4/projects', body, 'dev-planner');
     assert.equal(created.status, 200);
@@ -1737,5 +1779,61 @@ describe('public project browsing and visibility (#969 / #878)', () => {
     });
     assert.equal(cookieOnly.status, 403);
     assert.equal(cookieOnly.body.error, 'planner role required');
+    const delegated = await request('/api/v4/projects', {
+      method: 'POST', token: 'pmx_forbidden', body: { project_id: 'pmx-try-138', title: 'No' },
+    });
+    assert.equal(delegated.status, 403);
+    assert.equal(delegated.body.error, 'research credential restricted to MCP');
+  });
+
+  it('reads the runtime planner_can_create_tasks value for project creation', async () => {
+    const settings = (await get('/api/admin/settings', 'dev-admin')).body;
+    const current = settings.planner_can_create_tasks;
+    assert.equal(current.value, true);
+    const off = await post('/api/admin/settings', {
+      key: 'planner_can_create_tasks', expected: current.version, value: false,
+    }, 'dev-admin');
+    assert.equal(off.status, 200);
+    try {
+      const denied = await post('/api/v4/projects', {
+        project_id: 'setting-off-138', title: 'Setting Off',
+      }, 'dev-planner');
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.error, 'planner_creation_disabled');
+    } finally {
+      const restored = await post('/api/admin/settings', {
+        key: 'planner_can_create_tasks', expected: off.body.version, value: null,
+      }, 'dev-admin');
+      assert.equal(restored.status, 200);
+    }
+    const allowed = await post('/api/v4/projects', {
+      project_id: 'setting-on-138', title: 'Setting On',
+    }, 'dev-planner');
+    assert.equal(allowed.status, 200);
+  });
+
+  it('answers 503 host_maintenance for project reads and writes while maintenance is on', async () => {
+    const on = await post('/api/admin/maintenance', { enabled: true }, 'dev-admin');
+    assert.equal(on.status, 200);
+    try {
+      for (const path of [
+        '/api/v4/projects',
+        '/api/v4/projects/sample',
+        '/api/v4/projects/sample/work',
+        '/api/v4/projects/sample/work/probe-01',
+        '/api/v4/projects/sample/deliveries/delivery-01',
+      ]) {
+        const response = await get(path, null);
+        assert.equal(response.status, 503, path);
+        assert.equal(response.body.error, 'host_maintenance', path);
+      }
+      const write = await post('/api/v4/projects', { project_id: 'maint-138', title: 'Maintenance' }, 'dev-planner');
+      assert.equal(write.status, 503);
+      assert.equal(write.body.error, 'host_maintenance');
+    } finally {
+      const off = await post('/api/admin/maintenance', { enabled: false }, 'dev-admin');
+      assert.equal(off.status, 200);
+    }
+    assert.equal((await get('/api/v4/projects', null)).status, 200);
   });
 });

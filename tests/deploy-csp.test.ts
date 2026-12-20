@@ -14,4 +14,17 @@ describe('deploy CSP', () => {
       expect(images).toEqual(["'self'", 'data:', 'https://github.com', 'https://avatars.githubusercontent.com']);
     }
   });
+
+  it('documents non-root callback root and no-store examples for /team assets', () => {
+    const config = readFileSync('deploy/nginx.conf.example', 'utf8');
+    expect(config).not.toContain('try_files /team/index.html =404;');
+    expect(config).toMatch(
+      /#   location = \/auth\/github\/account \{\s*#     error_page 418 = @proofmesh_host;\s*#     if \(\$request_method = POST\) \{ return 418; \}\s*#     root \/srv\/proofmesh-web\/current;\s*#     try_files \/index\.html =404;/,
+    );
+    expect(config).toContain('#   location = /team/bootstrap.js {');
+    expect(config).toContain('#     alias /srv/proofmesh-web/current/bootstrap.js;');
+    expect(config).toContain('#   location = /team/index.html {');
+    expect(config).toContain('#     alias /srv/proofmesh-web/current/index.html;');
+    expect(config).not.toContain('location = /bootstrap.js { try_files /team/bootstrap.js');
+  });
 });
