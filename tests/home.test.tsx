@@ -282,9 +282,16 @@ describe.each(['/', '/join'])('installer on %s', (path) => {
 });
 
 describe('install command helpers', () => {
-  it('only accepts bare http(s) origins', () => {
+  it('only accepts HTTPS origins or loopback HTTP origins', () => {
     expect(safeInstallerOrigin('https://proofmesh.goldbach.tech/')).toBe('https://proofmesh.goldbach.tech');
     expect(safeInstallerOrigin('https://host.example/team')).toBe('https://host.example/team');
+    expect(safeInstallerOrigin('http://localhost:5173')).toBe('http://localhost:5173');
+    expect(safeInstallerOrigin('http://127.0.0.1:5173/team/')).toBe('http://127.0.0.1:5173/team');
+    expect(safeInstallerOrigin('http://[::1]:5173')).toBe('http://[::1]:5173');
+    expect(safeInstallerOrigin('http://host.example')).toBeNull();
+    expect(safeInstallerOrigin('http://localhost.evil.example')).toBeNull();
+    expect(safeInstallerOrigin('http://user:pw@localhost:5173')).toBeNull();
+    expect(safeInstallerOrigin('http://localhost:5173/?q=1')).toBeNull();
     expect(safeInstallerOrigin('https://host.example/x; rm -rf ~')).toBeNull();
     expect(safeInstallerOrigin('https://user:pw@host.example')).toBeNull();
     expect(safeInstallerOrigin('https://host.example/?q=1')).toBeNull();

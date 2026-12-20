@@ -432,6 +432,8 @@ describe('join pure helpers', () => {
 
   it('validates installer origin, bundle manifest and verifier commands', () => {
     expect(safeInstallerOrigin('https://proofmesh.goldbach.tech/')).toBe('https://proofmesh.goldbach.tech');
+    expect(safeInstallerOrigin('http://localhost:4173')).toBe('http://localhost:4173');
+    expect(safeInstallerOrigin('http://host.example')).toBeNull();
     expect(safeInstallerOrigin('https://host.example/x; rm -rf ~')).toBeNull();
     expect(installCommand('windows', 'https://h.example')).toBe('irm https://h.example/install.ps1 | iex');
     expect(installCommand('linux', 'https://h.example')).toBe('curl -fsSL https://h.example/install.sh | sh');

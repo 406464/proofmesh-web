@@ -24,15 +24,26 @@ export function detectPlatform(): Platform {
   return 'linux';
 }
 
-/** Accepts only a bare http(s) origin (plus optional deployment path). */
+/** Loopback hosts may use http:// for local development; everything else must be HTTPS. */
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+}
+
+/** Accepts only a bare https origin (plus optional deployment path); plaintext http
+ *  is limited to loopback development hosts so copied install commands cannot be
+ *  fetched over an interceptable channel. */
 export function safeInstallerOrigin(value: string | null | undefined): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    if (url.protocol === 'http:') {
+      if (!isLoopbackHost(url.hostname)) return null;
+    } else if (url.protocol !== 'https:') {
+      return null;
+    }
     if (url.username || url.password || url.search || url.hash) return null;
     const origin = `${url.origin}${url.pathname}`.replace(/\/+$/, '');
-    return /^[A-Za-z0-9:/._~%-]+$/.test(origin) ? origin : null;
+    return /^[A-Za-z0-9:/._~%[\]-]+$/.test(origin) ? origin : null;
   } catch {
     return null;
   }
