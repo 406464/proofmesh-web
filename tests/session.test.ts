@@ -80,6 +80,24 @@ describe('resolveBootstrap', () => {
     });
   });
 
+  it('ignores malformed bootstrap payloads and falls back to runtime probes', async () => {
+    const { calls } = mockHost({
+      '/api/web/bootstrap': { body: { ok: true, github_enabled: 'yes' } },
+      '/api/runtime': { body: { github_login: true, client_artifacts_hosted: false, version: '3.3.0' } },
+      '/auth/github/session': { body: { login: null, bound: false } },
+    });
+    await expect(resolveBootstrap(client())).resolves.toMatchObject({
+      github_enabled: true,
+      github_bound: false,
+      version: '3.3.0',
+    });
+    expect(calls.map((call) => call.path)).toEqual([
+      '/api/web/bootstrap',
+      '/api/runtime',
+      '/auth/github/session',
+    ]);
+  });
+
   it('omits Authorization on /auth/github/session even when a member token is present', async () => {
     const authHeaders = new Map<string, string | null>();
     mockHost({

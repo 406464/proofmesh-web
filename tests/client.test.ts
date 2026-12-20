@@ -36,6 +36,49 @@ describe('ApiClient', () => {
     expect((secondInit.headers as Record<string, string>)['If-None-Match']).toBe('W/"v1"');
   });
 
+  it('rejects a 2xx non-JSON response instead of treating HTML as data', async () => {
+    const html = '<!doctype html><html><body>SPA fallback</body></html>';
+    const fetchMock = vi.fn(async () =>
+      ({
+        status: 200,
+        ok: true,
+        headers: { get: (name: string) => (name === 'ETag' ? 'W/"html"' : null) },
+        text: async () => html,
+      }) as unknown as Response,
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const api = new ApiClient(() => '', undefined, () => '');
+    const failure = (await api.get('/api/tasks').catch((error) => error)) as ApiError;
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure.status).toBe(200);
+    expect(failure.path).toBe('/api/tasks');
+    expect(failure.message).not.toContain('SPA fallback');
+
+    await api.get('/api/tasks').catch(() => undefined);
+    const [, secondGetInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect((secondGetInit.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+    await expect(api.post('/api/tasks', {})).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it('maps a non-JSON error response to the HTTP status without echoing the body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        ({
+          status: 502,
+          ok: false,
+          headers: { get: () => null },
+          text: async () => '<html><body>Bad Gateway secret-proxy</body></html>',
+        }) as unknown as Response,
+      ),
+    );
+    const api = new ApiClient(() => '', undefined, () => '');
+    const failure = (await api.get('/api/health').catch((error) => error)) as ApiError;
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure.status).toBe(502);
+    expect(failure.message).toBe('HTTP 502');
+  });
+
   it('maps error bodies onto ApiError with status and reload flag', async () => {
     vi.stubGlobal(
       'fetch',

@@ -99,13 +99,19 @@ export class ApiClient {
         signal: controller.signal,
       });
       if (response.status === 304 && cached) return cached.value as T;
-      const body = await readJson(response);
+      const parsed = await readJson(response);
       const current = requestGeneration === this.generation;
       if (current && (response.status === 401 || response.status === 403)) {
         cache.delete(path);
         this.onUnauthorized?.(response.status, path);
       }
-      if (!response.ok) throw toError(response.status, path, body);
+      if (!response.ok) {
+        throw toError(response.status, path, parsed.ok ? parsed.value : {});
+      }
+      if (!parsed.ok) {
+        throw new ApiError(NON_JSON_MESSAGE, { status: response.status, path });
+      }
+      const body = parsed.value;
       if (current && !noCache && response.status === 200) {
         const etag = response.headers.get('ETag');
         if (etag) cache.set(path, { etag, value: body });
@@ -137,24 +143,34 @@ export class ApiClient {
       redirect: 'error',
       signal: options.signal,
     });
-    const body = await readJson(response);
+    const parsed = await readJson(response);
     const current = requestGeneration === this.generation;
     if (current && (response.status === 401 || response.status === 403)) {
       cache.delete(path);
       this.onUnauthorized?.(response.status, path);
     }
-    if (!response.ok) throw toError(response.status, path, body);
-    return body as T;
+    if (!response.ok) {
+      throw toError(response.status, path, parsed.ok ? parsed.value : {});
+    }
+    if (!parsed.ok) {
+      throw new ApiError(NON_JSON_MESSAGE, { status: response.status, path });
+    }
+    return parsed.value as T;
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
+const NON_JSON_MESSAGE = '服务返回了非 JSON 响应，请检查部署代理或 Host 状态';
+
+type ParsedBody = { ok: true; value: unknown } | { ok: false };
+
+async function readJson(response: Response): Promise<ParsedBody> {
   const text = await response.text();
-  if (!text) return {};
+  if (!text) return { ok: true, value: {} };
   try {
-    return JSON.parse(text);
+    return { ok: true, value: JSON.parse(text) };
   } catch {
-    return { error: text.slice(0, 500) };
+    /* HTML error pages or SPA fallbacks must never be mistaken for data. */
+    return { ok: false };
   }
 }
 
