@@ -66,7 +66,7 @@ export function InviteRedeemSection() {
     }
     if (parsed.code) {
       if (bootstrap.github_enabled) {
-        if (bootstrap.github_bound && !policy.supported) {
+        if (bootstrap.github_bound && !policy.supported && !policy.failed) {
           clearGithubInvite();
         } else {
           setStorageFailed(!saveGithubInvite(parsed.code, parsed.scope));
@@ -88,7 +88,7 @@ export function InviteRedeemSection() {
         element.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
       }
     }
-  }, [policy.ready, policy.supported, bootstrapReady, bootstrap.github_enabled, bootstrap.github_bound, location.pathname, location.search, location.hash, navigate]);
+  }, [policy.ready, policy.supported, policy.failed, bootstrapReady, bootstrap.github_enabled, bootstrap.github_bound, location.pathname, location.search, location.hash, navigate]);
 
   const toggleRole = (key: RedeemRoleKey) => {
     setRoles((current) => ({ ...current, [key]: !current[key] }));
@@ -158,7 +158,20 @@ export function InviteRedeemSection() {
         tabIndex={-1}
       >
         <h2 id={`${baseId}-title`}>使用 GitHub 身份加入团队</h2>
-        {policy.open ? (
+        {policy.failed ? (
+          <div className="stack" role="alert">
+            <p className="field-error">读取加入方式失败：{errorMessage(policy.error)}</p>
+            <div className="actions">
+              <button
+                type="button"
+                className="button button-quiet button-small"
+                onClick={() => policy.retry()}
+              >
+                重试读取加入方式
+              </button>
+            </div>
+          </div>
+        ) : policy.open ? (
           <p>普通身份无需邀请码，可在个人中心选择身份。新增 Planner 需高级邀请码。</p>
         ) : bootstrap.github_bound && policy.supported ? (
           <p>可在个人中心凭邀请码追加身份。</p>

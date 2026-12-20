@@ -96,6 +96,7 @@ describe('routes', () => {
     let attempts = 0;
     const { calls } = host({
       '/auth/github/session': { body: { login: 'octocat', bound: false } },
+      '/api/github/join': { body: {} },
       'POST /auth/github/account': (init) => {
         const body = JSON.parse(String(init?.body));
         if (body.code && ++attempts === 1) return { status: 409, body: { error: '成员 ID 已占用' } };

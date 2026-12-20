@@ -312,6 +312,7 @@ describe('join page — invite redemption', () => {
         body: { github_enabled: true, github_username: 'octocat', github_bound: true },
       },
       '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/github/join': { body: {} },
     }));
     renderJoin('/join#invite?code=pmi_mockalpha01');
     expect(await screen.findByText(/当前 GitHub 账号已绑定成员/)).toBeInTheDocument();
@@ -319,6 +320,31 @@ describe('join page — invite redemption', () => {
     expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
     expect(sessionStorage.getItem('proofmesh_github_invite')).toBeNull();
     expect(calls.some((call) => call.path === '/api/invites/redeem')).toBe(false);
+  });
+
+  it('keeps a stored invite and offers retry when join policy fails', async () => {
+    let attempts = 0;
+    const { calls } = mockHost(defaultHost({
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'octocat', github_bound: true },
+      },
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/github/join': () => {
+        attempts += 1;
+        return attempts === 1
+          ? { status: 503, body: { error: 'temporarily unavailable' } }
+          : { body: { open_registration: true } };
+      },
+    }));
+    renderJoin('/join#invite?code=pmi_retry01&scope=prover');
+    expect(await screen.findByText(/读取加入方式失败/)).toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01');
+    expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
+    expect(await screen.findByRole('link', { name: '在个人中心追加身份' })).toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01');
+    expect(calls.filter((call) => call.path === '/api/github/join')).toHaveLength(2);
   });
 
   it('offers manual entry when session storage is disabled', async () => {

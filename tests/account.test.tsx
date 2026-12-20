@@ -569,6 +569,40 @@ describe('account page', () => {
     }));
   });
 
+  it('keeps an invite and exposes a retry when join policy fails', async () => {
+    let policyAttempts = 0;
+    sessionStorage.setItem('proofmesh_github_invite', 'pmi_keep01');
+    sessionStorage.setItem('proofmesh_github_invite_scope', 'prover');
+    const { calls } = mockHost({
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'octocat', github_bound: false, installer_origin: null },
+      },
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/site-notices': { body: { notices: [] } },
+      '/api/github/join': () => {
+        policyAttempts += 1;
+        return policyAttempts === 1
+          ? { status: 503, body: { error: 'join policy unavailable' } }
+          : { body: { open_registration: true } };
+      },
+      'POST /auth/github/account': {
+        body: { login: 'octocat', member_id: null, pending: null, roles: [], devices: [] },
+      },
+    });
+
+    renderAt('/account');
+    expect(await screen.findByRole('heading', { name: '无法读取加入方式' })).toBeInTheDocument();
+    expect(screen.getByText(/读取加入方式失败/)).toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_keep01');
+    expect(screen.queryByLabelText('邀请码')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
+    expect(await screen.findByRole('heading', { name: '选择成员身份' })).toBeInTheDocument();
+    expect(screen.getByLabelText('邀请码（非高级链接可留空）')).not.toBeRequired();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_keep01');
+    expect(calls.filter((call) => call.path === '/api/github/join')).toHaveLength(2);
+  });
+
   it('lets an unbound GitHub user join with an invite code, member_id, and selected roles', async () => {
     let bound = false;
     let bootstrapCalls = 0;
@@ -582,6 +616,7 @@ describe('account page', () => {
       },
       '/api/health': { body: { ok: true, role: 'prover', roles: ['prover', 'planner'], member_id: 'alice_01' } },
       '/api/site-notices': { body: { notices: [] } },
+      '/api/github/join': { body: {} },
       '/api/me/agents?activity=1': { body: sampleAgents() },
       'POST /auth/github/account': (init) => {
         const body = JSON.parse(String(init?.body ?? '{}')) as { code?: string; member_id?: string; roles?: string[] };
