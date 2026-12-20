@@ -7,10 +7,13 @@
 # Atomic switch / rollback: publish each build to /srv/proofmesh-web/<version>/
 # and repoint the `current` symlink; no database or Host restart is involved.
 #
-# Non-root base deployments: build with the matching vite --base so the
-# pre-paint bootstrap reference (public/bootstrap.js) carries the prefix and
-# keeps resolving under the served directory; scripts/check_base_bootstrap.mjs
-# verifies the rewrite in CI.
+# Non-root base deployments: build with the matching vite --base (e.g.
+# --base=/team/). The SPA router basename, in-app links, logout redirect and
+# invite URLs all follow the normalized BASE_URL, and the pre-paint bootstrap
+# reference (public/bootstrap.js) carries the prefix. API/MCP paths stay
+# root-relative (/api/..., /mcp), so keep the /api and MCP locations below
+# proxied at the site root or set api_base in the injected config.
+# scripts/check_base_bootstrap.mjs verifies the built prefix in CI.
 
 server {
   listen 443 ssl;
@@ -97,3 +100,20 @@ server {
   #   proxy_set_header X-Forwarded-Proto $scheme;
   #   proxy_read_timeout 300s;   # draft verification can run for minutes (POST has no client timeout)
 }
+
+# Non-root deployment example (vite --base=/team/): keep the Host/API routes
+# at the origin root and serve the same dist/ under /team/. The OAuth callback
+# may land on /auth/github/account#welcome at the origin root; serving the SPA
+# there lets the app relocate the callback under /team/ before routing.
+#   location = /team { return 301 /team/; }
+#   location ^~ /team/ {
+#     alias /srv/proofmesh-web/current/;
+#     index index.html;
+#     try_files $uri $uri/ /team/index.html;
+#   }
+#   location = /auth/github/account {
+#     error_page 418 = @proofmesh_host;
+#     if ($request_method = POST) { return 418; }
+#     try_files /team/index.html =404;
+#   }
+#   location = /bootstrap.js { try_files /team/bootstrap.js =404; }

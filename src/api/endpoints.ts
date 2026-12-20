@@ -7,6 +7,7 @@
  * payload shapes live in ./types and ./live.
  */
 
+import { apiBase } from './config';
 import type { LiveSnapshot } from './live';
 import type {
   AdminOverview,
@@ -144,7 +145,7 @@ export const paths = {
   /* GitHub OAuth & account */
   githubSession: () => '/auth/github/session',
   githubJoin: () => '/api/github/join',
-  githubStart: () => '/auth/github/start',
+  githubStart: () => `${apiBase()}/auth/github/start`,
   githubAccount: () => '/auth/github/account',
   githubLogout: () => '/auth/github/logout',
   meAgents: () => '/api/me/agents',

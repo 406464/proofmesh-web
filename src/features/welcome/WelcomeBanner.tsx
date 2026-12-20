@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ProofMeshMark } from '@/components/icons';
+import { withBase } from '@/core/base';
 import './welcome.css';
 
 const SEEN_KEY = 'proofmesh_welcome_seen';
@@ -16,7 +17,7 @@ export function WelcomeLink({ banner = false }: { banner?: boolean }) {
   return (
     <a
       className={banner ? 'welcome-banner-link' : 'welcome-help'}
-      href="/welcome"
+      href={withBase('/welcome')}
       target="_blank"
       rel="noreferrer"
       title="在新标签页打开新手指南，保留当前页面"

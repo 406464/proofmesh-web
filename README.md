@@ -56,7 +56,7 @@ npm run dev
 ```bash
 npm run typecheck                     # tsc -b --pretty false（含 noUnusedLocals/Parameters）
 npm run build                         # tsc -b && vite build → dist/
-node scripts/check_base_bootstrap.mjs # 校验非根路径 --base 下的 /bootstrap.js 重写
+node scripts/check_base_bootstrap.mjs # 校验非根路径 --base 下的 bootstrap 与静态资源重写（路由/链接同样按 BASE_URL 适配）
 npm test                              # vitest：15 个测试文件，覆盖全部页面、路由、UI 原语与部署契约
 npm run test:api                      # node --test：mock 后端全量多角色 API 契约测试
 ```

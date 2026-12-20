@@ -24,6 +24,7 @@ import { ApiClient, ApiError } from '@/api/client';
 import { TOKEN_LIFETIME_MS, POLL_INTERVAL_MS, apiBase, injectedConfig, tokenStorageKey } from '@/api/config';
 import { commands, isAdminPath, isSessionProbePath, reads, type Reader } from '@/api/endpoints';
 import type { BootstrapResponse, HostHealth } from '@/api/types';
+import { withBase } from './base';
 import { useQuery } from './hooks';
 
 export interface SessionValue {
@@ -371,7 +372,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         : prev,
     );
     client.invalidate();
-    location.assign('/');
+    location.assign(withBase('/'));
   }, [client]);
 
   const connected = Boolean(bootstrap.github_bound || token);
