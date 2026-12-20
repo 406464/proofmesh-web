@@ -1,4 +1,5 @@
-import { act, fireEvent, renderHook } from '@testing-library/react';
+import { createElement } from 'react';
+import { act, fireEvent, render, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useQuery } from '../src/core/hooks';
 
@@ -91,6 +92,167 @@ describe('useQuery', () => {
       pending.resolve('late notices');
     });
     expect(result.current).toBe(lastRender);
+  });
+
+  it('never exposes the previous key payload on the first render after a key change', async () => {
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const fetcher = vi.fn<(signal: AbortSignal) => Promise<string>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const seen: Array<string | null> = [];
+
+    function Probe({ queryKey }: { queryKey: string }) {
+      const { data } = useQuery({ key: queryKey, fetcher });
+      seen.push(data);
+      return null;
+    }
+
+    const { rerender } = render(createElement(Probe, { queryKey: 'task-a' }));
+    await act(async () => {
+      first.resolve('task A payload');
+    });
+    expect(seen[seen.length - 1]).toBe('task A payload');
+
+    seen.length = 0;
+    await act(async () => {
+      rerender(createElement(Probe, { queryKey: 'task-b' }));
+    });
+    expect(seen[0]).toBeNull();
+    expect(seen).not.toContain('task A payload');
+
+    await act(async () => {
+      second.resolve('task B payload');
+    });
+    expect(seen[seen.length - 1]).toBe('task B payload');
+  });
+
+  it('returns the new key initialData and clears old metadata on the first render after a key change', async () => {
+    const fetcher = vi.fn<(signal: AbortSignal) => Promise<string>>();
+    const seen: Array<{
+      data: string | null;
+      error: Error | null;
+      loading: boolean;
+      updatedAt: number;
+    }> = [];
+
+    function Probe({ queryKey, initialData }: { queryKey: string; initialData: string | null }) {
+      const query = useQuery({ key: queryKey, fetcher, initialData });
+      seen.push({
+        data: query.data,
+        error: query.error,
+        loading: query.loading,
+        updatedAt: query.updatedAt,
+      });
+      return null;
+    }
+
+    const first = deferred<string>();
+    const second = deferred<string>();
+    fetcher.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { rerender } = render(
+      createElement(Probe, { queryKey: 'task-a', initialData: 'cached-a' }),
+    );
+    expect(seen[0]).toMatchObject({
+      data: 'cached-a', error: null, loading: false, updatedAt: 0,
+    });
+    await act(async () => {
+      first.resolve('task A payload');
+    });
+    expect(seen[seen.length - 1].data).toBe('task A payload');
+    expect(seen[seen.length - 1].updatedAt).toBeGreaterThan(0);
+
+    seen.length = 0;
+    await act(async () => {
+      rerender(createElement(Probe, { queryKey: 'task-b', initialData: 'cached-b' }));
+    });
+    expect(seen[0]).toMatchObject({
+      data: 'cached-b', error: null, loading: false, updatedAt: 0,
+    });
+    expect(seen[0].data).not.toBe('task A payload');
+
+    await act(async () => {
+      second.reject(new Error('task B failed'));
+    });
+    expect(seen[seen.length - 1].data).toBe('cached-b');
+    expect(seen[seen.length - 1].error?.message).toBe('task B failed');
+
+    const third = deferred<string>();
+    fetcher.mockReturnValueOnce(third.promise);
+    seen.length = 0;
+    await act(async () => {
+      rerender(createElement(Probe, { queryKey: 'task-c', initialData: 'cached-c' }));
+    });
+    expect(seen[0]).toMatchObject({
+      data: 'cached-c', error: null, loading: false, updatedAt: 0,
+    });
+    expect(seen[0].error).toBeNull();
+  });
+
+  it('handles null keys, ABA key switches and late responses that ignore abort signals', async () => {
+    const pending = [
+      deferred<string>(),
+      deferred<string>(),
+      deferred<string>(),
+      deferred<string>(),
+    ];
+    let call = 0;
+    const fetcher = vi.fn<(signal: AbortSignal) => Promise<string>>(() => pending[call++].promise);
+    const { result, rerender } = renderHook(
+      ({ queryKey }: { queryKey: string | null }) => useQuery({ key: queryKey, fetcher }),
+      { initialProps: { queryKey: 'k1' as string | null } },
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(result.current.data).toBeNull();
+
+    rerender({ queryKey: null });
+    expect(result.current).toMatchObject({ data: null, error: null, loading: false, updatedAt: 0 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    rerender({ queryKey: 'k1' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      pending[1].resolve('fresh k1');
+    });
+    expect(result.current.data).toBe('fresh k1');
+
+    rerender({ queryKey: 'k2' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(result.current.data).toBeNull();
+    await act(async () => {
+      pending[0].resolve('late original k1');
+    });
+    expect(result.current.data).toBeNull();
+
+    rerender({ queryKey: 'k1' });
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps the render-time key in mutate so stale callbacks cannot pollute a new key or a null key', () => {
+    const fetcher = vi.fn<(signal: AbortSignal) => Promise<string>>(
+      () => new Promise<string>(() => {}),
+    );
+    const { result, rerender } = renderHook(
+      ({ queryKey, initialData }: { queryKey: string | null; initialData: string | null }) =>
+        useQuery({ key: queryKey, fetcher, initialData }),
+      { initialProps: { queryKey: 'k1' as string | null, initialData: 'init-1' as string | null } },
+    );
+    const staleMutate = result.current.mutate;
+
+    rerender({ queryKey: 'k2', initialData: 'init-2' });
+    act(() => staleMutate('stale from k1'));
+    expect(result.current.data).toBe('init-2');
+
+    act(() => result.current.mutate('fresh k2'));
+    expect(result.current.data).toBe('fresh k2');
+    act(() => staleMutate('stale from k1 again'));
+    expect(result.current.data).toBe('fresh k2');
+
+    rerender({ queryKey: null, initialData: null });
+    act(() => result.current.mutate('dirty null'));
+    expect(result.current.data).toBeNull();
+    rerender({ queryKey: 'k3', initialData: 'init-3' });
+    expect(result.current.data).toBe('init-3');
   });
 
   it('does not let an interval poll abort a request before its timeout error surfaces', async () => {

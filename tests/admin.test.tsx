@@ -1092,6 +1092,61 @@ describe('Tab 3 hardening: settings shapes & notices resilience', () => {
     expect(transitionFrames.every((text) => !text.includes('身份A公告'))).toBe(true);
   });
 
+  it('never paints identity A runtime settings in the first layout frame after authEpoch changes', async () => {
+    const frames: string[] = [];
+    function FrameProbe() {
+      useLayoutEffect(() => {
+        frames.push(document.body.textContent ?? '');
+      });
+      return null;
+    }
+    const { fetchMock } = configHost();
+    const original = fetchMock.getMockImplementation()!;
+    let settingsCalls = 0;
+    fetchMock.mockImplementation((input, init) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname === '/api/admin/settings') {
+        settingsCalls += 1;
+        if (settingsCalls === 1) return original(input, init);
+        /* Identity B stays pending so only transition frames are observed. */
+        return new Promise<Response>(() => {});
+      }
+      return original(input, init);
+    });
+    function Harness() {
+      const { setToken } = useSession();
+      return (
+        <>
+          <button type="button" onClick={() => setToken('next-credential')}>
+            刷新身份
+          </button>
+          <ConfigTab
+            overview={overviewWithoutNotices() as unknown as AdminOverview}
+            overviewReady
+            overviewError={null}
+            onRefreshOverview={() => {}}
+          />
+          <FrameProbe />
+        </>
+      );
+    }
+    render(
+      <SessionProvider>
+        <ToastProvider>
+          <ConfirmProvider>
+            <Harness />
+          </ConfirmProvider>
+        </ToastProvider>
+      </SessionProvider>,
+    );
+    expect(await screen.findByText('允许 Planner 创建任务')).toBeInTheDocument();
+    const before = frames.length;
+    fireEvent.click(screen.getByRole('button', { name: '刷新身份' }));
+    const transitionFrames = frames.slice(before);
+    expect(transitionFrames.length).toBeGreaterThan(0);
+    expect(transitionFrames.every((text) => !text.includes('允许 Planner 创建任务'))).toBe(true);
+  });
+
   it('does not fall back to identity A site notices when identity B fails', async () => {
     let siteCalls = 0;
     configHost({

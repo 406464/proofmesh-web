@@ -33,6 +33,14 @@ export interface QueryResult<T> extends QueryState<T> {
   mutate: (updater: T | ((current: T | null) => T)) => void;
 }
 
+interface KeyedQueryState<T> extends QueryState<T> {
+  key: string | null;
+}
+
+function cleanState<T>(key: string | null, data: T | null): KeyedQueryState<T> {
+  return { key, data, error: null, loading: false, updatedAt: 0 };
+}
+
 export function useQuery<T>({
   key,
   fetcher,
@@ -40,27 +48,28 @@ export function useQuery<T>({
   enabled = true,
   initialData = null,
 }: UseQueryOptions<T>): QueryResult<T> {
-  const [state, setState] = useState<QueryState<T>>({
-    data: initialData,
-    error: null,
-    loading: false,
-    updatedAt: 0,
-  });
+  const [state, setState] = useState<KeyedQueryState<T>>(() => cleanState(key, initialData));
   const [nonce, setNonce] = useState(0);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
   const initialRef = useRef(initialData);
   initialRef.current = initialData;
+  const keyRef = useRef(key);
+  keyRef.current = key;
 
   const active = enabled && key !== null;
 
   // A new request identity starts from a clean slate (never mix two tasks).
+  // The returned payload is derived from the current key below, so the first
+  // render after a key change never exposes the previous key's data even
+  // before this effect commits.
   useEffect(() => {
-    setState({ data: initialRef.current, error: null, loading: false, updatedAt: 0 });
+    setState((prev) => (prev.key === key ? prev : cleanState(key, initialRef.current)));
   }, [key]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || key === null) return;
+    const requestKey = key;
     let controller: AbortController | null = null;
 
     const load = async (supersede = true) => {
@@ -72,20 +81,31 @@ export function useQuery<T>({
       const current = new AbortController();
       controller = current;
       const { signal } = current;
-      setState((prev) => ({ ...prev, loading: true }));
+      setState((prev) => {
+        const base = prev.key === requestKey ? prev : cleanState(requestKey, initialRef.current);
+        return { ...base, loading: true };
+      });
       try {
         const data = await fetcherRef.current(signal);
         // A fetcher can still settle after cancellation if it ignores the signal.
-        if (signal.aborted) return;
-        setState({ data, error: null, loading: false, updatedAt: performance.now() });
+        if (signal.aborted || keyRef.current !== requestKey) return;
+        setState((prev) =>
+          prev.key === requestKey
+            ? { key: requestKey, data, error: null, loading: false, updatedAt: performance.now() }
+            : prev,
+        );
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted || keyRef.current !== requestKey) return;
         if (error instanceof DOMException && error.name === 'AbortError') return;
-        setState((prev) => ({
-          ...prev,
-          loading: false,
-          error: error instanceof Error ? error : new Error(String(error)),
-        }));
+        setState((prev) =>
+          prev.key === requestKey
+            ? {
+                ...prev,
+                loading: false,
+                error: error instanceof Error ? error : new Error(String(error)),
+              }
+            : prev,
+        );
       } finally {
         if (controller === current) controller = null;
       }
@@ -116,14 +136,27 @@ export function useQuery<T>({
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
   const mutate = useCallback((updater: T | ((current: T | null) => T)) => {
-    setState((prev) => ({
-      ...prev,
-      data:
-        typeof updater === 'function'
-          ? (updater as (current: T | null) => T)(prev.data)
-          : updater,
-    }));
-  }, []);
+    if (key === null) return;
+    setState((prev) => {
+      if (keyRef.current !== key) return prev;
+      const base = prev.key === key ? prev : cleanState(key, initialRef.current);
+      return {
+        ...base,
+        data:
+          typeof updater === 'function'
+            ? (updater as (current: T | null) => T)(base.data)
+            : updater,
+      };
+    });
+  }, [key]);
 
-  return { ...state, refresh, mutate };
+  const visible = state.key === key ? state : cleanState(key, initialData);
+  return {
+    data: visible.data,
+    error: visible.error,
+    loading: visible.loading,
+    updatedAt: visible.updatedAt,
+    refresh,
+    mutate,
+  };
 }
