@@ -200,6 +200,8 @@ export default function App() {
         <Route path="workbench/:taskId" element={<WorkbenchPage />} />
         <Route path="projects" element={<ProjectsPage />} />
         <Route path="projects/:projectId" element={<ProjectWorkbenchPage />} />
+        <Route path="projects/:projectId/work/:workId" element={<ProjectWorkbenchPage />} />
+        <Route path="projects/:projectId/deliveries/:deliveryId" element={<ProjectWorkbenchPage />} />
           <Route path="patrol" element={<PatrolPage />} />
           <Route path="tasks" element={<Navigate to="/workbench" replace />} />
           <Route path="tasks/:taskId" element={<TaskAliasRedirect />} />

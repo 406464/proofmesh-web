@@ -33,7 +33,7 @@ describe('contract checks', () => {
     const { calls } = mockHost({
       '/api/health': { body: health('tester') },
       '/api/v4/projects': {
-        body: { items: [{ owner_id: 'Plan', project_id: 'sample', title: 'Synthetic' }], next_after: null },
+        body: { items: [{ owner_id: 'Plan', project_id: 'sample', title: 'Synthetic', visibility: 'public' }], next_after: null },
       },
     });
     render(
@@ -53,8 +53,8 @@ describe('contract checks', () => {
 
   it('reads member projects, pages and inspects one without calling closeout', async () => {
     window.__PROOFMESH_CONFIG__ = { bootstrap: snapshot('tester', true) };
-    const first = { project_id: 'sample', owner_id: 'Plan', title: 'Synthetic' };
-    const second = { ...first, project_id: 'z', title: 'Second' };
+    const first = { project_id: 'sample', owner_id: 'Plan', title: 'Synthetic', visibility: 'public' };
+    const second = { ...first, project_id: 'z', title: 'Second', visibility: 'private' };
     const { calls } = mockHost({
       '/api/health': { body: health('tester') },
       '/api/site-notices': { body: { notices: [] } },
@@ -63,6 +63,8 @@ describe('contract checks', () => {
       '/api/v4/projects/sample': {
         body: { ...first, benches: [{ bench_id: 'demo', manifest_version: '1', enabled: true }] },
       },
+      '/api/v4/projects/sample/work': { body: { items: [], next_after: null } },
+      '/api/v4/projects/sample/deliveries': { body: { items: [], next_after: null } },
       '/api/v4/projects/sample/work?claimable=true&limit=4': { body: { items: [], next_after: null } },
       '/api/v4/projects/sample/deliveries?pending=true&limit=4': { body: { items: [], next_after: null } },
     });
@@ -96,39 +98,41 @@ describe('contract checks', () => {
     expect(screen.queryByText('当前没有可见的研究项目')).toBeNull();
   });
 
-  it('keeps retry visible while a health poll is pending', async () => {
+  it('keeps the retry button visible while a catalogue retry is in flight', async () => {
     window.__PROOFMESH_CONFIG__ = { bootstrap: snapshot('tester', true) };
-    vi.useFakeTimers();
-    const requests: string[] = [];
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        requests.push(String(input));
-        return new Promise<Response>((_, reject) =>
-          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))),
-        );
-      }),
-    );
-    await act(async () => {
-      render(
-        <MemoryRouter>
-          <SessionProvider>
-            <ProjectsPage />
-          </SessionProvider>
-        </MemoryRouter>,
+    let catalogueCalls = 0;
+    const { fetchMock } = mockHost({
+      '/api/health': { body: health('tester') },
+      '/api/site-notices': { body: { notices: [] } },
+    });
+    const normal = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (!path.endsWith('/api/v4/projects')) return normal(input, init);
+      catalogueCalls += 1;
+      if (catalogueCalls <= 3) return Promise.resolve(Response.json({ error: 'temporarily unavailable' }, { status: 503 }));
+      return new Promise<Response>((_, reject) =>
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))),
       );
     });
-    const visible = () => !!screen.queryByRole('button', { name: '重新读取' });
-    const states: boolean[] = [];
-    for (const ms of [8000, 7000, 8000]) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(ms);
-      });
-      states.push(visible());
-    }
-    expect(requests).toEqual(['/api/health', '/api/health']);
-    expect(states).toEqual([true, true, true]);
+    render(
+      <MemoryRouter>
+        <SessionProvider>
+          <ProjectsPage />
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('项目服务暂不可用');
+    const retry = screen.getByRole('button', { name: '重新读取' });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(catalogueCalls).toBeGreaterThanOrEqual(4));
+    expect(screen.getByRole('button', { name: '重新读取' })).toBeDisabled();
+    expect(screen.getByText('正在重试…')).toBeVisible();
+    expect(screen.getByRole('alert')).toBeVisible();
   });
+
   it('preserves task list on detail to detail navigation', async () => {
     window.__PROOFMESH_CONFIG__ = { bootstrap: snapshot('tester', true) };
     const urls: string[] = [];
