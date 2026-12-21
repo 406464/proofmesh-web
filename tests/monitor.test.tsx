@@ -79,6 +79,54 @@ afterEach(() => {
 });
 
 describe('monitor page', () => {
+  it('treats an empty verifier compatibility projection as unknown, not zero online', async () => {
+    const snapshot = sampleSnapshot();
+    snapshot.online!.verifiers = {
+      ...snapshot.online!.verifiers!,
+      total_workers: 0,
+      online_workers: 0,
+    };
+    mockHost(anonymousHost({ body: snapshot }));
+    renderMonitor();
+
+    const verifiers = await screen.findByRole('region', { name: '验证集群' });
+    expect(within(verifiers).getByText('在线 Worker').parentElement).toHaveTextContent('—');
+    expect(within(verifiers).getByText('旧接口返回空池，无法据此判断独立 Verifier 在线数。')).toBeInTheDocument();
+    expect(within(verifiers).queryByText('各验证档位')).toBeNull();
+  });
+
+  it('explains the empty public model pool without requesting member data', async () => {
+    const snapshot = sampleSnapshot();
+    snapshot.online!.verifiers = { ...snapshot.online!.verifiers!, total_workers: 0, online_workers: 0, busy_slots: 0, total_slots: 0 };
+    const { calls } = mockHost(anonymousHost({ body: snapshot }));
+    renderMonitorIsolated('/monitor?tab=models');
+    const panel = within(await screen.findByRole('region', { name: '验证集群健康摘要' }));
+    expect(await panel.findByText(/旧接口返回空池/)).toBeVisible();
+    expect(panel.getByText('在线节点').parentElement).toHaveTextContent('—');
+    expect(panel.getByText('槽位占用').parentElement).toHaveTextContent('—');
+    expect(calls.some(({ path }) => path === '/api/verifiers')).toBe(false);
+  });
+
+  it('keeps a reported zero online when the pool has registered workers', async () => {
+    const snapshot = sampleSnapshot();
+    snapshot.online!.verifiers = { ...snapshot.online!.verifiers!, total_workers: 3, online_workers: 0 };
+    mockHost(anonymousHost({ body: snapshot }));
+    renderMonitor();
+    const region = await screen.findByRole('region', { name: '验证集群' });
+    expect(within(region).getByText('在线 Worker').parentElement).toHaveTextContent(/0.*已登记 3/);
+  });
+
+  it('explains the signed-in compatibility pool without inferring an online count', async () => {
+    mockHost(authenticatedHost({ body: sampleSnapshot() }, {
+      '/api/models/tiers': { body: { tiers: {}, labels: {} } },
+      '/api/dispatch/queue?model_id=unknown': { body: { queue: [] } },
+      '/api/verifiers': { body: { workers: [], jobs: {} } },
+    }));
+    renderMonitorIsolated('/monitor?tab=models');
+    expect(await screen.findByText(/旧接口返回空池/)).toBeVisible();
+    expect(screen.queryByText('共 0 个')).toBeNull();
+  });
+
   it('avoids placeholder worker counts and pool requests after verifier retirement', async () => {
     const { calls } = mockHost(authenticatedHost({ body: sampleSnapshot() }, {
       'GET /api/web/bootstrap': {

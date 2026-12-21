@@ -120,7 +120,7 @@ describe('public read-only project browsing (#878)', () => {
     const deliveryLink = await deliveries.findByRole('link', { name: 'probe-02 · 版本 1' });
     expect(deliveryLink).toHaveAttribute('href', '/projects/sample/deliveries/delivery-01');
     expect(deliveries.getAllByText('待复核').length).toBeGreaterThan(0);
-    expect(deliveries.getByText('数值证据 · 尚未验证')).toBeInTheDocument();
+    expect(deliveries.getByText('数值证据 · 未获可信确认')).toBeInTheDocument();
 
     expect(screen.queryByRole('region', { name: '可认领工作' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '待复核交付' })).not.toBeInTheDocument();
@@ -142,7 +142,7 @@ describe('public read-only project browsing (#878)', () => {
     expect(article.getByText('hypothesis_probe')).toBeInTheDocument();
     expect(article.getByText('parity-725 · 清单 0.1.0')).toBeInTheDocument();
     expect(article.getByText('开放')).toBeInTheDocument();
-    expect(article.getByText('尚未验证')).toBeInTheDocument();
+    expect(article.getByText('未获可信确认')).toBeInTheDocument();
     expect(article.getByText('work.created')).toBeInTheDocument();
     expect(article.getByText(/执行者 Plan/)).toBeInTheDocument();
     expect(article.getByText(/版本 1 · 轮次 0/)).toBeInTheDocument();
@@ -170,11 +170,28 @@ describe('public read-only project browsing (#878)', () => {
     );
     expect(article.getByText('bob')).toBeInTheDocument();
     expect(article.getByText('数值证据')).toBeInTheDocument();
-    expect(article.getByText('尚未验证')).toBeInTheDocument();
+    expect(article.getByText('未获可信确认')).toBeInTheDocument();
     expect(article.getByText('报告原文')).toBeInTheDocument();
     expect(articleEl).toHaveTextContent('样本间距复查报告');
     expect(screen.queryByRole('button', { name: /提交|复核|认领/ })).not.toBeInTheDocument();
     expect(calls.some((call) => call.path === '/api/v4/projects/sample/deliveries/delivery-01')).toBe(true);
+  });
+
+  it('explains a trusted delivery verdict independently of pending human review', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: anonymousBootstrap };
+    mockHost(projectsRoutes({
+      'GET /api/v4/projects/sample/deliveries/delivery-01': {
+        body: { ...deliveryDetail, review_status: 'pending', verification_status: 'verified' },
+      },
+    }));
+    renderAt('/projects/sample/deliveries/delivery-01');
+    const article = within(await screen.findByLabelText('交付详情'));
+    expect(article.getByText('可信验证通过')).toBeVisible();
+    expect(article.getAllByText('待复核').length).toBeGreaterThan(0);
+    fireEvent.click(article.getByText('验证状态说明'));
+    for (const status of ['pending', 'completed + verified', 'completed + unverified', 'exhausted', 'infra_fault', 'untrusted']) {
+      expect(article.getByText(status)).toBeVisible();
+    }
   });
 
   it('lets a signed-in but unbound GitHub account browse and offers member binding', async () => {

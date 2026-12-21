@@ -13,7 +13,7 @@ React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Ho
 | `/projects`、`/projects/:projectId` | v4 研究项目：匿名访客与未绑定 GitHub 账号可直接只读浏览公开项目、工单与交付记录（`visibility` 徽章）；已绑定规划成员可在弹窗内新建项目并选择 `private`（默认）/ `public`；写操作仅限项目内具名成员 |
 | `/projects/:projectId/work/:workId`、`/projects/:projectId/deliveries/:deliveryId` | 公开工单详情（状态、规格、事件）与交付详情（报告原文、摘要、复核状态）；私有项目对非成员统一返回 404 |
 | `/workbench`、`/workbench/:taskId` | 证明工作台：任务目录与创建、证明树（视觉缩进封顶 4 级，兼容深度 ≥ 8 树）、节点详检与 6 项操控、合并证明、笔记与公告（Markdown/LaTeX 预览）、提案与策略、探索工单采纳、MCP 草稿验证、工具库检索 |
-| `/join`、`/join/form` | 接入指南：一键安装与制品校验、容器化 Verifier 节点注册（`worker enroll` + `deploy/verifier/.env`）、邀请码兑换（`#invite?code=`）、官方社群 |
+| `/join`、`/join/form` | 接入指南：一键安装与制品校验、通过 v3 安装器和 GitHub 设备授权接入独立草稿 Verifier 节点、邀请码兑换（`#invite?code=`）、官方社群 |
 | `/auth/github/account`、`/account` | 个人中心（GitHub OAuth 落地 `#welcome` 与成员令牌双模式）：账号摘要、积分来源、并行 Agent 控制与撤销、设备撤销、旧令牌防回显绑定与邀请加入 |
 | `/admin` | 管理员控制台（`?tab=overview\|access\|config\|verifiers\|github\|goldbach`，具名管理员和 Host 管理令牌可见）：运维与维护模式、邀请/令牌治理、公告与乐观锁配置、验证节点健康与冷静期、GitHub 团队审批、Goldbach 同步目录 |
 

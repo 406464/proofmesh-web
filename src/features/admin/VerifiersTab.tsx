@@ -20,6 +20,7 @@ import type {
 } from '@/api/types';
 import { Badge, DataTable, Modal, useToast, type DataColumn } from '@/components/ui';
 import { formatInteger } from '@/core/format';
+import { EMPTY_VERIFIER_POOL_HINT } from '@/core/verifierPool';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
 import {
@@ -405,9 +406,9 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
             <dt>在线 / 总节点</dt>
             <dd>
               <span className="stat-value">
-                {formatInteger(onlineCount)} / {formatInteger(workers.length)}
+                {workers.length ? `${formatInteger(onlineCount)} / ${formatInteger(workers.length)}` : '—'}
               </span>
-              <small>冷静期 {formatInteger(coolingCount)} 个</small>
+              {workers.length > 0 && <small>冷静期 {formatInteger(coolingCount)} 个</small>}
             </dd>
           </div>
           <div className="stat">
@@ -448,8 +449,8 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
               searchable
               searchPlaceholder="按节点名或成员筛选…"
               searchText={(row) => `${row.worker_id} ${row.member_id ?? ''} ${row.status} ${row.backend}`}
-              loading={verifiersQuery.loading && !verifiersQuery.data && !overview}
-              empty="暂无已登记验证节点"
+              loading={verifiersQuery.loading && !verifiersQuery.data && workers.length === 0}
+              empty={workers.length === 0 ? EMPTY_VERIFIER_POOL_HINT : undefined}
               pageSize={20}
             />
           )}

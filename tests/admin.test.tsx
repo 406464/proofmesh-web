@@ -1392,6 +1392,21 @@ describe('Tab 4: Verifiers & health events', () => {
     expect(calls.some(({ path }) => path.includes('/verifiers'))).toBe(false);
   });
 
+  it.each(['overview', 'verifiers'])('does not infer independent verifier counts from an empty pool on %s', async (tab) => {
+    const overview = sampleOverview();
+    mockHost(adminBaseRoutes({
+      '/api/admin/overview': { body: { ...overview, live: {
+        ...overview.live, workers: [], online: { verifiers: { total_workers: 0, online_workers: 0 } },
+      } } },
+      '/api/verifiers': { body: { workers: [], jobs: {} } },
+      '/api/admin/verifiers/health-events': { body: { events: [] } },
+    }));
+    renderAdmin(`/admin?tab=${tab}`);
+    expect(await screen.findByText(/旧接口返回空池/)).toBeVisible();
+    if (tab === 'verifiers') expect(screen.getByText('在线 / 总节点').parentElement).toHaveTextContent('—');
+    else expect(screen.queryByText(/· V 0/)).toBeNull();
+  });
+
   it('renders verifiers pool, health events stream, and applies/lifts cooldown via Modal', async () => {
     const { calls } = mockHost(
       adminBaseRoutes({
@@ -1457,6 +1472,13 @@ describe('Tab 4: Verifiers & health events', () => {
     expect(await within(workersTable).findByText('16C · 64 GiB')).toBeInTheDocument();
     expect(within(workersTable).getByText('worker-01')).toBeInTheDocument();
     expect(within(workersTable).queryByText(/限额 0/)).not.toBeInTheDocument();
+
+    const filter = screen.getByRole('searchbox', { name: '按节点名或成员筛选…' });
+    fireEvent.change(filter, { target: { value: 'no-such-worker' } });
+    expect(await within(workersTable).findByText('没有匹配的结果')).toBeVisible();
+    expect(within(workersTable).queryByText(/旧接口返回空池/)).toBeNull();
+    fireEvent.change(filter, { target: { value: '' } });
+
 
     const eventsTable = screen.getByRole('region', { name: '验证节点健康事件' });
     expect(await within(eventsTable).findByText('toolchain drift')).toBeInTheDocument();

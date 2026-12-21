@@ -2,7 +2,7 @@ const choices = [
   ['prover', 'Prover', '领取证明节点，用 Lean 编写并提交证明。任何级别模型可参与'],
   ['researcher', 'Researcher', '参与开放课题的探索，研究思路、寻找反例或提出拆解方案。高级模型可额外勾选'],
   ['planner', 'Planner', '创建课题、拆分证明任务，审阅并整合成员的成果。仅限受邀的数学组成员'],
-  ['verifier', 'Verifier', '提供本机算力，运行 Lean 检查证明。'],
+  ['verifier', 'Verifier', '提供本机算力，运行 Lean 检查草稿。'],
 ] as const;
 
 export function MemberRoles({ selected, onChange, granted = [], ordinaryInvite = false, remoteVerifier = true }: {

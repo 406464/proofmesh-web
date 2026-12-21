@@ -1,4 +1,4 @@
-/* Installer & Verifier command builders for the Join page.
+/* Installer command builders for the Join page.
  *
  * Every Host path comes strictly from `@/api/endpoints` (`paths.*`), and every
  * origin embedded in a copyable shell command is validated by `safeInstallerOrigin`.
@@ -120,24 +120,4 @@ export function extractBundleInfo(manifest: ClientBundleManifest | null | undefi
   }
 
   return { version, sha256, sizeBytes };
-}
-
-/* --------------------- Verifier onboarding (client#27) -------------------- */
-
-export const DEFAULT_VERIFIER_NAME = 'proofmesh-verifier';
-export const VERIFIER_ENV_PATH = 'deploy/verifier/.env';
-export const VERIFIER_CHMOD_COMMAND = `chmod 600 ${VERIFIER_ENV_PATH}`;
-export const VERIFIER_COMPOSE_COMMAND = 'docker compose up -d && docker compose ps';
-
-export function verifierEnrollCommand(origin: string, workerName = DEFAULT_VERIFIER_NAME): string {
-  return `proofmesh-client worker enroll --host ${quotePosixUrl(origin)} --name ${workerName} --role draft_verifier --token-out token.txt`;
-}
-
-export function verifierEnvTemplate(origin: string): string {
-  return [
-    `PM_VERIFY_URL=${origin}`,
-    'PM_VERIFY_WORKER_TOKEN=<粘贴 token.txt 中的令牌>',
-    `PM_VERIFY_WORKER_ID=${DEFAULT_VERIFIER_NAME}`,
-    'PM_VERIFY_LEAN_MEMORY_MB=8192',
-  ].join('\n');
 }

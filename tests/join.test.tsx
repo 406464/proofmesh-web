@@ -9,8 +9,6 @@ import {
   installCommand,
   installerChannel,
   safeInstallerOrigin,
-  verifierEnrollCommand,
-  verifierEnvTemplate,
 } from '../src/features/join/install';
 import { buildRedeemRoles, isValidMemberId, parseInviteLocation } from '../src/features/join/invite';
 import { JoinPage } from '../src/pages/JoinPage';
@@ -197,37 +195,51 @@ describe('join page — Verifier node onboarding', () => {
     expect(screen.getByText(/身份为 verifier，使用 Host 返回的成员 ID/)).toHaveTextContent('仅选 Verifier 无需 MCP');
   });
 
-  it('displays worker enroll, 0600 deploy/verifier/.env, docker compose and warns against legacy install.sh', async () => {
-    mockHost(defaultHost());
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  it.each([
+    ['https://host.proofmesh.test', false],
+    ['http://localhost:5173', true],
+  ])('keeps ordinary installation available when Verifier is unavailable at %s', async (installer_origin, remote_verifier) => {
+    mockHost(defaultHost({
+      'GET /api/web/bootstrap': { body: { github_enabled: true, installer_origin, remote_verifier, github_device_pat: true } },
+      '/client-bundle.json': { body: { ...BUNDLE_MANIFEST, client_version: '3.0.0' } },
+    }));
+    renderJoin();
+    const wizard = screen.getByRole('region', { name: '一键接入向导' });
+    expect(await within(wizard).findByRole('checkbox', { name: /Verifier/ })).toBeDisabled();
+    expect(within(wizard).getByRole('checkbox', { name: /Prover/ })).toBeEnabled();
+    expect(screen.getByRole('region', { name: '独立 Verifier 节点' })).not.toHaveTextContent('选择 4');
+  });
 
+  it.each([['v2/unconfirmed', false], ['v3 ready', true]])('shows safe shared verifier guidance in %s mode', async (_label, isV3) => {
+    if (isV3) {
+      vi.stubEnv('VITE_API_BASE', 'https://proofmesh.goldbach.tech');
+      vi.stubEnv('VITE_PROOFMESH_INSTALLER_CHANNEL', 'v3-dist');
+    }
+    const manifest = isV3 ? { ...BUNDLE_MANIFEST, client_version: '3.0.0' } : BUNDLE_MANIFEST;
+    mockHost(defaultHost({
+      'GET /api/web/bootstrap': { body: { github_enabled: true, installer_origin: isV3 ? 'https://raw.githubusercontent.com/ProofMesh-org/proofmesh-client/v3-dist' : 'https://host.proofmesh.test' } },
+      '/client-bundle.json': { body: manifest },
+    }));
     renderJoin('/join');
-
-    const verifierSection = await screen.findByRole('region', { name: 'Verifier 节点接入' });
-    expect(verifierSection).toHaveTextContent('纯 Verifier 节点无需运行旧版 install.sh 脚本。');
-
-    const expectedEnroll =
-      'proofmesh-client worker enroll --host https://host.proofmesh.test --name proofmesh-verifier --role draft_verifier --token-out token.txt';
-    expect(await within(verifierSection).findByText(expectedEnroll)).toBeInTheDocument();
-    expect(within(verifierSection).getByText('权限 0600')).toBeInTheDocument();
-    expect(within(verifierSection).getByRole('link', { name: 'deploy/verifier' })).toHaveAttribute(
-      'href', 'https://github.com/ProofMesh-org/ProofMesh/tree/dev/deploy/verifier',
-    );
-    expect(within(verifierSection).getByText('chmod 600 deploy/verifier/.env')).toBeInTheDocument();
-    const envBlock = verifierSection.querySelector('.code-block pre code');
-    expect(envBlock?.textContent).toContain('PM_VERIFY_WORKER_TOKEN=');
-    expect(envBlock?.textContent).toContain('PM_VERIFY_URL=https://host.proofmesh.test');
-    expect(envBlock?.textContent).toContain('PM_VERIFY_WORKER_ID=proofmesh-verifier');
-    expect(envBlock?.textContent).toContain('PM_VERIFY_LEAN_MEMORY_MB=8192');
-    expect(envBlock?.textContent).not.toContain('PROOFMESH_TOKEN=');
-    expect(envBlock?.textContent).not.toContain('PROOFMESH_WORKER_FLAGS');
-    expect(within(verifierSection).getByText('docker compose up -d && docker compose ps')).toBeInTheDocument();
-
-    await act(async () => {
-      fireEvent.click(within(verifierSection).getByRole('button', { name: '复制Verifier 注册命令' }));
-    });
-    expect(writeText).toHaveBeenCalledWith(expectedEnroll);
+    const section = screen.getByRole('region', { name: '独立 Verifier 节点' });
+    if (isV3) await within(section).findByText(/选择 4/);
+    else await screen.findByText('v2.15.0');
+    expect(section).toHaveTextContent('Lean 4.36.0');
+    expect(section).toHaveTextContent('PM_VERIFY_LEAN_MEMORY_MB');
+    expect(within(section).getAllByText('draft_verifier')).toHaveLength(1);
+    for (const phrase of ['GitHub 设备授权', 'draft_verifier', 'Docker Compose v2', 'Mathlib', '8 GiB（8192 MiB）', 'HTTPS', '2.17', 'infra_fault', '不受信任的草稿', '不签署或提交', 'pm-verifier-server']) {
+      expect(section).toHaveTextContent(phrase);
+    }
+    expect(section).not.toHaveTextContent(/worker enroll|token\.txt|PM_VERIFY_WORKER_TOKEN|docker compose up -d|deploy\/verifier|集群监控/);
+    if (isV3) {
+      expect(section).toHaveTextContent('选择 4');
+    } else {
+      expect(section).toHaveTextContent('v3 安装器和独立草稿服务');
+      expect(within(section).getByRole('link', { name: '查看官方独立验证节点说明' })).toHaveAttribute(
+        'href', 'https://github.com/ProofMesh-org/proofmesh-client#独立验证节点verifier',
+      );
+      expect(section).not.toHaveTextContent('选择 4');
+    }
   });
 });
 
@@ -341,7 +353,7 @@ describe('join page — invite redemption', () => {
     }));
     renderJoin('/join#invite?code=pmi_retry01&scope=prover');
     expect(await screen.findByText(/读取加入方式失败/)).toBeInTheDocument();
-    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01');
+    await waitFor(() => expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01'));
     expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
@@ -366,7 +378,7 @@ describe('join page — invite redemption', () => {
     }));
     renderJoin('/join#invite?code=pmi_legacy01&scope=prover');
     expect(await screen.findByText(/读取加入方式失败/)).toBeInTheDocument();
-    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_legacy01');
+    await waitFor(() => expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_legacy01'));
 
     fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
     expect(await screen.findByText(/当前 GitHub 账号已绑定成员/)).toBeInTheDocument();
@@ -482,19 +494,13 @@ describe('join pure helpers', () => {
     ).toEqual(['prover']);
   });
 
-  it('validates installer origin, bundle manifest and verifier commands', () => {
+  it('validates installer origin, bundle manifest and platform commands', () => {
     expect(safeInstallerOrigin('https://proofmesh.goldbach.tech/')).toBe('https://proofmesh.goldbach.tech');
     expect(safeInstallerOrigin('http://localhost:4173')).toBe('http://localhost:4173');
     expect(safeInstallerOrigin('http://host.example')).toBeNull();
     expect(safeInstallerOrigin('https://host.example/x; rm -rf ~')).toBeNull();
     expect(installCommand('windows', 'https://h.example')).toBe('irm https://h.example/install.ps1 | iex');
     expect(installCommand('linux', 'https://h.example')).toBe('curl -fsSL https://h.example/install.sh | sh');
-    expect(verifierEnrollCommand('https://h.example')).toBe(
-      'proofmesh-client worker enroll --host https://h.example --name proofmesh-verifier --role draft_verifier --token-out token.txt',
-    );
-    expect(verifierEnvTemplate('https://h.example')).toContain('PM_VERIFY_URL=https://h.example');
-    expect(verifierEnvTemplate('https://h.example')).toContain('PM_VERIFY_WORKER_TOKEN=');
-    expect(verifierEnvTemplate('https://h.example')).toContain('PM_VERIFY_LEAN_MEMORY_MB=8192');
     expect(extractBundleInfo(BUNDLE_MANIFEST)).toEqual({
       version: '2.15.0',
       sha256: BUNDLE_MANIFEST.files['client.pyz'].sha256,
