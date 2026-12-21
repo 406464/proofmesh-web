@@ -2730,3 +2730,88 @@ main:focus {
 .pass-rate-good {
   color: var(--pass-rate-good);
 }
+
+/* Header navigation: keep the brand/actions row separate from a scrollable
+ * navigation rail. The navigation grew past the old flex row when the project
+ * links were added; letting flex-wrap pick one orphan link ("管理") and letting
+ * the account actions shrink caused wrapped menus and truncated login names. */
+.site-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'brand actions'
+    'nav nav';
+  align-items: center;
+  gap: 10px 20px;
+  padding-block: 16px 12px;
+}
+
+.site-header .brand {
+  grid-area: brand;
+  min-width: 0;
+  justify-self: start;
+}
+
+.site-nav {
+  grid-area: nav;
+  min-width: 0;
+  max-width: 100%;
+  justify-self: start;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 4px;
+  gap: 2px;
+  scrollbar-width: none;
+}
+
+.site-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.site-nav a {
+  flex: 0 0 auto;
+}
+
+.header-actions {
+  grid-area: actions;
+  min-width: 0;
+  margin-left: 0;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.account-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.account-chip .text-button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.account-name {
+  max-width: 16em;
+}
+
+/* On narrow phones, give the actions their own row instead of squeezing the
+ * account name or wrapping "退出" vertically. */
+@media (max-width: 520px) {
+  .site-header {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'brand'
+      'actions'
+      'nav';
+    gap: 8px;
+    padding-block: 14px 10px;
+  }
+
+  .header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
