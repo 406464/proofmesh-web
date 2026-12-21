@@ -6,7 +6,7 @@
 
 import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { POLL_INTERVAL_MS } from '@/api/config';
+import { hasVerifierPool, POLL_INTERVAL_MS } from '@/api/config';
 import { paths, reads } from '@/api/endpoints';
 import type { AdminOverview } from '@/api/types';
 import { GithubMark } from '@/components/icons';
@@ -14,7 +14,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Badge, SubTabs, TabFallback, subTabPanelProps, type SubTab } from '@/components/ui';
 import { formatClock } from '@/core/format';
 import { useQuery } from '@/core/hooks';
-import { useSession } from '@/core/session';
+import { githubBindingState, useSession } from '@/core/session';
 import '@/styles/admin.css';
 
 export type AdminTabId = 'overview' | 'access' | 'config' | 'verifiers' | 'github' | 'goldbach';
@@ -56,7 +56,7 @@ function parseTab(raw: string | null): AdminTabId {
 
 export function AdminPage() {
   const session = useSession();
-  const { bootstrap, bootstrapReady, connected, health, isAdmin, memberId, roles, authEpoch, client, setToken } = session;
+  const { bootstrap, bootstrapReady, connected, health, healthError, isAdmin, memberId, roles, authEpoch, client, setToken } = session;
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = parseTab(searchParams.get('tab'));
 
@@ -69,13 +69,13 @@ export function AdminPage() {
   }, []);
 
   useEffect(() => {
-    if (!connected || health !== null) {
+    if (!connected || health !== null || healthError) {
       setHealthTimedOut(false);
       return;
     }
     const timer = window.setTimeout(() => setHealthTimedOut(true), 1200);
     return () => window.clearTimeout(timer);
-  }, [connected, health, authEpoch]);
+  }, [connected, health, healthError, authEpoch]);
 
   const setActiveTab = (tab: AdminTabId) => {
     setSearchParams((prev) => {
@@ -92,7 +92,8 @@ export function AdminPage() {
     fetcher: (signal) => reads.adminOverview(client, signal),
   });
 
-  const checkingAccess = !bootstrapReady || (connected && health === null && !healthTimedOut);
+  const checkingAccess =
+    !bootstrapReady || (connected && health === null && !healthTimedOut && !healthError);
 
   if (checkingAccess) {
     return (
@@ -113,15 +114,23 @@ export function AdminPage() {
         <div className="page-head admin-head">
           <h1>管理员控制台</h1>
         </div>
-        <AdminAccessGate
-          connected={connected}
-          hasHealth={health !== null}
-          memberId={memberId}
-          roles={roles}
-          githubEnabled={bootstrap.github_enabled}
-          adminCredentialConfigured={bootstrap.admin_credential_configured}
-          onSetToken={setToken}
-        />
+        {!connected && githubBindingState(bootstrap) === 'unbound' ? (
+          <section className="card admin-gate" role="status">
+            <h2>待绑定成员身份</h2>
+            <p>已登录 GitHub。请到个人中心完成绑定，管理功能还需管理员权限。</p>
+            <Link className="button button-small" to="/account">前往个人中心</Link>
+          </section>
+        ) : (
+          <AdminAccessGate
+            connected={connected}
+            hasHealth={health !== null}
+            memberId={memberId}
+            roles={roles}
+            githubEnabled={bootstrap.github_enabled}
+            adminCredentialConfigured={bootstrap.admin_credential_configured}
+            onSetToken={setToken}
+          />
+        )}
       </div>
     );
   }
@@ -195,7 +204,11 @@ export function AdminPage() {
                 onRefreshOverview={overviewQuery.refresh}
               />
             ) : activeTab === 'verifiers' ? (
-              <VerifiersTab overview={overview} onRefreshOverview={overviewQuery.refresh} />
+              hasVerifierPool(bootstrap) ? (
+                <VerifiersTab overview={overview} onRefreshOverview={overviewQuery.refresh} />
+              ) : (
+                <p className="hint">当前站点暂未提供独立验证节点的统计与管理功能。</p>
+              )
             ) : activeTab === 'github' ? (
               <GithubTab
                 overview={overview}

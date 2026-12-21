@@ -20,6 +20,7 @@
  *   dev-verifier  member vera  roles verifier
  *   Tokens minted by POST /api/invites/redeem authenticate too, until revoked.
  * Cookie session: `pm_github_mock=1` = GitHub account `proofsmith` (bound to member bob).
+ * v4 projects: `sample` is public (anonymous/unbound read-only); `hidden` is private to lin.
  *
  * Env switches:
  *   MOCK_HOST=<addr>                    bind address (default 127.0.0.1)
@@ -998,7 +999,8 @@ function adminOverview(me) {
     maintenance: { ...STATE.maintenance },
     config: {
       metacognition: true,
-      reload_status: 'applied',
+      reload_supported: false,
+      reload_status: 'unsupported',
       persistent: true,
       advanced_worker_authorization: true,
       controls: Object.values(STATE.settings),
@@ -1592,6 +1594,322 @@ function getToolkitSearch(ctx) {
 
 /* --------------------------------- tasks -------------------------------- */
 
+/* v4 research projects (migration 0018). `members` is stored privately and
+ * never serialized into a response; anonymous and unbound browser sessions can
+ * read public projects only, while private projects answer 404 outside the
+ * member list. */
+const SAMPLE_MANIFEST = {
+  schema_version: 1,
+  bench_id: 'parity-725',
+  version: '0.1.0',
+  display_name: 'Parity 725',
+  work_kinds: { hypothesis_probe: { label: '假设探针' }, theorem_node: {} },
+  delivery_kinds: { probe_report: { auto_verify_capability: 'numerical_probe' }, theorem_node: {} },
+};
+const HIDDEN_MANIFEST = {
+  schema_version: 1,
+  bench_id: 'lean4-proof',
+  version: '0.2.0',
+  display_name: 'Lean 4',
+  work_kinds: { theorem: {} },
+  delivery_kinds: { theorem_report: {} },
+};
+
+function createProjectState() {
+  const sampleBench = {
+    bench_id: 'parity-725', manifest_version: '0.1.0', enabled: true, revision: 1, manifest: SAMPLE_MANIFEST,
+  };
+  const hiddenBench = {
+    bench_id: 'lean4-proof', manifest_version: '0.2.0', enabled: true, revision: 1, manifest: HIDDEN_MANIFEST,
+  };
+  const sampleWork = [
+    {
+      project_id: 'sample', work_id: 'probe-01', title: '复查样本间距', kind: 'hypothesis_probe',
+      bench_id: 'parity-725', manifest_version: '0.1.0', work_version: 1, lease_epoch: 0,
+      enabled: true, status: 'OPEN', claimable: true, delivery_id: null,
+      source_delivery_id: null, source_version: null, verification_status: 'unverified',
+    },
+    {
+      project_id: 'sample', work_id: 'probe-02', title: '样本间距报告', kind: 'hypothesis_probe',
+      bench_id: 'parity-725', manifest_version: '0.1.0', work_version: 1, lease_epoch: 1,
+      enabled: true, status: 'SUBMITTED', claimable: false, delivery_id: 'delivery-01',
+      source_delivery_id: null, source_version: null, verification_status: 'unverified',
+    },
+  ];
+  const sampleDeliveries = [
+    {
+      project_id: 'sample', delivery_id: 'delivery-01', work_id: 'probe-02', version: 1,
+      bench_id: 'parity-725', manifest_version: '0.1.0', kind: 'probe_report', author_id: 'bob',
+      review_status: 'pending', evidence_level: 'numerical', content_sha256: 'a'.repeat(64),
+      is_current: true, verification_status: 'unverified',
+    },
+  ];
+  const sampleWorkDetails = {
+    'probe-01': {
+      project_id: 'sample', work_id: 'probe-01', work_version: 1,
+      bench_id: 'parity-725', manifest_version: '0.1.0', manifest: SAMPLE_MANIFEST,
+      enabled: true, kind: 'hypothesis_probe', title: '复查样本间距',
+      spec: { hypothesis: '样本间距在小 N 下稳定', samples: [16, 32] },
+      verification_status: 'unverified', lease_epoch: 0, status: 'OPEN',
+      holder_id: null, expires_at: null, delivery_id: null, source: null,
+      events: [
+        { event_id: 1, event_kind: 'work.created', actor_id: 'Plan', work_version: 1, lease_epoch: 0, delivery_id: null, created_at: new Date((STARTED - 3600) * 1000).toISOString() },
+      ],
+    },
+    'probe-02': {
+      project_id: 'sample', work_id: 'probe-02', work_version: 1,
+      bench_id: 'parity-725', manifest_version: '0.1.0', manifest: SAMPLE_MANIFEST,
+      enabled: true, kind: 'hypothesis_probe', title: '样本间距报告',
+      spec: { hypothesis: '样本间距在小 N 下稳定', samples: [32, 64] },
+      verification_status: 'unverified', lease_epoch: 1, status: 'SUBMITTED',
+      holder_id: null, expires_at: null, delivery_id: 'delivery-01', source: null,
+      events: [
+        { event_id: 1, event_kind: 'work.created', actor_id: 'Plan', work_version: 1, lease_epoch: 0, delivery_id: null, created_at: new Date((STARTED - 3600) * 1000).toISOString() },
+        { event_id: 2, event_kind: 'work.claimed', actor_id: 'bob', work_version: 1, lease_epoch: 1, delivery_id: null, created_at: new Date((STARTED - 1200) * 1000).toISOString() },
+        { event_id: 3, event_kind: 'delivery.submitted', actor_id: 'bob', work_version: 1, lease_epoch: 1, delivery_id: 'delivery-01', created_at: new Date((STARTED - 600) * 1000).toISOString() },
+      ],
+    },
+  };
+  const sampleDeliveryDetails = {
+    'delivery-01': {
+      project_id: 'sample', work_id: 'probe-02', bench_id: 'parity-725', manifest_version: '0.1.0',
+      verification_status: 'unverified', delivery_id: 'delivery-01', version: 1, author_id: 'bob',
+      request_id: 'req-sample-1', lease_epoch: 1, kind: 'probe_report',
+      input_fingerprint: 'sha256:' + 'b'.repeat(64), config_sha256: 'c'.repeat(64),
+      content: '# 样本间距复查报告\n\n- 结果：数值探针通过片段校验。\n',
+      content_sha256: 'a'.repeat(64), evidence_level: 'numerical',
+      review_status: 'pending', reviewer_id: null, review_note: null,
+    },
+  };
+
+  const hiddenWork = [
+    {
+      project_id: 'hidden', work_id: 'hidden-01', title: '私有定理', kind: 'theorem',
+      bench_id: 'lean4-proof', manifest_version: '0.2.0', work_version: 1, lease_epoch: 0,
+      enabled: true, status: 'OPEN', claimable: true, delivery_id: null,
+      source_delivery_id: null, source_version: null, verification_status: 'unverified',
+    },
+  ];
+  const hiddenDeliveries = [
+    {
+      project_id: 'hidden', delivery_id: 'hidden-d-01', work_id: 'hidden-01', version: 1,
+      bench_id: 'lean4-proof', manifest_version: '0.2.0', kind: 'theorem_report', author_id: 'lin',
+      review_status: 'accepted', evidence_level: 'observation', content_sha256: 'd'.repeat(64),
+      is_current: true, verification_status: 'unverified',
+    },
+  ];
+  const hiddenWorkDetails = {
+    'hidden-01': {
+      project_id: 'hidden', work_id: 'hidden-01', work_version: 1,
+      bench_id: 'lean4-proof', manifest_version: '0.2.0', manifest: HIDDEN_MANIFEST,
+      enabled: true, kind: 'theorem', title: '私有定理',
+      spec: { statement: 'private lemma' }, verification_status: 'unverified', lease_epoch: 0,
+      status: 'OPEN', holder_id: null, expires_at: null, delivery_id: null, source: null,
+      events: [],
+    },
+  };
+  const hiddenDeliveryDetails = {
+    'hidden-d-01': {
+      project_id: 'hidden', work_id: 'hidden-01', bench_id: 'lean4-proof', manifest_version: '0.2.0',
+      verification_status: 'unverified', delivery_id: 'hidden-d-01', version: 1, author_id: 'lin',
+      request_id: 'req-hidden-1', lease_epoch: 1, kind: 'theorem_report',
+      input_fingerprint: 'sha256:' + 'e'.repeat(64), config_sha256: 'f'.repeat(64),
+      content: 'private report body', content_sha256: 'd'.repeat(64), evidence_level: 'observation',
+      review_status: 'accepted', reviewer_id: 'lin', review_note: 'accepted',
+    },
+  };
+
+  return {
+    projects: [
+      {
+        project_id: 'sample', owner_id: 'Plan', title: 'Synthetic', visibility: 'public',
+        members: ['bob'], benches: [sampleBench], work: sampleWork, deliveries: sampleDeliveries,
+        workDetails: sampleWorkDetails, deliveryDetails: sampleDeliveryDetails,
+      },
+      {
+        project_id: 'hidden', owner_id: 'lin', title: 'Hidden Lab', visibility: 'private',
+        members: ['lin'], benches: [hiddenBench], work: hiddenWork, deliveries: hiddenDeliveries,
+        workDetails: hiddenWorkDetails, deliveryDetails: hiddenDeliveryDetails,
+      },
+    ],
+  };
+}
+
+const PROJECT_STATE = createProjectState();
+const PROJECT_READ_HEADERS = { Vary: 'Authorization, Cookie' };
+
+function publicProject(project) {
+  return {
+    project_id: project.project_id, owner_id: project.owner_id,
+    title: project.title, visibility: project.visibility,
+  };
+}
+
+function checkProjectMaintenance() {
+  if (STATE.maintenance.enabled) fail(503, 'host_maintenance');
+}
+
+/* v4 read guard: anonymous and unbound cookie sessions are readers; an invalid
+ * bearer token is still 401, verifier-only / Host / pmx_* credentials are 403. */
+function projectReadActor(ctx) {
+  const authorization = ctx.request.headers.authorization || '';
+  if (authorization && !ctx.me) {
+    const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+    if (bearer.startsWith('pmx_')) fail(403, 'research credential restricted to MCP');
+    fail(401, 'invalid or revoked bearer token');
+  }
+  if (!ctx.me) return null;
+  if (isVerifierOnly(ctx.me)) fail(403, 'verifier role restricted to worker endpoints');
+  if (!ctx.me.member_id) fail(403, 'named_member_required');
+  return ctx.me.member_id;
+}
+
+function canReadProject(project, actor) {
+  return project.visibility === 'public'
+    || (actor !== null && (project.owner_id === actor || project.members.includes(actor)));
+}
+
+function visibleProject(ctx, projectId, actor) {
+  const project = PROJECT_STATE.projects.find((item) => item.project_id === projectId);
+  if (!project || !canReadProject(project, actor)) fail(404, 'project_resource_not_found');
+  return project;
+}
+
+function parseProjectLimit(query) {
+  if (query.limit === undefined) return 20;
+  if (!/^([1-9]|[1-4][0-9]|50)$/.test(query.limit)) fail(400, 'invalid limit');
+  return Number(query.limit);
+}
+
+function pageOf(rows, idKey, after, limit) {
+  const sorted = rows.slice().sort((a, b) => (String(a[idKey]) < String(b[idKey]) ? -1 : 1));
+  const filtered = after === undefined ? sorted : sorted.filter((row) => String(row[idKey]) > after);
+  const items = filtered.slice(0, limit);
+  const next = filtered.length > limit ? String(items[items.length - 1][idKey]) : null;
+  return { items, next_after: next };
+}
+
+function projectRouteParts(ctx) {
+  const rest = ctx.path.slice('/api/v4/projects/'.length).split('/');
+  try {
+    return rest.map((part) => decodeURIComponent(part));
+  } catch {
+    fail(400, 'malformed path');
+  }
+}
+
+function getMemberProjects(ctx) {
+  const actor = projectReadActor(ctx);
+  const query = strictQuery(ctx.url, ['after', 'limit']);
+  const limit = parseProjectLimit(query);
+  checkProjectMaintenance();
+  const rows = PROJECT_STATE.projects
+    .filter((project) => canReadProject(project, actor))
+    .map(publicProject);
+  return send(ctx, 200, pageOf(rows, 'project_id', query.after, limit), PROJECT_READ_HEADERS);
+}
+
+function getMemberProject(ctx) {
+  const actor = projectReadActor(ctx);
+  strictQuery(ctx.url, []);
+  checkProjectMaintenance();
+  const project = visibleProject(ctx, projectRouteParts(ctx)[0], actor);
+  return send(ctx, 200, {
+    ...publicProject(project),
+    benches: project.benches.map((bench) => ({
+      bench_id: bench.bench_id, enabled: bench.enabled, revision: bench.revision,
+      manifest_version: bench.manifest_version, manifest: bench.manifest,
+    })),
+  }, PROJECT_READ_HEADERS);
+}
+
+function getMemberCollection(ctx) {
+  const actor = projectReadActor(ctx);
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 2 || !['work', 'deliveries'].includes(parts[1])) fail(404, 'project_route_not_found');
+  const [projectId, name] = parts;
+  const work = name === 'work';
+  const flag = work ? 'claimable' : 'pending';
+  const query = strictQuery(ctx.url, [flag, 'after', 'limit']);
+  const limit = parseProjectLimit(query);
+  const only = query[flag] !== undefined ? parseBoolParam(query[flag], flag) : false;
+  checkProjectMaintenance();
+  const project = visibleProject(ctx, projectId, actor);
+  if (work) {
+    const rows = only ? project.work.filter((item) => item.claimable) : project.work;
+    return send(ctx, 200, pageOf(rows, 'work_id', query.after, limit), PROJECT_READ_HEADERS);
+  }
+  const rows = only
+    ? project.deliveries.filter((item) => item.review_status === 'pending' && item.is_current
+        && project.work.some((w) => w.work_id === item.work_id && w.status === 'SUBMITTED'))
+    : project.deliveries;
+  return send(ctx, 200, pageOf(rows, 'delivery_id', query.after, limit), PROJECT_READ_HEADERS);
+}
+
+function getMemberWorkDetail(ctx) {
+  const actor = projectReadActor(ctx);
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 3 || parts[1] !== 'work') fail(404, 'project_route_not_found');
+  strictQuery(ctx.url, []);
+  checkProjectMaintenance();
+  const project = visibleProject(ctx, parts[0], actor);
+  const detail = project.workDetails[parts[2]];
+  if (!detail) fail(404, 'project_resource_not_found');
+  return send(ctx, 200, detail, PROJECT_READ_HEADERS);
+}
+
+function getMemberDeliveryDetail(ctx) {
+  const actor = projectReadActor(ctx);
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 3 || parts[1] !== 'deliveries') fail(404, 'project_route_not_found');
+  strictQuery(ctx.url, []);
+  checkProjectMaintenance();
+  const project = visibleProject(ctx, parts[0], actor);
+  const detail = project.deliveryDetails[parts[2]];
+  if (!detail) fail(404, 'project_resource_not_found');
+  return send(ctx, 200, detail, PROJECT_READ_HEADERS);
+}
+
+function postMemberProject(ctx) {
+  const authorization = ctx.request.headers.authorization || '';
+  if (!ctx.me) {
+    const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+    if (bearer.startsWith('pmx_')) fail(403, 'research credential restricted to MCP');
+    if (authorization) fail(401, 'invalid or revoked bearer token');
+    fail(401, 'named_member_required');
+  }
+  if (isVerifierOnly(ctx.me)) fail(403, 'verifier role restricted to worker endpoints');
+  if (!ctx.me.member_id) fail(403, 'named_member_required');
+  if (!isPlanner(ctx.me)) fail(403, 'planner role required');
+  if (!STATE.plannerCanCreate.value && !isAdmin(ctx.me)) fail(403, 'planner_creation_disabled');
+  checkProjectMaintenance();
+  rejectUnknown(ctx.body, ['project_id', 'title', 'members', 'visibility']);
+  const projectId = ctx.body.project_id;
+  if (typeof projectId !== 'string' || !ID_RE.test(projectId)) fail(400, 'invalid_project_request');
+  if (typeof ctx.body.title !== 'string' || !ctx.body.title.trim() || Buffer.byteLength(ctx.body.title, 'utf8') > 256) {
+    fail(400, 'invalid_project_request');
+  }
+  const title = ctx.body.title;
+  const visibility = ctx.body.visibility === undefined ? 'private' : ctx.body.visibility;
+  if (visibility !== 'public' && visibility !== 'private') fail(400, 'invalid_project_json');
+  let members = [];
+  if (ctx.body.members !== undefined) {
+    if (!Array.isArray(ctx.body.members)
+      || ctx.body.members.length > 128
+      || !ctx.body.members.every((member) => typeof member === 'string' && MEMBER_ID_RE.test(member))) {
+      fail(400, 'invalid_project_request');
+    }
+    members = [...new Set(ctx.body.members)];
+  }
+  if (PROJECT_STATE.projects.some((project) => project.project_id === projectId)) fail(409, 'project_exists');
+  const owner = ctx.me.member_id;
+  PROJECT_STATE.projects.push({
+    project_id: projectId, owner_id: owner, title, visibility, members,
+    benches: [], work: [], deliveries: [], workDetails: {}, deliveryDetails: {},
+  });
+  return send(ctx, 200, { project_id: projectId, owner_id: owner, visibility });
+}
+
 function getTasks(ctx) {
   const me = requireTasksRead(ctx);
   const query = strictQuery(ctx.url, ['ready_only', 'managed_only']);
@@ -2141,8 +2459,10 @@ function postMaintenance(ctx) {
 
 function postReload(ctx) {
   requireAdmin(ctx);
-  STATE.reloads += 1;
-  return send(ctx, 200, { ok: true, reload_status: 'applied', reloads: STATE.reloads });
+  return send(ctx, 501, {
+    error: 'reload_not_supported',
+    message: 'pm-host does not support hot configuration reload; restart the service to apply environment changes',
+  });
 }
 
 function getInvites(ctx) {
@@ -3037,6 +3357,13 @@ const ROUTES = [
   ['POST', /^\/api\/patrol\/candidates\/review$/, postPatrolReview, { rawBody: true }],
   ['POST', /^\/api\/patrol\/run$/, postPatrolRun, { rawBody: true }],
 
+  ['GET', /^\/api\/v4\/projects$/, getMemberProjects, { public: true }],
+  ['POST', /^\/api\/v4\/projects$/, postMemberProject, { public: true }],
+  ['GET', /^\/api\/v4\/projects\/[^/]+$/, getMemberProject, { public: true }],
+  ['GET', /^\/api\/v4\/projects\/[^/]+\/work$/, getMemberCollection, { public: true }],
+  ['GET', /^\/api\/v4\/projects\/[^/]+\/deliveries$/, getMemberCollection, { public: true }],
+  ['GET', /^\/api\/v4\/projects\/[^/]+\/work\/[^/]+$/, getMemberWorkDetail, { public: true }],
+  ['GET', /^\/api\/v4\/projects\/[^/]+\/deliveries\/[^/]+$/, getMemberDeliveryDetail, { public: true }],
   ['GET', /^\/api\/tasks$/, getTasks],
   ['POST', /^\/api\/tasks$/, (ctx) => createTask(ctx, { catalogue: false })],
   ['GET', /^\/api\/tasks\/([^/]+)$/, getTaskOverview],

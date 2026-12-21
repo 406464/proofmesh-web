@@ -1,9 +1,9 @@
 /* Response and request shapes for the Host API consumed by the web front end.
  *
- * Field semantics follow the Host implementation (ProofMesh `rust/crates/pm-router`
- * + `pm-service`, with the remaining routes proxied to the Python Host) and
- * REPORT.md §5. Every Host payload may carry more fields than declared here;
- * fields that older Hosts or anonymous callers may omit are optional.
+ * Field semantics follow the ProofMesh Rust Host (`rust/crates/pm-router`
+ * + `pm-service`) and REPORT.md §5. Every Host payload may carry more fields
+ * than declared here; fields that older Hosts or anonymous callers may omit
+ * are optional.
  *
  * Privacy: shapes that carry raw `worker_id`, member names or free-text Host
  * messages are documented as such. Public views (landing page, monitor) must
@@ -24,6 +24,7 @@ export interface HostRuntime {
   service?: string;
   version?: string;
   api_mode?: string;
+  capabilities?: string[];
   backend?: string;
   database_backend?: string;
   verifier_mode?: 'local' | 'remote' | string;
@@ -71,7 +72,10 @@ export interface ModelCatalog {
 
 /** Deployment facts, from `GET /api/web/bootstrap` or derived by `resolveBootstrap()`. */
 export interface BootstrapResponse {
+  project_api?: 'v4' | 'legacy';
+  capabilities?: string[];
   github_enabled: boolean;
+  github_device_pat?: boolean;
   github_username: string | null;
   github_bound: boolean;
   /** Origin that serves `/install.sh`, `/install.ps1` and `/client.pyz`, if any. */
@@ -240,6 +244,35 @@ export type SetAgentsBody = { count: number } | { stop: number[] };
 export interface RevokeAgentBody {
   agent_id: string;
   access_id: string | number | null | undefined;
+}
+
+/** `GET /api/me/tokens` & `POST /api/me/tokens/:token_id/revoke` row. */
+export interface MemberPatRecord {
+  token_id: string;
+  token_hint: string;
+  label: string;
+  member_id: string;
+  role: string;
+  roles: string[];
+  created_at: UnixSeconds;
+  expires_at: UnixSeconds | null;
+  revoked_at: UnixSeconds | null;
+  last_used_at: UnixSeconds | null;
+  active: boolean;
+}
+
+/** `POST /api/me/tokens` request body. */
+export interface CreateMemberPatBody {
+  label?: string;
+  roles?: string[];
+  expires_hours?: number;
+}
+
+/** `POST /api/me/tokens` 201 response: record plus the one-time plaintext `pmt_` secret. */
+export interface CreatedMemberPat extends MemberPatRecord {
+  /** Personal access token (`pmt_…`), shown once on creation and never persisted by Web. */
+  token: string;
+  notice?: string;
 }
 
 /* --------------------------------- invites --------------------------------- */
@@ -522,9 +555,20 @@ export interface CreditMember {
   self_reported_tokens: number;
 }
 
-/** `GET /api/tasks/{id}/credits` */
+export interface TaskContributor {
+  contributor: string;
+  model_id: string;
+  model_family: string;
+  harness: string;
+  harness_version: string | null;
+  verified_leaves: number;
+  decompositions: number;
+}
+
+/** `GET /api/tasks/{id}/credits` returns attribution or the older scored rows. */
 export interface TaskCredits {
-  members: CreditMember[];
+  members?: CreditMember[];
+  contributors?: TaskContributor[];
   attribution_markdown: string;
 }
 
@@ -578,8 +622,10 @@ export interface ExplorationOrder {
   direction: string;
   delegated_by: string;
   planner_agent: string;
+  assigned_to?: string | null;
   operator?: string | null;
   agent?: string | null;
+  epoch?: number;
   minutes: number;
   tokens_used: number;
 }
@@ -656,7 +702,10 @@ export interface TaskPolicyBody {
   co_planners?: string[];
   tags?: string[];
   expected_tags?: string[];
-  exploration?: Partial<ExplorationSettings>;
+  catalogue_paused?: boolean;
+  exploration_enabled?: boolean;
+  exploration_active_limit?: number;
+  exploration_draft_limit?: number | null;
 }
 
 /** Policy responses (`/policy`, catalogue policy). */
@@ -875,7 +924,8 @@ export interface GoldbachFocusState {
 
 export interface AdminConfig {
   metacognition?: boolean;
-  reload_status?: 'applied' | 'pending' | 'rejected' | string;
+  reload_supported?: boolean;
+  reload_status?: 'applied' | 'pending' | 'rejected' | 'unsupported' | string;
   persistent?: boolean;
   goldbach_focus: GoldbachFocusState;
   controls: SettingControl[];
@@ -1150,4 +1200,267 @@ export interface PatrolRunReport {
   new_candidates: PatrolCandidate[];
   reappeared: number;
   status_upgrades: Array<{ task_id: string; node_id: string; from: string; to: string }>;
+}
+
+/** #725 1B: server-controlled research project catalogue (read-only). */
+export interface ResearchProjectDirection {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ResearchProjectTaskBinding {
+  task_id: string;
+  node_scope: string[];
+  authorization_source: string;
+  allowed_work_types: string[];
+  max_concurrent: number;
+  enabled: boolean;
+}
+
+export interface ResearchProject {
+  project_id: string;
+  display_name: string;
+  status: 'active' | 'paused' | 'archived';
+  version: string;
+  summary: string;
+  directions: ResearchProjectDirection[];
+  maintainers: string[];
+  cost_hint: string;
+  acceptance: string[];
+  recent_results: string[];
+  binding_status: 'pending' | 'configured';
+  binding_note: string;
+  task_bindings: ResearchProjectTaskBinding[];
+  claimable_count: null;
+  work_count_status: 'not_evaluated';
+  scope_note: string;
+}
+
+export interface ResearchProjectCatalog {
+  schema_version: number;
+  read_only: boolean;
+  catalog_version: string[];
+  projects: ResearchProject[];
+}
+
+/* #725 B-batch E1/E2: server-side closeout delivery ledger.
+ *
+ * Mirrors the Host `research_closeout` domain types (engine PR #834). Review
+ * actions and their status transitions are enforced by the Host; the web only
+ * offers the actions the ledger's state machine permits.
+ */
+export type CloseoutDeliveryStatus =
+  | 'delivered_pending_review'
+  | 'accepted'
+  | 'repair'
+  | 'disputed'
+  | 'retracted'
+  | string;
+
+export interface CloseoutDeliveryRecord {
+  delivery_id: number;
+  project_id: string;
+  task_id: string;
+  target_version: number;
+  direction: string;
+  direction_sha256?: string;
+  input_fingerprint: string;
+  attempt_purpose: string;
+  work_id: number;
+  member_id: string;
+  instance_id: string;
+  epoch: number;
+  event_ids: number[];
+  status: CloseoutDeliveryStatus;
+  review_version?: number;
+  created_at: number;
+  updated_at: number;
+  /** Optional server-computed flag indicating whether the caller may submit a review decision. */
+  can_review?: boolean;
+  /** Optional assigned reviewer member ID when the Host delegates review per delivery. */
+  assigned_reviewer?: string | null;
+}
+
+export interface CloseoutDeliveryEventRecord {
+  event_id: number;
+  delivery_id: number;
+  actor_member: string;
+  actor_role: string;
+  action: string;
+  note: string;
+  created_at: number;
+}
+
+export interface CloseoutDeliveryListResponse {
+  deliveries: CloseoutDeliveryRecord[];
+  scoped_to_member: boolean;
+  truncated?: boolean;
+  has_more?: boolean;
+  next_after_delivery_id?: number | null;
+}
+
+export type CloseoutDeliveryDecisionAction = 'accepted' | 'repair' | 'disputed' | 'retracted';
+
+export interface CloseoutDeliveryDecisionBody {
+  delivery_id: number;
+  epoch: number;
+  action: CloseoutDeliveryDecisionAction;
+  note?: string;
+  expected_review_version?: number;
+  expected_status?: string;
+}
+
+export interface CloseoutDeliveryDecisionResponse {
+  delivery: CloseoutDeliveryRecord;
+  events: CloseoutDeliveryEventRecord[];
+}
+
+/* v4 research projects (#878 / migration 0018): public read-only browsing & workbench actions. */
+export type ProjectVisibility = 'public' | 'private';
+
+export interface CreateMemberProjectBody {
+  project_id: string;
+  title: string;
+  visibility?: ProjectVisibility;
+  members?: string[];
+}
+
+export interface CreateMemberProjectResult {
+  project_id: string;
+  owner_id: string;
+  visibility: ProjectVisibility;
+}
+
+export interface BenchWorkKindSpec {
+  label?: string;
+}
+
+export interface BenchDeliveryKindSpec {
+  auto_verify_capability?: string;
+  capabilities?: string[];
+  auto_accept_on_verify_pass?: false;
+}
+
+export interface BenchManifest {
+  schema_version: 1;
+  bench_id: string;
+  display_name: string;
+  version: string;
+  work_kinds: Record<string, BenchWorkKindSpec>;
+  delivery_kinds: Record<string, BenchDeliveryKindSpec>;
+}
+
+export interface BindProjectBenchBody {
+  expected_revision: number;
+  enabled: boolean;
+  manifest?: BenchManifest;
+}
+
+export interface BindProjectBenchResult {
+  project_id: string;
+  bench_id: string;
+  revision: number;
+  enabled: boolean;
+  manifest_version: string;
+}
+
+export interface ProjectWorkSourceRef {
+  delivery_id: string;
+  version: number;
+}
+
+export interface CreateProjectWorkBody {
+  work_id: string;
+  bench_id: string;
+  manifest_version: string;
+  kind: string;
+  title: string;
+  spec: Record<string, unknown>;
+  source?: ProjectWorkSourceRef;
+  sources?: ProjectWorkSourceRef[];
+}
+
+export interface CreateProjectWorkResult {
+  project_id: string;
+  work_id: string;
+  bench_id: string;
+  manifest_version: string;
+  source?: ProjectWorkSourceRef | null;
+  sources?: ProjectWorkSourceRef[];
+}
+
+export interface ClaimProjectWorkBody {
+  work_version: number;
+  expected_epoch: number;
+}
+
+export interface ClaimProjectWorkResult {
+  project_id: string;
+  work_id: string;
+  bench_id: string;
+  manifest_version: string;
+  work_version: number;
+  holder_id: string;
+  lease_epoch: number;
+  expires_at: number | string;
+}
+
+export interface SubmitProjectDeliveryBody {
+  work_version: number;
+  lease_epoch: number;
+  request_id: string;
+  kind: string;
+  input_fingerprint: string;
+  config_sha256: string;
+  evidence_level: string;
+  content: string;
+}
+
+export interface SubmitProjectDeliveryResult {
+  project_id: string;
+  work_id: string;
+  bench_id: string;
+  manifest_version: string;
+  work_version: number;
+  lease_epoch: number;
+  request_id: string;
+  author_id: string;
+  delivery_id: string;
+  version: number;
+  content_sha256: string;
+}
+
+export type ProjectDeliveryReviewDecision = 'accepted' | 'needs_revision';
+
+export interface ReviewProjectDeliveryBody {
+  version: number;
+  decision: ProjectDeliveryReviewDecision;
+  note: string;
+}
+
+export interface ReviewProjectDeliveryResult {
+  delivery_id: string;
+  version: number;
+  review_status: string;
+  reviewer_id: string;
+}
+
+export interface CreateProjectKnowledgeBody {
+  entry_id: string;
+  kind: string;
+  title: string;
+  content: string;
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface CreateProjectKnowledgeResult {
+  project_id: string;
+  entry_id: string;
+  kind: string;
+  title: string;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  created_by: string;
 }

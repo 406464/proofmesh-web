@@ -4,10 +4,13 @@
  *   /monitor                cluster monitor (?tab=overview|tasks|models|leaderboard)
  *   /workbench              proof workbench directory
  *   /workbench/:taskId      proof workbench task detail
+ *   /projects               research project entry (#725 1B)
+ *   /projects/:projectId    research project workspace (#725 E2)
  *   /patrol                 result patrol queue (#642 slice 3)
  *   /join, /join/form       onboarding wizard, verifier enrollment & invite redeem
  *   /auth/github/account    account page (GitHub OAuth landing, `#welcome`)
  *   /account                same page under a short alias
+ *   /account/tokens         personal access tokens section of account page
  *   /admin                  admin console (?tab=overview|access|config|verifiers|github|goldbach)
  *
  * Legacy path & hash bookmarks (/live, /status, /tasks, /#live…, /#workbench…,
@@ -25,9 +28,11 @@ import {
   useNavigate,
   useParams,
 } from 'react-router-dom';
+import { basePath, relocateBareAuthCallback } from '@/core/base';
 import { useSiteNotices } from '@/core/notices';
 import { SessionProvider, useSession } from '@/core/session';
 import { SiteHeader } from '@/components/SiteHeader';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ConfirmProvider, SiteNoticeBar, ToastProvider } from '@/components/ui';
 import { WelcomeBanner } from '@/features/welcome/WelcomeBanner';
 import { HomePage } from '@/pages/HomePage';
@@ -40,6 +45,12 @@ const MonitorPage = lazy(() =>
 );
 const WorkbenchPage = lazy(() =>
   import('@/pages/WorkbenchPage').then((module) => ({ default: module.WorkbenchPage })),
+);
+const ProjectsPage = lazy(() =>
+  import('@/pages/ProjectsPage').then((module) => ({ default: module.ProjectsPage })),
+);
+const ProjectWorkbenchPage = lazy(() =>
+  import('@/pages/ProjectWorkbenchPage').then((module) => ({ default: module.ProjectWorkbenchPage })),
 );
 const PatrolPage = lazy(() =>
   import('@/pages/PatrolPage').then((module) => ({ default: module.PatrolPage })),
@@ -55,11 +66,34 @@ const AdminPage = lazy(() =>
 );
 
 function PageFallback() {
+  useEffect(() => {
+    document.title = '正在加载页面… · ProofMesh';
+  }, []);
+
   return (
     <div className="page-loading" role="status" aria-busy="true">
       <div className="card skeleton-card" />
       <span className="sr-only">正在加载页面…</span>
     </div>
+  );
+}
+
+/** A route-level boundary turns a failed lazy chunk during a rolling deploy
+ *  into a recoverable card instead of leaving the previous route on screen. */
+function RouteOutlet() {
+  const location = useLocation();
+  return (
+    <ErrorBoundary
+      resetKey={location.pathname}
+      label="页面"
+      heading="页面加载失败"
+      hint="可能是发布窗口内旧代码分块已失效或网络中断。请刷新页面重新加载；若仍失败，请稍后重试。"
+      errorTitle="页面加载失败 · ProofMesh"
+    >
+      <Suspense fallback={<PageFallback />}>
+        <Outlet />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
@@ -78,9 +112,7 @@ function Layout() {
       <WelcomeBanner />
       <SiteNoticeBar notices={notices} />
       <main id="content" tabIndex={-1}>
-        <Suspense fallback={<PageFallback />}>
-          <Outlet />
-        </Suspense>
+        <RouteOutlet />
       </main>
       <SiteFooter />
     </div>
@@ -159,15 +191,20 @@ function SessionLayout() {
 }
 
 export default function App() {
+  relocateBareAuthCallback();
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={basePath() || '/'} useTransitions={false}>
       <Routes>
         <Route path="welcome" element={<Suspense fallback={<PageFallback />}><WelcomePage /></Suspense>} />
         <Route element={<SessionLayout />}>
           <Route index element={<Home />} />
           <Route path="monitor" element={<MonitorPage />} />
-          <Route path="workbench" element={<WorkbenchPage />} />
-          <Route path="workbench/:taskId" element={<WorkbenchPage />} />
+        <Route path="workbench" element={<WorkbenchPage />} />
+        <Route path="workbench/:taskId" element={<WorkbenchPage />} />
+        <Route path="projects" element={<ProjectsPage />} />
+        <Route path="projects/:projectId" element={<ProjectWorkbenchPage />} />
+        <Route path="projects/:projectId/work/:workId" element={<ProjectWorkbenchPage />} />
+        <Route path="projects/:projectId/deliveries/:deliveryId" element={<ProjectWorkbenchPage />} />
           <Route path="patrol" element={<PatrolPage />} />
           <Route path="tasks" element={<Navigate to="/workbench" replace />} />
           <Route path="tasks/:taskId" element={<TaskAliasRedirect />} />
@@ -175,6 +212,7 @@ export default function App() {
           <Route path="join/form" element={<JoinPage />} />
           <Route path="auth/github/account" element={<AccountPage />} />
           <Route path="account" element={<AccountPage />} />
+          <Route path="account/tokens" element={<AccountPage />} />
           <Route path="admin" element={<AdminPage />} />
           <Route path="live" element={<Navigate to="/monitor" replace />} />
           <Route path="status" element={<Navigate to="/monitor" replace />} />

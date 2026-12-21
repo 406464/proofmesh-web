@@ -13,6 +13,7 @@ import { CopyButton } from '@/components/CopyButton';
 import { Badge, DataTable, useConfirm, useToast, type DataColumn } from '@/components/ui';
 import { useQuery } from '@/core/hooks';
 import { useJoinPolicy } from '@/features/join/useJoinPolicy';
+import { withBase } from '@/core/base';
 import { useSession } from '@/core/session';
 import { formatTimestamp, hasVerifierRole } from './utils';
 
@@ -33,13 +34,39 @@ function inviteStatus(invite: InviteRecord): { label: string; tone: 'flesh' | 'p
   return { label: '有效', tone: 'flesh' };
 }
 
-function inviteFullUrl(created: CreateInviteResult): string {
+const UNSAFE_URL_CHARS = /[\u0000-\u001f\u007f\\]/;
+
+/** Safe absolute URL (http/https without embedded credentials or control chars). */
+function safeAbsoluteUrl(value: string): URL | null {
+  if (UNSAFE_URL_CHARS.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.username || url.password) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function inviteFullUrl(created: CreateInviteResult): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  if (created.url) {
-    return /^https?:\/\//i.test(created.url) ? created.url : `${origin}${created.url}`;
+  const raw = created.url?.trim();
+  if (raw && !UNSAFE_URL_CHARS.test(raw)) {
+    if (/^https?:\/\//i.test(raw)) {
+      const safe = safeAbsoluteUrl(raw);
+      if (safe) {
+        if (origin && safe.origin === origin) {
+          return `${origin}${withBase(`${safe.pathname}${safe.search}${safe.hash}`)}`;
+        }
+        return safe.href;
+      }
+    } else if (raw.startsWith('/') && !raw.startsWith('//')) {
+      return `${origin}${withBase(raw)}`;
+    }
   }
   const query = new URLSearchParams({ code: created.code, scope: created.role });
-  return `${origin}/join#invite?${query.toString()}`;
+  return `${origin}${withBase('/join')}#invite?${query.toString()}`;
 }
 
 export function AccessTab() {
@@ -422,7 +449,7 @@ export function AccessTab() {
         {policy.open && (
           <div className="cluster">
             普通成员使用 GitHub 直接加入，只有 Planner 需要高级邀请。
-            <CopyButton text={`${window.location.origin}/join#invite`} label="普通链接" />
+            <CopyButton text={`${window.location.origin}${withBase('/join')}#invite`} label="普通链接" />
           </div>
         )}
         <form className="stack" onSubmit={(event) => void handleCreateInvite(event)}>

@@ -41,10 +41,10 @@ export interface DraftVerifyTabProps {
 }
 
 export function DraftVerifyTab({ task, initialNodeId, onVerified }: DraftVerifyTabProps) {
-  const { client, connected, roles } = useSession();
+  const { client, connected, roles, rolesReady } = useSession();
   const toast = useToast();
   const nodes = task.nodes ?? [];
-  const canVerify = connected && !isVerifierOnlyRoles(roles);
+  const canVerify = connected && rolesReady && !isVerifierOnlyRoles(roles);
 
   const defaultNodeId = useMemo(() => {
     if (initialNodeId && nodes.some((node) => node.node_id === initialNodeId)) return initialNodeId;

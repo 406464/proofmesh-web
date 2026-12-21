@@ -36,11 +36,20 @@ try {
     console.error(`bootstrap reference missing or not base-rewritten: expected <script src="${expected}">`);
     process.exit(1);
   }
+  const assetRefs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
+    .map((match) => match[1])
+    .filter((ref) => ref.includes('/assets/'));
+  if (assetRefs.length === 0 || assetRefs.some((ref) => !ref.startsWith(`${BASE}assets/`))) {
+    console.error(`static asset references are not base-rewritten under ${BASE}assets/: ${assetRefs.join(', ')}`);
+    process.exit(1);
+  }
   if (!existsSync(join(outDir, 'bootstrap.js'))) {
     console.error('bootstrap.js not emitted to the build root');
     process.exit(1);
   }
-  console.log(`base bootstrap check OK: <script src="${expected}"> + bootstrap.js at build root`);
+  console.log(
+    `base check OK: <script src="${expected}">, ${assetRefs.length} asset ref(s) under ${BASE}assets/, bootstrap.js at build root`,
+  );
 } finally {
   rmSync(outDir, { recursive: true, force: true });
 }

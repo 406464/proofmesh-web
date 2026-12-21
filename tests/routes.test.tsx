@@ -96,6 +96,7 @@ describe('routes', () => {
     let attempts = 0;
     const { calls } = host({
       '/auth/github/session': { body: { login: 'octocat', bound: false } },
+      '/api/github/join': { body: {} },
       'POST /auth/github/account': (init) => {
         const body = JSON.parse(String(init?.body));
         if (body.code && ++attempts === 1) return { status: 409, body: { error: '成员 ID 已占用' } };
@@ -183,12 +184,28 @@ describe('routes', () => {
       '首页',
       '监控',
       '工作台',
+      'Parity-Lab 1218',
+      '研究项目',
       '巡检',
       '接入',
     ]);
     expect(nav.querySelector('[aria-current="page"]')).toHaveTextContent('监控');
     expect(within(nav).queryByRole('link', { name: '管理' })).not.toBeInTheDocument();
     await screen.findByText('2,251');
+  });
+
+  it('updates the document title when SPA navigation reaches a lazy route', async () => {
+    host();
+    renderAt('/monitor');
+    expect(await screen.findByRole('heading', { level: 1, name: '集群监控' })).toBeInTheDocument();
+    await waitFor(() => expect(document.title).toBe('集群监控 · ProofMesh'));
+
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    fireEvent.click(within(nav).getByRole('link', { name: '研究项目' }));
+
+    expect(await screen.findByRole('heading', { name: '研究项目' })).toBeInTheDocument();
+    await waitFor(() => expect(document.title).toBe('研究项目 · ProofMesh'));
+    expect(location.pathname).toBe('/projects');
   });
 
   it('shows the 管理 link in main navigation only when session.isAdmin is true', async () => {
@@ -223,6 +240,8 @@ describe('routes', () => {
       '首页',
       '监控',
       '工作台',
+      'Parity-Lab 1218',
+      '研究项目',
       '巡检',
       '接入',
       '管理',

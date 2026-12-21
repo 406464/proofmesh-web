@@ -1,0 +1,517 @@
+/* Public read-only project progress: work list/detail and delivery list/detail.
+ *
+ * These views only call GET /api/v4/projects/{p}/work*, /deliveries* — the
+ * same routes anonymous and unbound browser sessions may read for a public
+ * project. No write control is rendered here; member action queues stay in
+ * MemberQueues and require a bound member identity. */
+
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ApiError, errorMessage } from '@/api/client';
+import { Badge, type BadgeTone } from '@/components/ui';
+import { formatClock } from '@/core/format';
+import { useQuery } from '@/core/hooks';
+import { useSession } from '@/core/session';
+import {
+  readDeliveryDetail,
+  readDeliveryList,
+  readWorkDetail,
+  readWorkList,
+  type DeliveryDetail,
+  type DeliverySummary,
+  type WorkDetail,
+  type WorkSummary,
+} from './memberReads';
+import { DeliveryReviewControls, WorkActionControls } from './ProjectWorkbenchControls';
+import './ProjectBrowser.css';
+
+export function workStatusLabel(status: string): string {
+  switch (status) {
+    case 'OPEN': return '开放';
+    case 'LEASED': return '进行中';
+    case 'SUBMITTED': return '已提交';
+    case 'ACCEPTED': return '已接受';
+    case 'NEEDS_REVISION': return '需修订';
+    default: return status;
+  }
+}
+
+function workStatusTone(status: string): BadgeTone {
+  if (status === 'ACCEPTED') return 'skin';
+  if (status === 'OPEN') return 'flesh';
+  if (status === 'LEASED' || status === 'SUBMITTED') return 'pit';
+  return 'muted';
+}
+
+export function reviewStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending': return '待复核';
+    case 'accepted': return '已通过';
+    case 'needs_revision': return '需修订';
+    default: return status;
+  }
+}
+
+function reviewStatusTone(status: string): BadgeTone {
+  if (status === 'accepted') return 'skin';
+  if (status === 'pending') return 'pit';
+  return 'flesh';
+}
+
+export function evidenceLabel(level: string): string {
+  if (level === 'numerical') return '数值证据';
+  if (level === 'observation') return '观察记录';
+  return level;
+}
+
+export function verificationLabel(status: string): string {
+  return status === 'unverified' ? '尚未验证' : status;
+}
+
+export function workPath(projectId: string, workId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(workId)}`;
+}
+
+export function deliveryPath(projectId: string, deliveryId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}/deliveries/${encodeURIComponent(deliveryId)}`;
+}
+
+function stamp(value: unknown): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return formatClock(value);
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) && /^\d+(\.\d+)?$/.test(value.trim()) ? formatClock(numeric) : value;
+  }
+  return '—';
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function fieldText(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '—';
+}
+
+function ListError({
+  error,
+  loading,
+  retry,
+  what,
+}: {
+  error: Error;
+  loading: boolean;
+  retry: () => void;
+  what: string;
+}) {
+  const status = error instanceof ApiError ? error.status : null;
+  return (
+    <div className="stack" role="alert" data-gap="xs">
+      <p>
+        {status === 404
+          ? `${what}不存在，或当前账号无权查看。`
+          : status === 401 || status === 403
+            ? `${what}读取被拒绝（HTTP ${status}）：公开项目对访客只读开放，请确认会话状态后重试。`
+            : errorMessage(error)}
+      </p>
+      <div className="cluster">
+        <button type="button" className="button button-small" disabled={loading} onClick={retry}>
+          {loading ? '重试中…' : '重试'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function WorkRow({ projectId, work }: { projectId: string; work: WorkSummary }) {
+  return (
+    <li>
+      <div className="cluster project-browser-row-head">
+        <strong>
+          <Link to={workPath(projectId, work.work_id)}>{work.title}</Link>
+        </strong>
+        <Badge tone={workStatusTone(work.status)}>{workStatusLabel(work.status)}</Badge>
+      </div>
+      <p>{work.bench_id} · {work.kind} · 清单 {work.manifest_version}</p>
+      <p>
+        工作版本 {work.work_version} · 租约轮次 {work.lease_epoch} · {work.claimable ? '可认领' : '当前不可认领'}
+      </p>
+      <p className="hint">
+        工单 ID <code>{work.work_id}</code> · {verificationLabel(work.verification_status)}
+      </p>
+      {work.source_delivery_id ? (
+        <p className="hint">来源交付 {work.source_delivery_id} · 版本 {work.source_version}</p>
+      ) : null}
+      {work.delivery_id ? (
+        <p className="hint">
+          当前交付 <Link to={deliveryPath(projectId, work.delivery_id)}>{work.delivery_id}</Link>
+        </p>
+      ) : null}
+      <p>
+        <Link className="button button-small button-quiet" to={workPath(projectId, work.work_id)}>
+          查看工单详情
+        </Link>
+      </p>
+    </li>
+  );
+}
+
+function DeliveryRow({ projectId, item }: { projectId: string; item: DeliverySummary }) {
+  return (
+    <li>
+      <div className="cluster project-browser-row-head">
+        <strong>
+          <Link to={deliveryPath(projectId, item.delivery_id)}>
+            {item.work_id} · 版本 {item.version}
+          </Link>
+        </strong>
+        <Badge tone={reviewStatusTone(item.review_status)}>{reviewStatusLabel(item.review_status)}</Badge>
+      </div>
+      <p>{item.bench_id} · {item.kind} · 作者 {item.author_id}</p>
+      <p>{evidenceLabel(item.evidence_level)} · {verificationLabel(item.verification_status)}</p>
+      <p className="hint">
+        交付 ID <code>{item.delivery_id}</code> · {item.is_current ? '当前版本' : '历史版本'}
+      </p>
+      <p>
+        <Link className="button button-small button-quiet" to={deliveryPath(projectId, item.delivery_id)}>
+          查看交付详情
+        </Link>
+      </p>
+    </li>
+  );
+}
+
+function WorkBrowser({ projectId, refreshToken = 0 }: { projectId: string; refreshToken?: number }) {
+  const session = useSession();
+  const [history, setHistory] = useState<string[]>([]);
+  const after = history.at(-1);
+  const { data, error, loading, refresh } = useQuery({
+    key: JSON.stringify(['browser-work', projectId, after ?? null, session.authEpoch, refreshToken]),
+    fetcher: (signal) => readWorkList(session.client, signal, projectId, after),
+  });
+  const next = data?.next_after;
+  const restart = after ? () => setHistory([]) : refresh;
+  return (
+    <section className="card member-queue" aria-label="工单列表" aria-busy={loading}>
+      <header className="cluster">
+        <h2>工单</h2>
+        <button type="button" className="button button-small" disabled={loading} onClick={restart}>
+          {after ? '刷新并返回首页' : '刷新'}
+        </button>
+      </header>
+      {error ? (
+        <ListError error={error} loading={loading} retry={refresh} what="工单列表" />
+      ) : loading || !data ? (
+        <p role="status">正在读取工单…</p>
+      ) : data.items.length === 0 ? (
+        <p role="status">{after ? '本页已无工单' : '暂无可浏览的工单'}</p>
+      ) : (
+        <ul>
+          {data.items.map((work) => (
+            <WorkRow key={work.work_id} projectId={projectId} work={work} />
+          ))}
+        </ul>
+      )}
+      {(after || next) && (
+        <footer className="cluster">
+          <span aria-live="polite">第 {history.length + 1} 页</span>
+          <button
+            type="button"
+            className="button button-small"
+            disabled={!after || loading}
+            onClick={() => setHistory(history.slice(0, -1))}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            className="button button-small"
+            disabled={!next || loading || !!error}
+            onClick={() => next && setHistory([...history, next])}
+          >
+            下一页
+          </button>
+        </footer>
+      )}
+    </section>
+  );
+}
+
+function DeliveryBrowser({ projectId, refreshToken = 0 }: { projectId: string; refreshToken?: number }) {
+  const session = useSession();
+  const [history, setHistory] = useState<string[]>([]);
+  const after = history.at(-1);
+  const { data, error, loading, refresh } = useQuery({
+    key: JSON.stringify(['browser-deliveries', projectId, after ?? null, session.authEpoch, refreshToken]),
+    fetcher: (signal) => readDeliveryList(session.client, signal, projectId, after),
+  });
+  const next = data?.next_after;
+  const restart = after ? () => setHistory([]) : refresh;
+  return (
+    <section className="card member-queue" aria-label="交付列表" aria-busy={loading}>
+      <header className="cluster">
+        <h2>交付记录</h2>
+        <button type="button" className="button button-small" disabled={loading} onClick={restart}>
+          {after ? '刷新并返回首页' : '刷新'}
+        </button>
+      </header>
+      {error ? (
+        <ListError error={error} loading={loading} retry={refresh} what="交付列表" />
+      ) : loading || !data ? (
+        <p role="status">正在读取交付记录…</p>
+      ) : data.items.length === 0 ? (
+        <p role="status">{after ? '本页已无交付' : '暂无交付记录'}</p>
+      ) : (
+        <ul>
+          {data.items.map((item) => (
+            <DeliveryRow key={item.delivery_id} projectId={projectId} item={item} />
+          ))}
+        </ul>
+      )}
+      {(after || next) && (
+        <footer className="cluster">
+          <span aria-live="polite">第 {history.length + 1} 页</span>
+          <button
+            type="button"
+            className="button button-small"
+            disabled={!after || loading}
+            onClick={() => setHistory(history.slice(0, -1))}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            className="button button-small"
+            disabled={!next || loading || !!error}
+            onClick={() => next && setHistory([...history, next])}
+          >
+            下一页
+          </button>
+        </footer>
+      )}
+    </section>
+  );
+}
+
+export function ProjectBrowser({
+  projectId,
+  refreshToken = 0,
+}: {
+  projectId: string;
+  refreshToken?: number;
+}) {
+  return (
+    <div className="member-queues project-browser" aria-label="项目进度">
+      <WorkBrowser projectId={projectId} refreshToken={refreshToken} />
+      <DeliveryBrowser projectId={projectId} refreshToken={refreshToken} />
+    </div>
+  );
+}
+
+/* ------------------------------ detail views ---------------------------- */
+
+function DetailFailure({
+  error,
+  loading,
+  retry,
+  what,
+}: {
+  error: Error;
+  loading: boolean;
+  retry: () => void;
+  what: string;
+}) {
+  const status = error instanceof ApiError ? error.status : null;
+  const heading =
+    status === 404
+      ? `${what}不存在或无权查看`
+      : status === 401
+        ? '读取身份已失效'
+        : status === 403
+          ? '当前身份无权查看'
+          : '读取失败';
+  return (
+    <section className="card" role="alert">
+      <h2>{heading}</h2>
+      <p>
+        {status === 404
+          ? '该资源不存在，或所属项目为私有且当前账号不是项目成员（服务端统一返回 404，不泄露项目是否存在）。'
+          : errorMessage(error)}
+      </p>
+      <button type="button" className="button button-small" disabled={loading} onClick={retry}>
+        {loading ? '重试中…' : '重新读取'}
+      </button>
+    </section>
+  );
+}
+
+export function WorkDetailView({ projectId, workId }: { projectId: string; workId: string }) {
+  const session = useSession();
+  const { data, error, loading, refresh } = useQuery<WorkDetail>({
+    key: JSON.stringify(['work-detail', projectId, workId, session.authEpoch]),
+    fetcher: (signal) => readWorkDetail(session.client, signal, projectId, workId),
+  });
+  if (error) {
+    return <DetailFailure error={error} loading={loading} retry={refresh} what="工单" />;
+  }
+  if (!data) return <p role="status">正在读取工单详情…</p>;
+  const source = data.source;
+  const sourceDeliveryId = source ? nonEmptyString(source.delivery_id) : null;
+  return (
+    <article className="card project-detail" aria-label="工单详情">
+      <div className="cluster project-browser-row-head">
+        <h2>{data.title}</h2>
+        <Badge tone={workStatusTone(data.status)}>{workStatusLabel(data.status)}</Badge>
+      </div>
+      <p className="hint">工单 ID <code>{data.work_id}</code> · 项目 <code>{data.project_id}</code></p>
+      <dl className="project-detail-grid">
+        <dt>类型</dt>
+        <dd>{data.kind}</dd>
+        <dt>研究台</dt>
+        <dd>{data.bench_id} · 清单 {data.manifest_version}</dd>
+        <dt>工作版本</dt>
+        <dd>{data.work_version}</dd>
+        <dt>租约轮次</dt>
+        <dd>{data.lease_epoch}</dd>
+        <dt>启用状态</dt>
+        <dd>{data.enabled ? '已启用' : '已停用'}</dd>
+        <dt>持有者</dt>
+        <dd>{fieldText(data.holder_id)}</dd>
+        <dt>租约到期</dt>
+        <dd>{data.expires_at === null ? '—' : stamp(data.expires_at)}</dd>
+        <dt>验证状态</dt>
+        <dd>{verificationLabel(data.verification_status)}</dd>
+        <dt>当前交付</dt>
+        <dd>
+          {data.delivery_id ? (
+            <Link to={deliveryPath(projectId, data.delivery_id)}>{data.delivery_id}</Link>
+          ) : (
+            '—'
+          )}
+        </dd>
+      </dl>
+      {source ? (
+        <section className="stack project-detail-section" data-gap="xs" aria-label="来源交付">
+          <h3>来源交付</h3>
+          <p>
+            {sourceDeliveryId ? (
+              <Link to={deliveryPath(projectId, sourceDeliveryId)}>
+                {sourceDeliveryId}
+              </Link>
+            ) : (
+              '—'
+            )}{' '}
+            · 版本 {fieldText(source.version)} · {evidenceLabel(fieldText(source.evidence_level))} ·{' '}
+            {reviewStatusLabel(fieldText(source.review_status))}
+          </p>
+          <p className="hint">
+            来源工单 {fieldText(source.work_id)} · 复核者 {fieldText(source.reviewer_id)} · 验证状态{' '}
+            {verificationLabel(fieldText(source.verification_status))}
+          </p>
+          <p className="hint">内容摘要 <code>{fieldText(source.content_sha256)}</code></p>
+        </section>
+      ) : null}
+      <section className="stack project-detail-section" data-gap="xs">
+        <h3>规格（spec）</h3>
+        <pre className="project-json">{JSON.stringify(data.spec ?? null, null, 2)}</pre>
+      </section>
+      {data.manifest !== undefined ? (
+        <details className="project-detail-section">
+          <summary>锁定的研究台清单（manifest）</summary>
+          <pre className="project-json">{JSON.stringify(data.manifest, null, 2)}</pre>
+        </details>
+      ) : null}
+      <WorkActionControls work={data} onUpdated={refresh} />
+      <section className="stack project-detail-section" data-gap="xs">
+        <h3>事件记录</h3>
+        {data.events.length === 0 ? (
+          <p className="hint">暂无事件记录。</p>
+        ) : (
+          <ol className="project-event-list">
+            {data.events.map((event, index) => {
+              const eventDeliveryId = nonEmptyString(event.delivery_id);
+              return (
+                <li key={String(event.event_id ?? index)}>
+                  <strong>{fieldText(event.event_kind)}</strong>
+                  {' '}· 执行者 {fieldText(event.actor_id)}
+                  {' '}· 版本 {fieldText(event.work_version)}
+                  {' '}· 轮次 {fieldText(event.lease_epoch)}
+                  {eventDeliveryId ? (
+                    <>
+                      {' '}· 交付{' '}
+                      <Link to={deliveryPath(projectId, eventDeliveryId)}>
+                        {eventDeliveryId}
+                      </Link>
+                    </>
+                  ) : null}
+                  {' '}· {stamp(event.created_at)}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </section>
+    </article>
+  );
+}
+
+export function DeliveryDetailView({ projectId, deliveryId }: { projectId: string; deliveryId: string }) {
+  const session = useSession();
+  const { data, error, loading, refresh } = useQuery<DeliveryDetail>({
+    key: JSON.stringify(['delivery-detail', projectId, deliveryId, session.authEpoch]),
+    fetcher: (signal) => readDeliveryDetail(session.client, signal, projectId, deliveryId),
+  });
+  if (error) {
+    return <DetailFailure error={error} loading={loading} retry={refresh} what="交付" />;
+  }
+  if (!data) return <p role="status">正在读取交付详情…</p>;
+  return (
+    <article className="card project-detail" aria-label="交付详情">
+      <div className="cluster project-browser-row-head">
+        <h2>交付 {data.delivery_id}</h2>
+        <Badge tone={reviewStatusTone(data.review_status)}>{reviewStatusLabel(data.review_status)}</Badge>
+      </div>
+      <p className="hint">
+        项目 <code>{data.project_id}</code> · 工单{' '}
+        <Link to={workPath(projectId, data.work_id)}>{data.work_id}</Link>
+      </p>
+      <dl className="project-detail-grid">
+        <dt>版本</dt>
+        <dd>{data.version}</dd>
+        <dt>作者</dt>
+        <dd>{data.author_id}</dd>
+        <dt>类型</dt>
+        <dd>{data.kind}</dd>
+        <dt>研究台</dt>
+        <dd>{data.bench_id} · 清单 {data.manifest_version}</dd>
+        <dt>证据等级</dt>
+        <dd>{evidenceLabel(data.evidence_level)}</dd>
+        <dt>复核状态</dt>
+        <dd>{reviewStatusLabel(data.review_status)}</dd>
+        <dt>复核者</dt>
+        <dd>{fieldText(data.reviewer_id)}</dd>
+        <dt>复核说明</dt>
+        <dd>{fieldText(data.review_note)}</dd>
+        <dt>验证状态</dt>
+        <dd>{verificationLabel(data.verification_status)}</dd>
+        <dt>租约轮次</dt>
+        <dd>{data.lease_epoch}</dd>
+        <dt>请求 ID</dt>
+        <dd><code>{data.request_id}</code></dd>
+        <dt>内容摘要（SHA-256）</dt>
+        <dd><code>{data.content_sha256}</code></dd>
+        <dt>输入指纹</dt>
+        <dd><code>{data.input_fingerprint}</code></dd>
+        <dt>配置摘要</dt>
+        <dd><code>{data.config_sha256}</code></dd>
+      </dl>
+      <DeliveryReviewControls delivery={data} onReviewed={refresh} />
+      <section className="stack project-detail-section" data-gap="xs">
+        <h3>报告原文</h3>
+        <pre className="project-delivery-content">{data.content}</pre>
+      </section>
+    </article>
+  );
+}

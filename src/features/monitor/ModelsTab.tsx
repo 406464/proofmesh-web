@@ -9,13 +9,14 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
+import { hasVerifierPool } from '@/api/config';
 import { paths, reads } from '@/api/endpoints';
 import type { LiveSnapshot } from '@/api/live';
 import type { DispatchQueue, ModelCatalog, PoolWorker, QueueItem, VerifierPool } from '@/api/types';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
 import { formatInteger, formatMillis } from '@/core/format';
 import { useQuery } from '@/core/hooks';
-import { useSession } from '@/core/session';
+import { githubBindingState, useSession } from '@/core/session';
 import { hardwareSummary, solvabilityTagTone, tierTone } from './types';
 
 const TIER_ORDER = ['S', 'A', 'B', 'C', 'U'];
@@ -28,12 +29,41 @@ const DEFAULT_TIER_LABELS: Record<string, string> = {
   U: '未定级',
 };
 
+function QueueDependencyStatus({ row }: { row: QueueItem }) {
+  const hasReady = row.deps_ready !== undefined;
+  const primaryLabel = hasReady ? (row.deps_ready ? '依赖就绪' : '等待前置') : null;
+  const rawTags = row.solvability_tags?.length ? row.solvability_tags : (row.solvability?.tags ?? []);
+  const tags = [...new Set(rawTags)].filter((tag) => Boolean(tag) && tag !== primaryLabel);
+
+  return (
+    <div className="queue-deps">
+      {primaryLabel ? <Badge tone={row.deps_ready ? 'flesh' : 'pit'}>{primaryLabel}</Badge> : null}
+      {tags.length ? (
+        <details className="queue-deps-details" onClick={(event) => event.stopPropagation()}>
+          <summary title={tags.join(' · ')} aria-label={`查看全部 ${tags.length} 项依赖状态`}>
+            <span className="queue-deps-count">{tags.length} 项状态</span>
+          </summary>
+          <div className="queue-deps-popover">
+            {tags.map((tag) => (
+              <Badge key={tag} tone={solvabilityTagTone(tag)}>
+                {tag}
+              </Badge>
+            ))}
+          </div>
+        </details>
+      ) : null}
+      {!primaryLabel && tags.length === 0 ? <span className="muted">—</span> : null}
+    </div>
+  );
+}
+
 export function ModelsTab({ snapshot }: { snapshot: LiveSnapshot | null }) {
+  const { bootstrap, bootstrapReady } = useSession();
   return (
     <div className="tab-section">
       <ModelTiersSection snapshot={snapshot} />
       <DispatchQueueSection />
-      <VerifierHealthSection snapshot={snapshot} />
+      {bootstrapReady && hasVerifierPool(bootstrap) && <VerifierHealthSection snapshot={snapshot} />}
     </div>
   );
 }
@@ -241,6 +271,7 @@ function DispatchQueueSection() {
   const [draftModel, setDraftModel] = useState('');
   const [appliedModel, setAppliedModel] = useState('');
   const [readyOnly, setReadyOnly] = useState(false);
+  const githubUnbound = githubBindingState(bootstrap) === 'unbound';
 
   const canQuery = connected || Boolean(bootstrap.tokenless_workbench);
 
@@ -296,20 +327,7 @@ function DispatchQueueSection() {
       {
         key: 'deps',
         header: '依赖状态',
-        render: (row) => (
-          <div className="badge-group">
-            {row.deps_ready !== undefined ? (
-              <Badge tone={row.deps_ready ? 'flesh' : 'pit'}>
-                {row.deps_ready ? '依赖就绪' : '等待前置'}
-              </Badge>
-            ) : null}
-            {(row.solvability_tags ?? row.solvability?.tags ?? []).map((tag) => (
-              <Badge key={tag} tone={solvabilityTagTone(tag)}>
-                {tag}
-              </Badge>
-            ))}
-          </div>
-        ),
+        render: (row) => <QueueDependencyStatus row={row} />,
       },
       {
         key: 'leased',
@@ -345,16 +363,26 @@ function DispatchQueueSection() {
 
       {!canQuery || unauthorized ? (
         <div className="auth-callout" role="status">
-          <p>登录后可按指定模型查看实时调度队列与档位阻塞情况。</p>
+          <p>
+            {githubUnbound
+              ? `GitHub 已登录为 ${bootstrap.github_username}，但尚未绑定 ProofMesh 成员身份；请先完成加入团队。`
+              : '登录后可按指定模型查看实时调度队列与档位阻塞情况。'}
+          </p>
           <div className="actions">
-            {bootstrap.github_enabled ? (
+            {githubUnbound ? (
+              <Link className="button button-primary button-small" to="/account">
+                完成加入团队
+              </Link>
+            ) : bootstrap.github_enabled ? (
               <a className="button button-primary button-small" href={paths.githubStart()}>
                 使用 GitHub 登录
               </a>
             ) : null}
-            <Link className="button button-small" to="/join#invite">
-              使用邀请码接入
-            </Link>
+            {!githubUnbound ? (
+              <Link className="button button-small" to="/join#invite">
+                使用邀请码接入
+              </Link>
+            ) : null}
           </div>
         </div>
       ) : (
@@ -613,7 +641,11 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
         </div>
       ) : poolQuery.error ? (
         <div className="empty-state" role="alert">
-          <p>暂时无法读取验证节点池：{errorMessage(poolQuery.error)}</p>
+          <p>
+            {poolQuery.error instanceof ApiError && poolQuery.error.status === 404
+              ? '当前 Host 未启用验证池能力组（verifiers，GET /api/verifiers 返回 404），请检查 PROOFMESH_CAPABILITIES 配置。'
+              : `暂时无法读取验证节点池：${errorMessage(poolQuery.error)}`}
+          </p>
           <button type="button" className="button button-small" onClick={poolQuery.refresh}>
             重试
           </button>

@@ -2,11 +2,11 @@
  *
  * Every network call and every Host link goes through this module — it is the
  * frontend/backend seam and the only place that knows a URL (enforced by
- * tests/contract.test.ts). Routes mirror the Host router (ProofMesh
- * `rust/crates/pm-router`, remaining routes proxied to the Python Host);
- * payload shapes live in ./types and ./live.
+ * tests/contract.test.ts). Routes mirror the ProofMesh Rust Host router
+ * (`rust/crates/pm-router`); payload shapes live in ./types and ./live.
  */
 
+import { apiBase } from './config';
 import type { LiveSnapshot } from './live';
 import type {
   AdminOverview,
@@ -15,13 +15,25 @@ import type {
   AgentNoticesResponse,
   AgentsActivityReport,
   AgentsReport,
+  BindProjectBenchBody,
+  BindProjectBenchResult,
   BootstrapResponse,
   CataloguePolicyBody,
+  ClaimProjectWorkBody,
+  ClaimProjectWorkResult,
   ClientBundleManifest,
   CommandResult,
   CooldownBody,
   CreateInviteBody,
   CreateInviteResult,
+  CreateMemberPatBody,
+  CreateMemberProjectBody,
+  CreateMemberProjectResult,
+  CreatedMemberPat,
+  CreateProjectKnowledgeBody,
+  CreateProjectKnowledgeResult,
+  CreateProjectWorkBody,
+  CreateProjectWorkResult,
   CreateTaskBody,
   DispatchQueue,
   ExplorationFeed,
@@ -41,6 +53,7 @@ import type {
   Leaderboard,
   MaintenanceState,
   McpCallResponse,
+  MemberPatRecord,
   MergedProof,
   ModelCatalog,
   NodeAction,
@@ -51,6 +64,10 @@ import type {
   PatrolReviewBody,
   PatrolReviewResponse,
   PatrolRunReport,
+  ResearchProjectCatalog,
+  CloseoutDeliveryDecisionBody,
+  CloseoutDeliveryDecisionResponse,
+  CloseoutDeliveryListResponse,
   PostNoteBody,
   PostNoteResult,
   ProposalReviewBody,
@@ -59,9 +76,13 @@ import type {
   PublishNoticeBody,
   RedeemInviteBody,
   RedeemResponse,
+  ReviewProjectDeliveryBody,
+  ReviewProjectDeliveryResult,
   RevokeAgentBody,
   SetAgentsBody,
   SiteNoticesResponse,
+  SubmitProjectDeliveryBody,
+  SubmitProjectDeliveryResult,
   TaskCredits,
   TaskDetail,
   TaskListItem,
@@ -140,15 +161,55 @@ export const paths = {
   /* GitHub OAuth & account */
   githubSession: () => '/auth/github/session',
   githubJoin: () => '/api/github/join',
-  githubStart: () => '/auth/github/start',
+  githubStart: () => `${apiBase()}/auth/github/start`,
   githubAccount: () => '/auth/github/account',
   githubLogout: () => '/auth/github/logout',
   meAgents: () => '/api/me/agents',
   meAgentsActivity: () => '/api/me/agents?activity=1',
   meAgentsRevoke: () => '/api/me/agents/revoke',
+  meTokens: () => '/api/me/tokens',
+  meTokenRevoke: (tokenId: string) => `/api/me/tokens/${enc(tokenId)}/revoke`,
 
   /* tasks & workbench */
   tasks: () => '/api/tasks',
+  memberProjects: (after?: string) => withQuery('/api/v4/projects', { after }),
+  memberProject: (id: string) => '/api/v4/projects/' + enc(id),
+  memberProjectBench: (id: string, benchId: string) =>
+    '/api/v4/projects/' + enc(id) + '/benches/' + enc(benchId),
+  /** Full project work list (public read-only browsing). */
+  memberWorkList: (id: string, after?: string) =>
+    withQuery('/api/v4/projects/' + enc(id) + '/work', { after }),
+  memberWorkDetail: (id: string, workId: string) =>
+    '/api/v4/projects/' + enc(id) + '/work/' + enc(workId),
+  memberWorkClaim: (id: string, workId: string) =>
+    '/api/v4/projects/' + enc(id) + '/work/' + enc(workId) + '/claim',
+  memberWorkDeliveries: (id: string, workId: string) =>
+    '/api/v4/projects/' + enc(id) + '/work/' + enc(workId) + '/deliveries',
+  /** Full delivery list (public read-only browsing). */
+  memberDeliveryList: (id: string, after?: string) =>
+    withQuery('/api/v4/projects/' + enc(id) + '/deliveries', { after }),
+  memberDeliveryDetail: (id: string, deliveryId: string) =>
+    '/api/v4/projects/' + enc(id) + '/deliveries/' + enc(deliveryId),
+  memberDeliveryReview: (id: string, deliveryId: string) =>
+    '/api/v4/projects/' + enc(id) + '/deliveries/' + enc(deliveryId) + '/review',
+  memberKnowledgeList: (
+    id: string,
+    params: { kind?: string; tag?: string; q?: string; limit?: number; after?: string } = {},
+  ) => withQuery('/api/v4/projects/' + enc(id) + '/knowledge', params),
+  memberKnowledgeDetail: (id: string, entryId: string) =>
+    '/api/v4/projects/' + enc(id) + '/knowledge/' + enc(entryId),
+  claimableWork: (id: string, after?: string) =>
+    withQuery('/api/v4/projects/' + enc(id) + '/work', { claimable: true, limit: 4, after }),
+  pendingDeliveries: (id: string, after?: string) =>
+    withQuery('/api/v4/projects/' + enc(id) + '/deliveries', { pending: true, limit: 4, after }),
+  researchProjects: () => '/api/research/projects',
+  researchCloseoutDeliveries: (params: {
+    project_id: string;
+    task_id: string;
+    after_delivery_id?: number;
+    limit?: number;
+  }) => withQuery('/api/research/closeout/deliveries', params),
+  researchCloseoutDecision: () => '/api/research/closeout/deliveries/decision',
   task: (taskId: string) => `/api/tasks/${enc(taskId)}`,
   taskMerged: (taskId: string) => `${paths.task(taskId)}/merged`,
   taskCredits: (taskId: string) => `${paths.task(taskId)}/credits`,
@@ -200,11 +261,18 @@ export const paths = {
 } as const;
 
 export interface Reader {
-  get<T>(path: string, options?: { signal?: AbortSignal; noCache?: boolean }): Promise<T>;
+  get<T>(
+    path: string,
+    options?: { signal?: AbortSignal; noCache?: boolean; timeoutMs?: number; omitAuth?: boolean },
+  ): Promise<T>;
 }
 
 export interface Writer {
-  post<T>(path: string, body?: unknown, options?: { signal?: AbortSignal }): Promise<T>;
+  post<T>(path: string, body?: unknown, options?: { signal?: AbortSignal; omitAuth?: boolean }): Promise<T>;
+}
+
+export interface PutWriter {
+  put<T>(path: string, body?: unknown, options?: { signal?: AbortSignal; omitAuth?: boolean }): Promise<T>;
 }
 
 type Signal = AbortSignal | undefined;
@@ -213,10 +281,11 @@ export const reads = {
   /* deployment & identity */
   bootstrap: (api: Reader) => api.get<Partial<BootstrapResponse>>(paths.bootstrap()),
   runtime: (api: Reader) => api.get<HostRuntime>(paths.runtime()),
-  health: (api: Reader) => api.get<HostHealth>(paths.health()),
+  health: (api: Reader, signal?: Signal, timeoutMs?: number) =>
+    api.get<HostHealth>(paths.health(), { signal, timeoutMs }),
   joinPolicy: (api: Reader, signal?: Signal) =>
     api.get<{ open_registration: boolean }>(paths.githubJoin(), { signal }),
-  githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession()),
+  githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession(), { omitAuth: true }),
 
   /* public & observability */
   clusterLive: (api: Reader, publicView: boolean, signal?: Signal, view: LiveView = 'full') =>
@@ -237,10 +306,20 @@ export const reads = {
   meAgents: (api: Reader, signal?: Signal) => api.get<AgentsReport>(paths.meAgents(), { signal }),
   meAgentsActivity: (api: Reader, signal?: Signal) =>
     api.get<AgentsActivityReport>(paths.meAgentsActivity(), { signal }),
+  meTokens: (api: Reader, signal?: Signal) => api.get<MemberPatRecord[]>(paths.meTokens(), { signal }),
 
   /* tasks & workbench */
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
-  task: (api: Reader, taskId: string, signal?: Signal) => api.get<TaskDetail>(paths.task(taskId), { signal }),
+  researchProjects: (api: Reader, signal?: Signal, timeoutMs?: number) =>
+    api.get<ResearchProjectCatalog>(paths.researchProjects(), { signal, timeoutMs }),
+  researchCloseoutDeliveries: (
+    api: Reader,
+    params: { project_id: string; task_id: string; after_delivery_id?: number; limit?: number },
+    signal?: Signal,
+  ) =>
+    api.get<CloseoutDeliveryListResponse>(paths.researchCloseoutDeliveries(params), { signal }),
+  task: (api: Reader, taskId: string, signal?: Signal) =>
+    api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 1 }), { signal }),
   taskSummary: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 0 }), { signal }),
   taskMerged: (api: Reader, taskId: string, signal?: Signal) =>
@@ -299,9 +378,27 @@ export const commands = {
   logoutGithub: (api: Writer) => api.post<unknown>(paths.githubLogout(), {}),
   setAgents: (api: Writer, body: SetAgentsBody) => api.post<AgentsReport>(paths.meAgents(), body),
   revokeAgentAccess: (api: Writer, body: RevokeAgentBody) => api.post<AgentsReport>(paths.meAgentsRevoke(), body),
+  createMemberPat: (api: Writer, body: CreateMemberPatBody) =>
+    api.post<CreatedMemberPat>(paths.meTokens(), body),
+  revokeMemberPat: (api: Writer, tokenId: string) =>
+    api.post<MemberPatRecord>(paths.meTokenRevoke(tokenId), {}),
   redeemInvite: (api: Writer, body: RedeemInviteBody) => api.post<RedeemResponse>(paths.invitesRedeem(), body),
 
   /* tasks & workbench */
+  createMemberProject: (api: Writer, body: CreateMemberProjectBody) =>
+    api.post<CreateMemberProjectResult>(paths.memberProjects(), body),
+  bindProjectBench: (api: PutWriter, projectId: string, benchId: string, body: BindProjectBenchBody) =>
+    api.put<BindProjectBenchResult>(paths.memberProjectBench(projectId, benchId), body),
+  createProjectWork: (api: Writer, projectId: string, body: CreateProjectWorkBody) =>
+    api.post<CreateProjectWorkResult>(paths.memberWorkList(projectId), body),
+  claimProjectWork: (api: Writer, projectId: string, workId: string, body: ClaimProjectWorkBody) =>
+    api.post<ClaimProjectWorkResult>(paths.memberWorkClaim(projectId, workId), body),
+  submitProjectDelivery: (api: Writer, projectId: string, workId: string, body: SubmitProjectDeliveryBody) =>
+    api.post<SubmitProjectDeliveryResult>(paths.memberWorkDeliveries(projectId, workId), body),
+  reviewProjectDelivery: (api: Writer, projectId: string, deliveryId: string, body: ReviewProjectDeliveryBody) =>
+    api.post<ReviewProjectDeliveryResult>(paths.memberDeliveryReview(projectId, deliveryId), body),
+  createProjectKnowledge: (api: Writer, projectId: string, body: CreateProjectKnowledgeBody) =>
+    api.post<CreateProjectKnowledgeResult>(paths.memberKnowledgeList(projectId), body),
   createTask: (api: Writer, body: CreateTaskBody) => api.post<TaskDetail>(paths.tasks(), body),
   postNote: (api: Writer, taskId: string, body: PostNoteBody) =>
     api.post<PostNoteResult>(paths.taskNotes(taskId), body),
@@ -313,6 +410,8 @@ export const commands = {
     api.post<TaskPolicyResult>(paths.taskPolicy(taskId), body),
 
   /* result patrol (#642 slice 3) */
+  researchCloseoutDecision: (api: Writer, body: CloseoutDeliveryDecisionBody) =>
+    api.post<CloseoutDeliveryDecisionResponse>(paths.researchCloseoutDecision(), body),
   patrolReview: (api: Writer, body: PatrolReviewBody) =>
     api.post<PatrolReviewResponse>(paths.patrolReview(), body),
   patrolRun: (api: Writer) => api.post<PatrolRunReport>(paths.patrolRun(), {}),
@@ -347,6 +446,25 @@ export const commands = {
   updateCataloguePolicy: (api: Writer, taskId: string, body: CataloguePolicyBody) =>
     api.post<TaskPolicyResult>(paths.adminGoldbachCataloguePolicy(taskId), body),
 };
+
+function resourcePath(path: string): string {
+  return path.split(/[?#]/)[0];
+}
+
+/** Paths whose 401/403 must not trigger global session invalidation.
+ *  - `/api/health` surfaces its own error guidance and explicit clear-token action.
+ *  - `/api/web/bootstrap` and `/auth/github/session` are startup/fallback probes
+ *    that may legitimately return 401 on headless Hosts or token-only sessions. */
+export function isSessionProbePath(path: string): boolean {
+  const clean = resourcePath(path);
+  return clean === paths.health() || clean === paths.bootstrap() || clean === paths.githubSession();
+}
+
+/** Paths whose 403 indicates admin privileges are missing or were revoked. */
+export function isAdminPath(path: string): boolean {
+  const clean = resourcePath(path);
+  return clean === '/api/admin' || clean.startsWith('/api/admin/');
+}
 
 /** The first text block of an MCP tool reply, parsed as JSON when possible.
  *  Throws on JSON-RPC errors and on tool results flagged `isError`. */

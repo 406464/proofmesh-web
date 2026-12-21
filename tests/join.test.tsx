@@ -216,8 +216,11 @@ describe('join page — Verifier node onboarding', () => {
     );
     expect(within(verifierSection).getByText('chmod 600 deploy/verifier/.env')).toBeInTheDocument();
     const envBlock = verifierSection.querySelector('.code-block pre code');
-    expect(envBlock?.textContent).toContain('PROOFMESH_TOKEN=');
-    expect(envBlock?.textContent).toContain('PROOFMESH_URL=https://host.proofmesh.test');
+    expect(envBlock?.textContent).toContain('PM_VERIFY_WORKER_TOKEN=');
+    expect(envBlock?.textContent).toContain('PM_VERIFY_URL=https://host.proofmesh.test');
+    expect(envBlock?.textContent).toContain('PM_VERIFY_WORKER_ID=proofmesh-verifier');
+    expect(envBlock?.textContent).toContain('PM_VERIFY_LEAN_MEMORY_MB=8192');
+    expect(envBlock?.textContent).not.toContain('PROOFMESH_TOKEN=');
     expect(envBlock?.textContent).not.toContain('PROOFMESH_WORKER_FLAGS');
     expect(within(verifierSection).getByText('docker compose up -d && docker compose ps')).toBeInTheDocument();
 
@@ -312,6 +315,7 @@ describe('join page — invite redemption', () => {
         body: { github_enabled: true, github_username: 'octocat', github_bound: true },
       },
       '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/github/join': { body: {} },
     }));
     renderJoin('/join#invite?code=pmi_mockalpha01');
     expect(await screen.findByText(/当前 GitHub 账号已绑定成员/)).toBeInTheDocument();
@@ -319,6 +323,54 @@ describe('join page — invite redemption', () => {
     expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
     expect(sessionStorage.getItem('proofmesh_github_invite')).toBeNull();
     expect(calls.some((call) => call.path === '/api/invites/redeem')).toBe(false);
+  });
+
+  it('keeps a stored invite and offers retry when join policy fails', async () => {
+    let attempts = 0;
+    const { calls } = mockHost(defaultHost({
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'octocat', github_bound: true },
+      },
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/github/join': () => {
+        attempts += 1;
+        return attempts === 1
+          ? { status: 503, body: { error: 'temporarily unavailable' } }
+          : { body: { open_registration: true } };
+      },
+    }));
+    renderJoin('/join#invite?code=pmi_retry01&scope=prover');
+    expect(await screen.findByText(/读取加入方式失败/)).toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01');
+    expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
+    expect(await screen.findByRole('link', { name: '在个人中心追加身份' })).toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01');
+    expect(calls.filter((call) => call.path === '/api/github/join')).toHaveLength(2);
+  });
+
+  it('treats 404/405 join policy as legacy-unsupported and clears stored invite after retry resolves unsupported', async () => {
+    let attempts = 0;
+    mockHost(defaultHost({
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'octocat', github_bound: true },
+      },
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/github/join': () => {
+        attempts += 1;
+        return attempts === 1
+          ? { status: 503, body: { error: 'temporarily unavailable' } }
+          : { status: 404, body: { error: 'not found' } };
+      },
+    }));
+    renderJoin('/join#invite?code=pmi_legacy01&scope=prover');
+    expect(await screen.findByText(/读取加入方式失败/)).toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_legacy01');
+
+    fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
+    expect(await screen.findByText(/当前 GitHub 账号已绑定成员/)).toBeInTheDocument();
+    await waitFor(() => expect(sessionStorage.getItem('proofmesh_github_invite')).toBeNull());
   });
 
   it('offers manual entry when session storage is disabled', async () => {
@@ -432,13 +484,17 @@ describe('join pure helpers', () => {
 
   it('validates installer origin, bundle manifest and verifier commands', () => {
     expect(safeInstallerOrigin('https://proofmesh.goldbach.tech/')).toBe('https://proofmesh.goldbach.tech');
+    expect(safeInstallerOrigin('http://localhost:4173')).toBe('http://localhost:4173');
+    expect(safeInstallerOrigin('http://host.example')).toBeNull();
     expect(safeInstallerOrigin('https://host.example/x; rm -rf ~')).toBeNull();
     expect(installCommand('windows', 'https://h.example')).toBe('irm https://h.example/install.ps1 | iex');
     expect(installCommand('linux', 'https://h.example')).toBe('curl -fsSL https://h.example/install.sh | sh');
     expect(verifierEnrollCommand('https://h.example')).toBe(
       'proofmesh-client worker enroll --host https://h.example --name proofmesh-verifier --role draft_verifier --token-out token.txt',
     );
-    expect(verifierEnvTemplate('https://h.example')).toContain('PROOFMESH_URL=https://h.example');
+    expect(verifierEnvTemplate('https://h.example')).toContain('PM_VERIFY_URL=https://h.example');
+    expect(verifierEnvTemplate('https://h.example')).toContain('PM_VERIFY_WORKER_TOKEN=');
+    expect(verifierEnvTemplate('https://h.example')).toContain('PM_VERIFY_LEAN_MEMORY_MB=8192');
     expect(extractBundleInfo(BUNDLE_MANIFEST)).toEqual({
       version: '2.15.0',
       sha256: BUNDLE_MANIFEST.files['client.pyz'].sha256,
@@ -446,4 +502,21 @@ describe('join pure helpers', () => {
     });
     expect(extractBundleInfo(null)).toEqual({ version: null, sha256: null, sizeBytes: null });
   });
+});
+
+it('uses the local staging device installer without probing retired invitations', async () => {
+  vi.stubEnv('VITE_API_BASE', 'https://proofmesh.dwknowledge.cloud');
+  const { calls } = mockHost(defaultHost({
+    'GET /api/web/bootstrap': {
+      body: { github_enabled: true, github_device_pat: true, installer_origin: null },
+    },
+  }));
+  renderJoin();
+  await screen.findByText(/无需复制个人令牌/);
+  fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
+  expect(document.querySelector('.install-command')).toHaveTextContent(
+    'curl -fsSL https://proofmesh.dwknowledge.cloud/client/v3/install.sh | sh',
+  );
+  expect(screen.queryByText('邀请码兑换')).not.toBeInTheDocument();
+  expect(calls.some(({ path }) => path === '/api/github/join')).toBe(false);
 });

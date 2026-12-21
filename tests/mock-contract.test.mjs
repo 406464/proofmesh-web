@@ -219,6 +219,72 @@ describe('bootstrap & public reads', () => {
 });
 
 describe('workbench reads', () => {
+  it('returns public project summaries anonymously and a separate bench detail', async () => {
+    const path = '/api/v4/projects';
+    const anon = await get(path, null);
+    assert.equal(anon.status, 200);
+    assert.equal(anon.headers.get('vary'), 'Authorization, Cookie');
+    const sample = { project_id: 'sample', owner_id: 'Plan', title: 'Synthetic', visibility: 'public' };
+    const sampleSummary = anon.body.items.find((item) => item.project_id === 'sample');
+    assert.deepEqual(sampleSummary, sample);
+    assert.equal(anon.body.items.some((item) => item.project_id === 'hidden'), false);
+    assert.ok(anon.body.items.every((item) => !('members' in item)));
+
+    const detail = await get(path + '/sample', null);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.project_id, 'sample');
+    assert.equal(detail.body.visibility, 'public');
+    assert.equal('members' in detail.body, false);
+    assert.deepEqual(detail.body.benches.map((bench) => bench.bench_id), ['parity-725']);
+    assert.equal(detail.body.benches[0].manifest_version, '0.1.0');
+    assert.equal(detail.body.benches[0].revision, 1);
+    assert.equal(detail.body.benches[0].manifest.schema_version, 1);
+    assert.equal((await get(path + '/missing', null)).status, 404);
+    assert.equal((await get(path + '/hidden', null)).body.error, 'project_resource_not_found');
+  });
+
+  it('serves separate work and review summaries without loading a delivery body', async () => {
+    const base = '/api/v4/projects/sample';
+    const work = base + '/work?claimable=true&limit=4';
+    const inbox = base + '/deliveries?pending=true&limit=4';
+    assert.equal((await get(work, null)).status, 200);
+    assert.equal((await get(base + '/work?pending=true', null)).status, 400);
+    assert.equal((await get('/api/v4/projects/absent/deliveries', null)).status, 404);
+    assert.equal((await get(inbox + '&limit=8', null)).status, 400);
+    const w = (await get(work, null)).body.items[0];
+    assert.equal(w.work_id, 'probe-01');
+    assert.equal(w.claimable, true);
+    const allWork = await get(base + '/work', null);
+    assert.deepEqual(allWork.body.items.map((item) => item.work_id), ['probe-01', 'probe-02']);
+    assert.equal(allWork.body.items[1].claimable, false);
+    const d = (await get(inbox, null)).body.items[0];
+    assert.equal(d.delivery_id, 'delivery-01');
+    assert.equal(d.review_status, 'pending');
+    assert.equal(d.verification_status, 'unverified');
+    assert.equal('content' in d, false);
+    assert.deepEqual((await get(inbox + '&after=' + d.delivery_id)).body.items, []);
+    const allDeliveries = await get(base + '/deliveries', null);
+    assert.deepEqual(allDeliveries.body.items.map((item) => item.delivery_id), ['delivery-01']);
+    assert.equal('content' in allDeliveries.body.items[0], false);
+
+    const workDetail = await get(base + '/work/probe-01', null);
+    assert.equal(workDetail.status, 200);
+    assert.equal(workDetail.body.work_id, 'probe-01');
+    assert.equal(workDetail.body.status, 'OPEN');
+    assert.equal(workDetail.body.work_version, 1);
+    assert.ok(Array.isArray(workDetail.body.events) && workDetail.body.events.length > 0);
+    assert.equal(workDetail.body.verification_status, 'unverified');
+    const deliveryDetail = await get(base + '/deliveries/delivery-01', null);
+    assert.equal(deliveryDetail.status, 200);
+    assert.equal(deliveryDetail.body.delivery_id, 'delivery-01');
+    assert.equal(deliveryDetail.body.review_status, 'pending');
+    assert.equal(deliveryDetail.body.verification_status, 'unverified');
+    assert.ok(deliveryDetail.body.content.includes('样本间距复查报告'));
+    assert.equal(deliveryDetail.body.content_sha256, 'a'.repeat(64));
+    assert.equal((await get(base + '/deliveries/missing', null)).status, 404);
+    assert.equal((await get(base + '/work/missing', null)).status, 404);
+  });
+
   it('lists tasks and a task detail with nodes and proposals', async () => {
     const list = await get('/api/tasks');
     assert.equal(list.status, 200);
@@ -295,6 +361,8 @@ describe('admin surface', () => {
     assert.equal(denied.status, 403);
     const { body } = await get('/api/admin/overview');
     for (const key of ['config', 'live', 'gateway', 'broadcasts', 'github']) assert.ok(key in body);
+    assert.equal(body.config.reload_supported, false);
+    assert.equal(body.config.reload_status, 'unsupported');
     assert.ok(Array.isArray(body.config.controls));
     assert.ok(
       !body.config.controls.some((control) => control.key === 'advanced_worker_overrides'),
@@ -553,8 +621,10 @@ describe('itemized multi-role contract acceptance (#1)', () => {
     // Optimistic concurrency 409 on stale expected setting
     assert.equal((await post('/api/admin/settings', { key: 'max_concurrency', expected: 999, value: 8 }, 'dev-admin')).status, 409);
 
-    // Reload + GitHub admin actions
-    assert.equal((await post('/api/admin/reload', {}, 'dev-admin')).status, 200);
+    // Pure Rust pm-host does not support hot config reload (web#139) + GitHub admin actions
+    const reloadReply = await post('/api/admin/reload', {}, 'dev-admin');
+    assert.equal(reloadReply.status, 501);
+    assert.equal(reloadReply.body.error, 'reload_not_supported');
     assert.equal((await post('/api/admin/github', { action: 'approve', github_id: 583231, request_id: 'req_7' }, 'dev-admin')).status, 200);
     assert.equal((await post('/api/admin/github', { action: 'start_migration' }, 'dev-admin')).status, 200);
     const overviewAfter = (await get('/api/admin/overview', 'dev-admin')).body;
@@ -718,7 +788,7 @@ describe('v2 · auth & role matrix', () => {
       ['GET', '/api/admin/verifiers/health-events', null, adminOnly],
       ['GET', '/api/admin/goldbach/catalogue', null, adminOnly],
       ['POST', '/api/admin/maintenance', { enabled: false }, adminOnly],
-      ['POST', '/api/admin/reload', {}, adminOnly],
+      ['POST', '/api/admin/reload', {}, { anon: 401, verifier: 403, prover: 403, planner: 403, admin: 501 }],
       ['POST', '/api/tasks', { module_name: 'Conjectures.Matrix.Demo', frozen_statement: 'theorem m : True := trivial' }, { anon: 401, verifier: 403, prover: 403, planner: 201, admin: 201 }],
       ['POST', '/api/tasks/L-task-002/policy', { priority: 50 }, plannerOnly],
       ['POST', '/api/tasks/L-task-002/nodes/child-1/guidance', { guidance: 'matrix' }, plannerOnly],
@@ -1537,5 +1607,148 @@ describe('result patrol routes (#642)', () => {
     const run = await post('/api/patrol/run', {}, 'dev-admin');
     assert.equal(run.status, 200);
     assert.ok(run.body.total >= 4);
+  });
+});
+
+describe('public project browsing and visibility (#969 / #878)', () => {
+  async function request(path, { method = 'GET', token, cookie, body } = {}) {
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (cookie) headers.Cookie = cookie;
+    if (method === 'POST') headers['Content-Type'] = 'application/json';
+    const response = await fetch(base + path, {
+      method, headers, body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+    });
+    return { status: response.status, headers: response.headers, body: await response.json() };
+  }
+
+  it('serves public projects and their work/deliveries anonymously while private stays 404', async () => {
+    const list = await get('/api/v4/projects', null);
+    assert.equal(list.status, 200);
+    assert.equal(list.headers.get('vary'), 'Authorization, Cookie');
+    assert.ok(list.body.items.some((item) => item.project_id === 'sample' && item.visibility === 'public'));
+    assert.equal(list.body.items.some((item) => item.project_id === 'hidden'), false);
+    assert.ok(list.body.items.every((item) => !('members' in item)));
+
+    for (const path of [
+      '/api/v4/projects/sample',
+      '/api/v4/projects/sample/work',
+      '/api/v4/projects/sample/work/probe-01',
+      '/api/v4/projects/sample/deliveries',
+      '/api/v4/projects/sample/deliveries/delivery-01',
+    ]) {
+      const response = await get(path, null);
+      assert.equal(response.status, 200, path);
+      assert.equal(response.headers.get('vary'), 'Authorization, Cookie', path);
+      assert.equal(response.headers.get('cache-control'), 'no-store', path);
+    }
+
+    for (const path of [
+      '/api/v4/projects/hidden',
+      '/api/v4/projects/hidden/work',
+      '/api/v4/projects/hidden/work/hidden-01',
+      '/api/v4/projects/hidden/deliveries',
+      '/api/v4/projects/hidden/deliveries/hidden-d-01',
+    ]) {
+      const response = await get(path, null);
+      assert.equal(response.status, 404, path);
+      assert.equal(response.body.error, 'project_resource_not_found', path);
+    }
+
+    // An unbound browser cookie reads public projects as anonymous.
+    const unbound = { cookie: '__Host-proofmesh_session=unbound-browser-session' };
+    assert.equal((await request('/api/v4/projects/sample', unbound)).status, 200);
+    assert.equal((await request('/api/v4/projects/sample/work/probe-01', unbound)).status, 200);
+    assert.equal((await request('/api/v4/projects/sample/deliveries/delivery-01', unbound)).status, 200);
+    assert.equal((await request('/api/v4/projects/hidden', unbound)).status, 404);
+
+    // A named member sees their private project; non-member admin does not.
+    const memberList = await get('/api/v4/projects', 'dev-planner');
+    assert.ok(memberList.body.items.some((item) => item.project_id === 'hidden' && item.visibility === 'private'));
+    const hiddenDetail = await get('/api/v4/projects/hidden', 'dev-planner');
+    assert.equal(hiddenDetail.status, 200);
+    assert.equal(hiddenDetail.body.visibility, 'private');
+    assert.equal('members' in hiddenDetail.body, false);
+    assert.equal((await get('/api/v4/projects/hidden', 'dev-admin')).status, 404);
+    const adminList = await get('/api/v4/projects', 'dev-admin');
+    assert.equal(adminList.body.items.some((item) => item.project_id === 'hidden'), false);
+  });
+
+  it('rejects verifier-only, invalid and delegated credentials on public reads', async () => {
+    for (const path of ['/api/v4/projects', '/api/v4/projects/sample', '/api/v4/projects/sample/work', '/api/v4/projects/sample/deliveries']) {
+      const verifier = await get(path, 'dev-verifier');
+      assert.equal(verifier.status, 403, path);
+      const unknown = await get(path, 'dev-nobody');
+      assert.equal(unknown.status, 401, path);
+      const delegated = await request(path, { token: 'pmx_forbidden' });
+      assert.equal(delegated.status, 403, path);
+      assert.equal(delegated.body.error, 'research credential restricted to MCP', path);
+    }
+    const postDelegated = await request('/api/v4/projects', {
+      method: 'POST', token: 'pmx_forbidden', body: { project_id: 'pmx-test', title: 'No' },
+    });
+    assert.equal(postDelegated.status, 403);
+    assert.equal(postDelegated.body.error, 'research credential restricted to MCP');
+    const probe2 = await get('/api/v4/projects/sample/work/probe-02', null);
+    assert.deepEqual(probe2.body.events.map((e) => e.event_id), [1, 2, 3]);
+    assert.ok(typeof probe2.body.events[0].created_at === 'string');
+  });
+
+  it('enforces planner-only project creation and public/private visibility', async () => {
+    const body = { project_id: 'public-lab-138', title: 'Public Lab 138', visibility: 'public' };
+    assert.equal((await post('/api/v4/projects', body, null)).status, 401);
+    const unbound = await request('/api/v4/projects', {
+      method: 'POST', cookie: '__Host-proofmesh_session=unbound-browser-session', body,
+    });
+    assert.equal(unbound.status, 401);
+    assert.equal((await post('/api/v4/projects', body, 'dev-prover')).status, 403);
+    assert.equal((await post('/api/v4/projects', body, 'dev-verifier')).status, 403);
+
+    const invalid = await post('/api/v4/projects', {
+      project_id: 'bad-vis-138', title: 'Bad visibility', visibility: 'unlisted',
+    }, 'dev-planner');
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.error, 'invalid_project_json');
+
+    const created = await post('/api/v4/projects', body, 'dev-planner');
+    assert.equal(created.status, 200);
+    assert.deepEqual(created.body, { project_id: 'public-lab-138', owner_id: 'lin', visibility: 'public' });
+    const duplicate = await post('/api/v4/projects', body, 'dev-planner');
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.error, 'project_exists');
+
+    const anonDetail = await get('/api/v4/projects/public-lab-138', null);
+    assert.equal(anonDetail.status, 200);
+    assert.equal(anonDetail.body.visibility, 'public');
+    assert.equal('members' in anonDetail.body, false);
+    const anonList = await get('/api/v4/projects', null);
+    assert.ok(anonList.body.items.some((item) => item.project_id === 'public-lab-138'));
+
+    const privateBody = { project_id: 'private-lab-138', title: 'Private Lab 138' };
+    const privateCreated = await post('/api/v4/projects', privateBody, 'dev-planner');
+    assert.equal(privateCreated.status, 200);
+    assert.deepEqual(privateCreated.body, {
+      project_id: 'private-lab-138', owner_id: 'lin', visibility: 'private',
+    });
+    assert.equal((await get('/api/v4/projects/private-lab-138', null)).status, 404);
+    assert.equal((await get('/api/v4/projects/private-lab-138', 'dev-planner')).body.visibility, 'private');
+    assert.equal((await get('/api/v4/projects', null)).body.items
+      .some((item) => item.project_id === 'private-lab-138'), false);
+    assert.equal((await get('/api/v4/projects', 'dev-planner')).body.items
+      .some((item) => item.project_id === 'private-lab-138'), true);
+    assert.equal((await get('/api/v4/projects/private-lab-138', 'dev-admin')).status, 404);
+  });
+
+  it('keeps anonymous and non-planner writes on the 401/403 error shape', async () => {
+    const anon = await post('/api/v4/projects', { project_id: 'anon-try-138', title: 'No' }, null);
+    assert.equal(anon.status, 401);
+    assert.equal(typeof anon.body.error, 'string');
+    const cookieOnly = await request('/api/v4/projects', {
+      method: 'POST',
+      cookie: 'pm_github_mock=1',
+      body: { project_id: 'anon-try-138', title: 'No' },
+    });
+    assert.equal(cookieOnly.status, 403);
+    assert.equal(cookieOnly.body.error, 'planner role required');
   });
 });

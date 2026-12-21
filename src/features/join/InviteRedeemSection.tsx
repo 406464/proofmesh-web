@@ -11,7 +11,7 @@ import type { RedeemResponse } from '@/api/types';
 import { CopyButton } from '@/components/CopyButton';
 import { Badge, useToast } from '@/components/ui';
 import { useJoinPolicy } from './useJoinPolicy';
-import { useSession } from '@/core/session';
+import { githubBindingState, useSession } from '@/core/session';
 import {
   MEMBER_ID_ERROR,
   MEMBER_ID_HINT,
@@ -66,7 +66,7 @@ export function InviteRedeemSection() {
     }
     if (parsed.code) {
       if (bootstrap.github_enabled) {
-        if (bootstrap.github_bound && !policy.supported) {
+        if (bootstrap.github_bound && !policy.supported && !policy.failed) {
           clearGithubInvite();
         } else {
           setStorageFailed(!saveGithubInvite(parsed.code, parsed.scope));
@@ -88,7 +88,13 @@ export function InviteRedeemSection() {
         element.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
       }
     }
-  }, [policy.ready, policy.supported, bootstrapReady, bootstrap.github_enabled, bootstrap.github_bound, location.pathname, location.search, location.hash, navigate]);
+  }, [policy.ready, policy.supported, policy.failed, bootstrapReady, bootstrap.github_enabled, bootstrap.github_bound, location.pathname, location.search, location.hash, navigate]);
+
+  useEffect(() => {
+    if (bootstrapReady && bootstrap.github_enabled && bootstrap.github_bound && policy.ready && !policy.failed && !policy.supported) {
+      clearGithubInvite();
+    }
+  }, [bootstrapReady, bootstrap.github_enabled, bootstrap.github_bound, policy.ready, policy.failed, policy.supported]);
 
   const toggleRole = (key: RedeemRoleKey) => {
     setRoles((current) => ({ ...current, [key]: !current[key] }));
@@ -147,28 +153,54 @@ export function InviteRedeemSection() {
   }
 
   if (bootstrap.github_enabled) {
+    const githubUnbound = githubBindingState(bootstrap) === 'unbound';
     return (
       <section
         id="invite"
         ref={sectionRef}
         className="card join-section"
         data-highlighted={highlighted ? 'true' : undefined}
+        aria-busy={policy.loading}
         aria-labelledby={`${baseId}-title`}
         tabIndex={-1}
       >
         <h2 id={`${baseId}-title`}>使用 GitHub 身份加入团队</h2>
-        {policy.open ? (
+        {policy.failed ? (
+          <div className="stack" role="alert">
+            <p className="field-error">读取加入方式失败：{errorMessage(policy.error)}</p>
+            <div className="actions">
+              <button
+                type="button"
+                className="button button-quiet button-small"
+                disabled={policy.loading}
+                onClick={() => policy.retry()}
+              >
+                {policy.loading ? '正在重试…' : '重试读取加入方式'}
+              </button>
+            </div>
+          </div>
+        ) : policy.open ? (
           <p>普通身份无需邀请码，可在个人中心选择身份。新增 Planner 需高级邀请码。</p>
         ) : bootstrap.github_bound && policy.supported ? (
           <p>可在个人中心凭邀请码追加身份。</p>
         ) : bootstrap.github_bound ? (
           <p>当前 GitHub 账号已绑定成员。如需调整角色，请联系管理员。</p>
+        ) : githubUnbound ? (
+          <p>
+            GitHub 已登录为 {bootstrap.github_username}，请在个人中心填写成员 ID 并选择角色，完成加入团队。
+          </p>
         ) : (
           <p>请在个人中心登录 GitHub，填写成员 ID 并选择角色。可同时勾选 Prover 和 Verifier。</p>
         )}
         {storageFailed ? <p role="alert">浏览器无法暂存邀请码，请在个人中心手动填写原邀请码。</p> : null}
         <Link className="button button-primary button-small" to="/account">
-          {bootstrap.github_bound ? (policy.supported ? '在个人中心追加身份' : '查看个人中心') : '前往个人中心加入团队'}
+          {bootstrap.github_bound
+            ? policy.supported
+              ? '在个人中心追加身份'
+              : '查看个人中心'
+            : githubUnbound
+              ? '前往个人中心完成加入'
+              : '前往个人中心加入团队'}
         </Link>
       </section>
     );

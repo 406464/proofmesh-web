@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeRow, TaskDetail, TaskListItem } from '../src/api/types';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
-import { SessionProvider, writeStoredToken } from '../src/core/session';
+import { SessionProvider, useSession, writeStoredToken } from '../src/core/session';
 import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
@@ -235,8 +235,11 @@ function makeDeepTaskDetail(): TaskDetail {
 
 // Exercise the same fixtures with full and proof-free task overviews.
 function overviewRoutes(task: TaskDetail) {
-  const path = `GET /api/tasks/${task.task_id}`;
-  return { [path]: { body: task }, [`${path}?include_proofs=0`]: { body: task } };
+  const path = `GET /api/tasks/${task.task_id}?include_proofs=1`;
+  return {
+    [path]: { body: task },
+    [`GET /api/tasks/${task.task_id}?include_proofs=0`]: { body: task },
+  };
 }
 
 function authRoutes(
@@ -293,6 +296,166 @@ describe('WorkbenchPage · auth gate & role boundaries', () => {
     renderWorkbench('/workbench');
     const link = await screen.findByRole('link', { name: '使用 GitHub 登录' });
     expect(link).toHaveAttribute('href', '/auth/github/start');
+  });
+
+  it('waits for /api/health roles before requesting /api/tasks', async () => {
+    writeStoredToken('tok-verifier');
+    let resolveHealth!: (response: Response) => void;
+    const pendingHealth = new Promise<Response>((resolve) => {
+      resolveHealth = resolve;
+    });
+    const calls: string[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      calls.push(url.pathname + url.search);
+      if (url.pathname === '/api/web/bootstrap') {
+        return json({ github_enabled: false, tokenless_workbench: false });
+      }
+      if (url.pathname === '/api/health') return pendingHealth;
+      if (url.pathname === '/api/tasks') return json([]);
+      return json({});
+    }));
+
+    renderWorkbench('/workbench');
+    await waitFor(() => expect(calls).toContain('/api/health'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls.some((path) => path.startsWith('/api/tasks'))).toBe(false);
+
+    resolveHealth(json({ ok: true, role: 'verifier', roles: ['verifier'], member_id: 'vera' }));
+    expect(await screen.findByText('当前身份无权访问证明工作台')).toBeInTheDocument();
+    expect(calls.some((path) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
+  it('waits for delayed /api/health without flashing the empty task directory', async () => {
+    writeStoredToken('tok-prover');
+    let resolveHealth!: (response: Response) => void;
+    const pendingHealth = new Promise<Response>((resolve) => {
+      resolveHealth = resolve;
+    });
+    const calls: string[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      calls.push(url.pathname + url.search);
+      if (url.pathname === '/api/web/bootstrap') {
+        return json({ github_enabled: false, tokenless_workbench: false });
+      }
+      if (url.pathname === '/api/health') return pendingHealth;
+      if (url.pathname === '/api/tasks') return json(SAMPLE_TASKS);
+      return json({});
+    }));
+
+    renderWorkbench('/workbench');
+    await waitFor(() => expect(calls).toContain('/api/health'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls.some((path) => path.startsWith('/api/tasks'))).toBe(false);
+    expect(screen.queryByText('暂无证明任务')).not.toBeInTheDocument();
+
+    resolveHealth(json({ ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' }));
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+  });
+
+  it('shows a recoverable health card on /workbench after a failed health check', async () => {
+    writeStoredToken('tok-prover');
+    let failures = 1;
+    mockHost(authRoutes('prover', {
+      'GET /api/health': () => {
+        if (failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { error: 'health unavailable' } };
+        }
+        return { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } };
+      },
+    }));
+
+    renderWorkbench('/workbench');
+    expect(await screen.findByRole('heading', { name: '身份校验失败' })).toBeInTheDocument();
+    expect(screen.queryByText('暂无证明任务')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试校验' }));
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+  });
+
+  it('keeps the tokenless workbench readable for anonymous visitors', async () => {
+    const { calls } = mockHost({
+      'GET /api/web/bootstrap': { body: { github_enabled: false, tokenless_workbench: true } },
+      'GET /api/tasks': { body: SAMPLE_TASKS },
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: makeDeepTaskDetail() },
+    });
+
+    renderWorkbench('/workbench');
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/health')).toBe(false);
+  });
+
+  it('does not issue 403 task reads when switching from prover to a verifier token', async () => {
+    writeStoredToken('tok-prover');
+    const taskAuth: Array<string | null> = [];
+    const healthAuth: Array<string | null> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost');
+      const auth = new Headers(init?.headers).get('Authorization');
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.pathname === '/api/web/bootstrap') {
+        return json({ github_enabled: false, tokenless_workbench: false });
+      }
+      if (url.pathname === '/api/health') {
+        healthAuth.push(auth);
+        return json(
+          auth === 'Bearer tok-verifier'
+            ? { ok: true, role: 'verifier', roles: ['verifier'], member_id: 'vera' }
+            : { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' },
+        );
+      }
+      if (url.pathname === '/api/tasks') {
+        taskAuth.push(auth);
+        return json(SAMPLE_TASKS);
+      }
+      return json({});
+    }));
+
+    function SwitchToken() {
+      const { setToken } = useSession();
+      return (
+        <button type="button" onClick={() => setToken('tok-verifier')}>
+          switch-verifier
+        </button>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/workbench']}>
+        <SessionProvider>
+          <ToastProvider>
+            <ConfirmProvider>
+              <SwitchToken />
+              <Routes>
+                <Route path="/workbench" element={<WorkbenchPage />} />
+              </Routes>
+            </ConfirmProvider>
+          </ToastProvider>
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+    expect(taskAuth.every((value) => value === 'Bearer tok-prover')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'switch-verifier' }));
+    expect(await screen.findByText('当前身份无权访问证明工作台')).toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(healthAuth).toContain('Bearer tok-verifier');
+    expect(taskAuth.every((value) => value === 'Bearer tok-prover')).toBe(true);
   });
 
   it('blocks verifier-only credentials without requesting /api/tasks', async () => {
@@ -632,7 +795,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
 describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, explorations, verifications, draft, toolkit)', () => {
   it('loads planner source only when opening the proof tab on an overview-only Host', async () => {
     writeStoredToken('tok-admin');
-    const full = '/api/tasks/L-deep-tree-069';
+    const full = '/api/tasks/L-deep-tree-069?include_proofs=1';
     const { calls } = mockHost(authRoutes('admin', {
       [full]: { body: { ...makeDeepTaskDetail(), merged_source: 'example : True := trivial' } },
     }));
@@ -816,6 +979,52 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(tab).toHaveAccessibleName('提案与策略 0');
   });
 
+  it('saves native task policy without exploration settings and keeps proposals read-only', async () => {
+    writeStoredToken('tok-admin');
+    const { calls } = mockHost(authRoutes('admin', {
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'planner', 'mcp'] } },
+      'POST /api/tasks/L-deep-tree-069/policy': { body: { priority: 80 } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    expect(await screen.findByText('prop_deep_1')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '批准提案' })).toBeNull();
+    expect(screen.queryByLabelText(/探索并行上限/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/优先级/), { target: { value: '80' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    await waitFor(() => expect(calls.some(({ path }) => path.endsWith('/policy'))).toBe(true));
+    const body = calls.find(({ path }) => path.endsWith('/policy'))?.body;
+    expect(body).toMatchObject({ priority: 80, dispatch_enabled: expect.any(Boolean) });
+    expect(body).not.toHaveProperty('exploration_enabled');
+    expect(body).not.toHaveProperty('exploration_active_limit');
+    expect(body).not.toHaveProperty('exploration_draft_limit');
+  });
+
+  it('shows attribution without scores and skips unavailable workbench endpoints', async () => {
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'planner', 'mcp'] } },
+      'GET /api/tasks/L-deep-tree-069/credits': {
+        body: {
+          contributors: [
+            { contributor: 'Ada', model_id: 'model-a', model_family: 'a', harness: 'Agent', harness_version: null, verified_leaves: 3, decompositions: 2 },
+            { contributor: 'Ada', model_id: 'model-b', model_family: 'b', harness: 'Agent', harness_version: '2', verified_leaves: 1, decompositions: 0 },
+          ],
+          attribution_markdown: 'Attribution example',
+        },
+      },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=explorations');
+    const tab = await screen.findByRole('tab', { name: '任务贡献' });
+    expect(screen.queryByRole('tab', { name: /探索工单|草稿验证/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: /证明树/ })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(tab);
+    expect(await screen.findByText('Attribution example')).toBeVisible();
+    expect(screen.getAllByText('Ada')).toHaveLength(2);
+    expect(screen.getByText('Agent 2')).toBeVisible();
+    expect(screen.queryByText('总分')).toBeNull();
+    expect(calls.some(({ path }) => /\/(explorations|verifications)/.test(path))).toBe(false);
+  });
+
   it('approves proposals when allowed and updates task policy', async () => {
     writeStoredToken('tok-admin');
     const { calls } = mockHost(
@@ -862,6 +1071,11 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
         tags: ['goldbach', 'v2'],
         expected_tags: ['goldbach', 'issue-69'],
       });
+      // Unchanged exploration fields must be omitted so pure-Rust v4 Hosts do not reject with 501.
+      const body = post?.body as Record<string, unknown>;
+      expect(body).not.toHaveProperty('exploration_enabled');
+      expect(body).not.toHaveProperty('exploration_active_limit');
+      expect(body).not.toHaveProperty('exploration_draft_limit');
     });
   });
 

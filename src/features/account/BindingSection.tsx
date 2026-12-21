@@ -32,10 +32,12 @@ export function BindingSection({ account, onAccountUpdated, onRefresh }: Binding
   const unbound = !account.member_id && !account.pending;
 
   useEffect(() => {
-    if (!unbound && policy.ready && (!policy.supported || account.pending)) clearGithubInvite();
-  }, [unbound, policy.ready, policy.supported, account.pending]);
+    if (!unbound && policy.ready && !policy.failed && (!policy.supported || account.pending)) {
+      clearGithubInvite();
+    }
+  }, [unbound, policy.ready, policy.failed, policy.supported, account.pending]);
 
-  const form = policy.ready && !account.pending && (unbound || policy.supported) ? (
+  const form = policy.ready && !policy.failed && !account.pending && (unbound || policy.supported) ? (
     <InviteJoinForm
       key={JSON.stringify([account.member_id, account.roles])}
       account={account}
@@ -46,18 +48,38 @@ export function BindingSection({ account, onAccountUpdated, onRefresh }: Binding
   ) : null;
 
   if (unbound) {
-    const title = policy.open ? '选择成员身份' : '凭邀请码加入';
+    const title = policy.failed
+      ? '无法读取加入方式'
+      : policy.open ? '选择成员身份' : '凭邀请码加入';
     return (
       <div className="split" aria-label="成员身份绑定">
-        <section className="card account-onboarding-card" aria-busy={!policy.ready} aria-labelledby="member-join-title">
+        <section
+          className="card account-onboarding-card"
+          aria-busy={!policy.ready || policy.loading}
+          aria-labelledby="member-join-title"
+        >
           <h2 id="member-join-title">{policy.ready ? title : '正在读取加入方式…'}</h2>
-          {policy.ready && (
+          {policy.failed ? (
+            <div className="stack" role="alert">
+              <p className="field-error">读取加入方式失败：{errorMessage(policy.error)}</p>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="button button-quiet button-small"
+                  disabled={policy.loading}
+                  onClick={() => policy.retry()}
+                >
+                  {policy.loading ? '正在重试…' : '重试读取加入方式'}
+                </button>
+              </div>
+            </div>
+          ) : policy.ready ? (
             <p className="hint">
               {policy.open
                 ? '普通身份可直接加入，新增 Planner 需要高级邀请码。'
                 : '使用团队邀请码创建成员身份并绑定当前 GitHub 账号。'}
             </p>
-          )}
+          ) : null}
           {form}
         </section>
 
@@ -79,6 +101,22 @@ export function BindingSection({ account, onAccountUpdated, onRefresh }: Binding
 
   return (
     <>
+      {!account.pending && policy.failed ? (
+        <section className="card stack" role="alert" aria-busy={policy.loading}>
+          <h2>无法读取角色升级方式</h2>
+          <p className="field-error">读取加入方式失败：{errorMessage(policy.error)}</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="button button-quiet button-small"
+              disabled={policy.loading}
+              onClick={() => policy.retry()}
+            >
+              {policy.loading ? '正在重试…' : '重试读取加入方式'}
+            </button>
+          </div>
+        </section>
+      ) : null}
       {form}
       <details className="card account-disclosure">
         <summary className="account-disclosure-summary">{summaryTitle}</summary>

@@ -6,14 +6,15 @@
  */
 
 import { useState } from 'react';
-import { errorMessage } from '@/api/client';
+import { hasVerifierPool } from '@/api/config';
+import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
 import type { AdminOverview, CommandResult } from '@/api/types';
 import { Badge, DataTable, useConfirm, useToast, type DataColumn } from '@/components/ui';
 import { PassRateValue } from '@/components/PassRateValue';
 import { formatCompact, formatDuration, formatInteger } from '@/core/format';
 import { useSession } from '@/core/session';
-import { formatTimestamp, RELOAD_LABELS } from './utils';
+import { formatTimestamp, isCapabilityUnavailableError, RELOAD_LABELS } from './utils';
 
 interface BuildDetailRow {
   module: string;
@@ -63,13 +64,15 @@ export interface OverviewTabProps {
 }
 
 export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }: OverviewTabProps) {
-  const { client } = useSession();
+  const { client, bootstrap } = useSession();
+  const showPool = hasVerifierPool(bootstrap);
   const confirm = useConfirm();
   const toast = useToast();
 
   const [maintBusy, setMaintBusy] = useState(false);
   const [reloadBusy, setReloadBusy] = useState(false);
   const [reloadResult, setReloadResult] = useState<string>('');
+  const [reloadUnavailable, setReloadUnavailable] = useState(false);
 
   if (!overview && loading) {
     return (
@@ -84,7 +87,11 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
   if (!overview && error) {
     return (
       <section className="card empty-state" role="alert">
-        <p>读取管理总览失败：{errorMessage(error)}</p>
+        <p>
+          {isCapabilityUnavailableError(error)
+            ? '当前 Host 未启用管理概览能力组（admin-control，GET /api/admin/overview 返回 404），请检查 PROOFMESH_CAPABILITIES 配置。'
+            : `读取管理总览失败：${errorMessage(error)}`}
+        </p>
         <button type="button" className="button button-small" onClick={onRefresh}>
           重试
         </button>
@@ -103,6 +110,10 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
   const maintenanceEnabled = Boolean(overview.maintenance?.enabled);
   const maintenanceUpdatedAt = overview.maintenance?.updated_at;
   const pendingGithub = overview.github?.requests?.length ?? 0;
+  const reloadSupported =
+    overview.config?.reload_supported === true &&
+    overview.config?.reload_status !== 'unsupported' &&
+    !reloadUnavailable;
 
   const uptimeSeconds =
     typeof runtime?.uptime_seconds === 'number'
@@ -154,9 +165,16 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
       toast.show(summary, { tone: 'success' });
       onRefresh();
     } catch (err) {
-      const msg = `配置热重载失败：${errorMessage(err)}`;
-      setReloadResult(msg);
-      toast.show(msg, { tone: 'error' });
+      if (err instanceof ApiError && (err.status === 404 || err.status === 501)) {
+        setReloadUnavailable(true);
+        const msg = '当前 Host 不支持配置热重载，请修改环境变量或部署配置后重启服务生效。';
+        setReloadResult(msg);
+        toast.show(msg, { tone: 'error' });
+      } else {
+        const msg = `配置热重载失败：${errorMessage(err)}`;
+        setReloadResult(msg);
+        toast.show(msg, { tone: 'error' });
+      }
     } finally {
       setReloadBusy(false);
     }
@@ -242,26 +260,41 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
 
         <section className="card" aria-labelledby="admin-reload-heading">
           <div className="card-head">
-            <h2 id="admin-reload-heading">配置热重载</h2>
-            <Badge tone={overview.config?.reload_status === 'rejected' ? 'pit' : 'skin'}>
-              {RELOAD_LABELS[overview.config?.reload_status ?? ''] ?? overview.config?.reload_status ?? '已就绪'}
+            <h2 id="admin-reload-heading">配置变更与生效</h2>
+            <Badge
+              tone={
+                !reloadSupported
+                  ? 'muted'
+                  : overview.config?.reload_status === 'rejected'
+                    ? 'pit'
+                    : 'skin'
+              }
+            >
+              {!reloadSupported
+                ? RELOAD_LABELS.unsupported
+                : (RELOAD_LABELS[overview.config?.reload_status ?? ''] ?? overview.config?.reload_status ?? '已就绪')}
             </Badge>
           </div>
           <div className="admin-op-row">
             <div className="admin-op-info">
-              <strong>重新读取部署配置</strong>
+              <strong>{reloadSupported ? '重新读取部署配置' : '配置变更需重启生效'}</strong>
               <span className="hint" role="status" aria-live="polite">
-                {reloadResult || '修改令牌文件或部署参数后可在此触发热重载，无需中断 Host。'}
+                {reloadResult ||
+                  (reloadSupported
+                    ? '修改令牌文件或部署参数后可在此触发热重载，无需中断 Host。'
+                    : '当前纯 Rust pm-host 不支持运行期热重载，修改环境变量或部署参数后请通过重启服务生效。')}
               </span>
             </div>
-            <button
-              type="button"
-              className="button button-small"
-              disabled={reloadBusy}
-              onClick={() => void triggerReload()}
-            >
-              {reloadBusy ? '重载中…' : '热重载配置'}
-            </button>
+            {reloadSupported ? (
+              <button
+                type="button"
+                className="button button-small"
+                disabled={reloadBusy}
+                onClick={() => void triggerReload()}
+              >
+                {reloadBusy ? '重载中…' : '热重载配置'}
+              </button>
+            ) : null}
           </div>
         </section>
       </div>
@@ -285,8 +318,8 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
               <dd>
                 <span className="stat-value">{formatInteger(online?.total_nodes)}</span>
                 <small>
-                  P {formatInteger(roles?.planner)} · Pr {formatInteger(roles?.prover)} · V{' '}
-                  {formatInteger(verifiers?.online_workers ?? roles?.verifier)}
+                  P {formatInteger(roles?.planner)} · Pr {formatInteger(roles?.prover)}
+                  {showPool && ` · V ${formatInteger(verifiers?.online_workers ?? roles?.verifier)}`}
                 </small>
               </dd>
             </div>
@@ -352,84 +385,85 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
           </dl>
         </section>
 
-        <section className="card panel panel-wide" aria-labelledby="admin-queue-heading">
-          <div className="card-head">
-            <h2 id="admin-queue-heading">验证作业队列与构建状态</h2>
-            <button type="button" className="text-button" onClick={() => onSelectTab('verifiers')}>
-              查看节点明细
-            </button>
-          </div>
-          <dl className="stats">
-            <div className="stat">
-              <dt>排队中</dt>
-              <dd>
-                <span className="stat-value">{formatInteger(verifiers?.jobs?.QUEUED ?? 0)}</span>
-              </dd>
+        {showPool && (
+          <section className="card panel panel-wide" aria-labelledby="admin-queue-heading">
+            <div className="card-head">
+              <h2 id="admin-queue-heading">验证作业队列与构建状态</h2>
+              <button type="button" className="text-button" onClick={() => onSelectTab('verifiers')}>
+                查看节点明细
+              </button>
             </div>
-            <div className="stat">
-              <dt>执行中</dt>
-              <dd>
-                <span className="stat-value">{formatInteger(verifiers?.jobs?.CLAIMED ?? 0)}</span>
-                <small>
-                  槽位 {formatInteger(verifiers?.busy_slots)} / {formatInteger(verifiers?.total_slots)}
-                </small>
-              </dd>
-            </div>
-            <div className="stat">
-              <dt>已完成</dt>
-              <dd>
-                <span className="stat-value">{formatInteger(verifiers?.jobs?.DONE ?? 0)}</span>
-              </dd>
-            </div>
-            <div className="stat">
-              <dt>失败 / 过期</dt>
-              <dd>
-                <span className="stat-value">
-                  {formatInteger(verifiers?.jobs?.FAILED ?? 0)} / {formatInteger(verifiers?.jobs?.EXPIRED ?? 0)}
-                </span>
-              </dd>
-            </div>
-          </dl>
+            <dl className="stats">
+              <div className="stat">
+                <dt>排队中</dt>
+                <dd>
+                  <span className="stat-value">{formatInteger(verifiers?.jobs?.QUEUED ?? 0)}</span>
+                </dd>
+              </div>
+              <div className="stat">
+                <dt>执行中</dt>
+                <dd>
+                  <span className="stat-value">{formatInteger(verifiers?.jobs?.CLAIMED ?? 0)}</span>
+                  <small>
+                    槽位 {formatInteger(verifiers?.busy_slots)} / {formatInteger(verifiers?.total_slots)}
+                  </small>
+                </dd>
+              </div>
+              <div className="stat">
+                <dt>已完成</dt>
+                <dd>
+                  <span className="stat-value">{formatInteger(verifiers?.jobs?.DONE ?? 0)}</span>
+                </dd>
+              </div>
+              <div className="stat">
+                <dt>失败 / 过期</dt>
+                <dd>
+                  <span className="stat-value">
+                    {formatInteger(verifiers?.jobs?.FAILED ?? 0)} / {formatInteger(verifiers?.jobs?.EXPIRED ?? 0)}
+                  </span>
+                </dd>
+              </div>
+            </dl>
 
-          {capacityEntries.length > 0 ? (
-            <div className="stack" data-gap="sm" style={{ marginTop: 22 }}>
-              <table className="capacity">
-                <caption>各验证能力容量</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">能力 / 后端</th>
-                    <th scope="col">可派节点</th>
-                    <th scope="col">空闲槽位</th>
-                    <th scope="col">排队作业</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {capacityEntries.map(([kind, cap]) => (
-                    <tr key={kind} data-idle={cap.workers ? undefined : 'true'}>
-                      <th scope="row">{kind}</th>
-                      <td>{formatInteger(cap.workers)}</td>
-                      <td>{formatInteger(cap.free_slots)}</td>
-                      <td>{formatInteger(cap.queued)}</td>
+            {capacityEntries.length > 0 ? (
+              <div className="stack" data-gap="sm" style={{ marginTop: 22 }}>
+                <table className="capacity">
+                  <caption>各验证能力容量</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">能力 / 后端</th>
+                      <th scope="col">可派节点</th>
+                      <th scope="col">空闲槽位</th>
+                      <th scope="col">排队作业</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
+                  </thead>
+                  <tbody>
+                    {capacityEntries.map(([kind, cap]) => (
+                      <tr key={kind} data-idle={cap.workers ? undefined : 'true'}>
+                        <th scope="row">{kind}</th>
+                        <td>{formatInteger(cap.workers)}</td>
+                        <td>{formatInteger(cap.free_slots)}</td>
+                        <td>{formatInteger(cap.queued)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
 
-          {builds.length > 0 ? (
-            <div style={{ marginTop: 20 }}>
-              <DataTable
-                rows={builds}
-                columns={buildColumns}
-                rowKey={(row) => `${row.module}:${row.assigned_worker}`}
-                caption="依赖模块构建状态"
-                pageSize={0}
-              />
-            </div>
-          ) : null}
-        </section>
-
+            {builds.length > 0 ? (
+              <div style={{ marginTop: 20 }}>
+                <DataTable
+                  rows={builds}
+                  columns={buildColumns}
+                  rowKey={(row) => `${row.module}:${row.assigned_worker}`}
+                  caption="依赖模块构建状态"
+                  pageSize={0}
+                />
+              </div>
+            ) : null}
+          </section>
+        )}
         <section className="card panel panel-wide" aria-labelledby="admin-alerts-heading">
           <div className="card-head">
             <h2 id="admin-alerts-heading">系统告警</h2>

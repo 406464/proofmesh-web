@@ -24,18 +24,39 @@ export function detectPlatform(): Platform {
   return 'linux';
 }
 
-/** Accepts only a bare http(s) origin (plus optional deployment path). */
+/** Loopback hosts may use http:// for local development; everything else must be HTTPS. */
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+}
+
+/** Accepts only a bare https origin (plus optional deployment path); plaintext http
+ *  is limited to loopback development hosts so copied install commands cannot be
+ *  fetched over an interceptable channel. Brackets are only allowed on IPv6 hosts,
+ *  never inside the deployment pathname (which would trigger curl/shell globbing). */
 export function safeInstallerOrigin(value: string | null | undefined): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    if (url.protocol === 'http:') {
+      if (!isLoopbackHost(url.hostname)) return null;
+    } else if (url.protocol !== 'https:') {
+      return null;
+    }
     if (url.username || url.password || url.search || url.hash) return null;
-    const origin = `${url.origin}${url.pathname}`.replace(/\/+$/, '');
-    return /^[A-Za-z0-9:/._~%-]+$/.test(origin) ? origin : null;
+    const baseOrigin = url.origin;
+    const pathname = url.pathname.replace(/\/+$/, '');
+    if (!/^[A-Za-z0-9:/._~%[\]-]+$/.test(baseOrigin)) return null;
+    if (!/^[A-Za-z0-9/._~%-]*$/.test(pathname)) return null;
+    return `${baseOrigin}${pathname}`;
   } catch {
     return null;
   }
+}
+
+/** Single-quotes a POSIX shell URL argument when brackets (e.g. IPv6 `[::1]`) are present
+ *  so zsh/sh do not fail with glob expansion errors. */
+function quotePosixUrl(value: string): string {
+  return /[[\]]/.test(value) ? `'${value}'` : value;
 }
 
 const STAGING = 'https://proofmesh.dwknowledge.cloud';
@@ -43,10 +64,10 @@ const DEV_CHANNEL = 'https://raw.githubusercontent.com/ProofMesh-org/ProofMesh/v
 const RELEASE_CHANNEL = 'https://raw.githubusercontent.com/ProofMesh-org/proofmesh-client/v3-dist';
 const PRODUCTION_V3 = `${SITE.fallbackInstallerOrigin}${paths.v3InstallerBase()}`;
 
-export function installerChannel(advertised: string | null) {
+export function installerChannel(advertised: string | null, devicePat = false) {
   const host = safeInstallerOrigin(apiBase() || location.origin);
   const origin = safeInstallerOrigin(advertised) ?? host ?? SITE.fallbackInstallerOrigin;
-  if (host === STAGING || origin === STAGING) return { scripts: DEV_CHANNEL, dev: true, external: true };
+  if (host === STAGING || origin === STAGING) return { scripts: devicePat ? STAGING + paths.v3InstallerBase() : DEV_CHANNEL, dev: true, external: true };
   // The same-origin v3 scripts are still external to the root bundle:
   // /client-bundle.json is reserved for v2 profile upgrades.
   if (import.meta.env.VITE_PROOFMESH_INSTALLER_CHANNEL === 'v3-dist' &&
@@ -63,7 +84,7 @@ export function installerChannel(advertised: string | null) {
 export function installCommand(platform: Platform, origin: string): string {
   return platform === 'windows'
     ? `irm ${origin}${paths.installPs1()} | iex`
-    : `curl -fsSL ${origin}${paths.installSh()} | sh`;
+    : `curl -fsSL ${quotePosixUrl(`${origin}${paths.installSh()}`)} | sh`;
 }
 
 export interface BundleArtifactInfo {
@@ -109,12 +130,14 @@ export const VERIFIER_CHMOD_COMMAND = `chmod 600 ${VERIFIER_ENV_PATH}`;
 export const VERIFIER_COMPOSE_COMMAND = 'docker compose up -d && docker compose ps';
 
 export function verifierEnrollCommand(origin: string, workerName = DEFAULT_VERIFIER_NAME): string {
-  return `proofmesh-client worker enroll --host ${origin} --name ${workerName} --role draft_verifier --token-out token.txt`;
+  return `proofmesh-client worker enroll --host ${quotePosixUrl(origin)} --name ${workerName} --role draft_verifier --token-out token.txt`;
 }
 
 export function verifierEnvTemplate(origin: string): string {
   return [
-    'PROOFMESH_TOKEN=<粘贴 token.txt 中的令牌>',
-    `PROOFMESH_URL=${origin}`,
+    `PM_VERIFY_URL=${origin}`,
+    'PM_VERIFY_WORKER_TOKEN=<粘贴 token.txt 中的令牌>',
+    `PM_VERIFY_WORKER_ID=${DEFAULT_VERIFIER_NAME}`,
+    'PM_VERIFY_LEAN_MEMORY_MB=8192',
   ].join('\n');
 }

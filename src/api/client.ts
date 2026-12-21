@@ -48,30 +48,38 @@ export interface RequestOptions {
   timeoutMs?: number;
   /** Skip the ETag cache entry for this read. */
   noCache?: boolean;
+  /** Skip attaching the Authorization Bearer header (e.g. cookie-only session probes). */
+  omitAuth?: boolean;
 }
 
 type CacheEntry = { etag: string; value: unknown };
 
 export class ApiClient {
   private cache = new Map<string, CacheEntry>();
+  /** Session generation: responses from an older credential session are stale. */
+  private generation = 0;
 
   constructor(
     private readonly readToken: () => string,
-    private readonly onUnauthorized?: () => void,
+    private readonly onUnauthorized?: (status: number, path: string) => void,
     private readonly base: () => string = apiBase,
   ) {}
 
-  /** Drop every cached read; called when the credential changes. */
+  /** Drop every cached read and retire in-flight responses on credential change. */
   invalidate(): void {
-    this.cache.clear();
+    this.generation += 1;
+    this.cache = new Map();
   }
 
   async get<T>(path: string, options: RequestOptions = {}): Promise<T> {
-    const { signal, timeoutMs = GET_TIMEOUT_MS, noCache } = options;
+    const { signal, timeoutMs = GET_TIMEOUT_MS, noCache, omitAuth } = options;
     const headers: Record<string, string> = {};
-    const token = this.readToken();
+    const requestGeneration = this.generation;
+    const token = omitAuth ? '' : this.readToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    const cached = noCache ? undefined : this.cache.get(path);
+    // In-flight reads retain the old map when the UI changes identity.
+    const cache = this.cache;
+    const cached = noCache ? undefined : cache.get(path);
     if (cached) headers['If-None-Match'] = cached.etag;
 
     const controller = new AbortController();
@@ -91,16 +99,23 @@ export class ApiClient {
         signal: controller.signal,
       });
       if (response.status === 304 && cached) return cached.value as T;
-      const body = await readJson(response);
-      if (response.status === 401 || response.status === 403) {
-        this.cache.delete(path);
-        this.onUnauthorized?.();
+      const parsed = await readJson(response);
+      const current = requestGeneration === this.generation;
+      if (current && (response.status === 401 || response.status === 403)) {
+        cache.delete(path);
+        this.onUnauthorized?.(response.status, path);
       }
-      if (!response.ok) throw toError(response.status, path, body);
-      if (response.status === 200) {
+      if (!response.ok) {
+        throw toError(response.status, path, parsed.ok ? parsed.value : {});
+      }
+      if (!parsed.ok) {
+        throw new ApiError(NON_JSON_MESSAGE, { status: response.status, path });
+      }
+      const body = parsed.value;
+      if (current && !noCache && response.status === 200) {
         const etag = response.headers.get('ETag');
-        if (etag) this.cache.set(path, { etag, value: body });
-        else this.cache.delete(path);
+        if (etag) cache.set(path, { etag, value: body });
+        else cache.delete(path);
       }
       return body as T;
     } catch (error) {
@@ -116,33 +131,59 @@ export class ApiClient {
   }
 
   async post<T>(path: string, data: unknown = {}, options: RequestOptions = {}): Promise<T> {
+    return this.send<T>('POST', path, data, options);
+  }
+
+  async put<T>(path: string, data: unknown = {}, options: RequestOptions = {}): Promise<T> {
+    return this.send<T>('PUT', path, data, options);
+  }
+
+  private async send<T>(
+    method: 'POST' | 'PUT',
+    path: string,
+    data: unknown = {},
+    options: RequestOptions = {},
+  ): Promise<T> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const token = this.readToken();
+    const requestGeneration = this.generation;
+    const cache = this.cache;
+    const token = options.omitAuth ? '' : this.readToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     const response = await fetch(this.base() + path, {
-      method: 'POST',
+      method,
       headers,
       body: JSON.stringify(data ?? {}),
       redirect: 'error',
       signal: options.signal,
     });
-    const body = await readJson(response);
-    if (response.status === 401 || response.status === 403) {
-      this.cache.delete(path);
-      this.onUnauthorized?.();
+    const parsed = await readJson(response);
+    const current = requestGeneration === this.generation;
+    if (current && (response.status === 401 || response.status === 403)) {
+      cache.delete(path);
+      this.onUnauthorized?.(response.status, path);
     }
-    if (!response.ok) throw toError(response.status, path, body);
-    return body as T;
+    if (!response.ok) {
+      throw toError(response.status, path, parsed.ok ? parsed.value : {});
+    }
+    if (!parsed.ok) {
+      throw new ApiError(NON_JSON_MESSAGE, { status: response.status, path });
+    }
+    return parsed.value as T;
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
+const NON_JSON_MESSAGE = '服务返回了非 JSON 响应，请检查部署代理或 Host 状态';
+
+type ParsedBody = { ok: true; value: unknown } | { ok: false };
+
+async function readJson(response: Response): Promise<ParsedBody> {
   const text = await response.text();
-  if (!text) return {};
+  if (!text) return { ok: true, value: {} };
   try {
-    return JSON.parse(text);
+    return { ok: true, value: JSON.parse(text) };
   } catch {
-    return { error: text.slice(0, 500) };
+    /* HTML error pages or SPA fallbacks must never be mistaken for data. */
+    return { ok: false };
   }
 }
 

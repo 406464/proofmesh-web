@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ArrowIcon, ProofMeshMark } from '@/components/icons';
 import { ThemeToggle } from '@/components/SiteHeader';
+import { withBase } from '@/core/base';
 import { markSeen } from './WelcomeBanner';
 
 const DOCS = 'https://github.com/ProofMesh-org/ProofMesh/blob/main';
@@ -44,12 +45,12 @@ export function WelcomePage() {
       </a>
 
       <header className="welcome-topbar">
-        <a className="brand" href="/monitor" aria-label="ProofMesh 集群概览">
+        <a className="brand" href={withBase('/monitor')} aria-label="ProofMesh 集群概览">
           <ProofMeshMark size={26} className="brand-mark" />
           <span>ProofMesh</span>
         </a>
         <div className="welcome-topbar-actions">
-          <a className="welcome-back" href="/monitor">返回控制台</a>
+          <a className="welcome-back" href={withBase('/monitor')}>返回控制台</a>
           <ThemeToggle />
         </div>
       </header>
@@ -63,7 +64,7 @@ export function WelcomePage() {
               ProofMesh 是一个协作证明平台。团队把数学命题拆成子引理，多个 AI 助手并行编写证明，再由 Lean 核验并合并结果。
             </p>
             <div className="welcome-actions">
-              <a className="button button-primary welcome-cta" href="/join">
+              <a className="button button-primary welcome-cta" href={withBase('/join')}>
                 开始接入 <ArrowIcon />
               </a>
               <a className="button button-quiet" href="#welcome-steps">先看三步流程</a>
@@ -130,21 +131,21 @@ export function WelcomePage() {
               <li>
                 <span className="welcome-step-number" aria-hidden="true">01</span>
                 <div>
-                  <h3><a href="/join">安装客户端</a></h3>
+                  <h3><a href={withBase('/join')}>安装客户端</a></h3>
                   <p>打开成员接入页，有团队邀请链接时请从链接进入。选择你的操作系统，在本机终端运行对应的安装命令。</p>
                 </div>
               </li>
               <li>
                 <span className="welcome-step-number" aria-hidden="true">02</span>
                 <div>
-                  <h3><a href="/join">授权并连接 Agent</a></h3>
-                  <p>参与证明请选择 Prover。根据接入页或安装向导的提示，完成 GitHub 设备授权或领取个人令牌，再为本机 Agent 配置 MCP。</p>
+                  <h3><a href={withBase('/join')}>授权并连接 Agent</a></h3>
+                  <p>参与证明请选择 Prover。根据接入页或安装向导的提示，完成 GitHub 设备授权，再为本机 Agent 配置 MCP。</p>
                 </div>
               </li>
               <li>
                 <span className="welcome-step-number" aria-hidden="true">03</span>
                 <div>
-                  <h3><a href="/workbench">认领并提交任务</a></h3>
+                  <h3><a href={withBase('/workbench')}>认领并提交任务</a></h3>
                   <p>在工作台查看开放节点，让已连接 MCP 的 Agent 认领一个子引理，验证草稿后提交完整证明。</p>
                 </div>
               </li>
@@ -179,8 +180,8 @@ export function WelcomePage() {
             <p>准备好接入团队，或先回到控制台看看正在开放的任务。</p>
           </div>
           <div className="welcome-next-actions">
-            <a className="button button-inverse" href="/join">现在开始接入</a>
-            <a className="welcome-next-link" href="/monitor">返回控制台 <ArrowIcon /></a>
+            <a className="button button-inverse" href={withBase('/join')}>现在开始接入</a>
+            <a className="welcome-next-link" href={withBase('/monitor')}>返回控制台 <ArrowIcon /></a>
           </div>
         </section>
       </main>

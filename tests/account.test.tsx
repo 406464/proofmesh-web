@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
-import type { AgentsReport, GithubAccount } from '../src/api/types';
+import type { AgentsReport, GithubAccount, MemberPatRecord } from '../src/api/types';
 import { writeStoredToken } from '../src/core/session';
 import { mockHost, sampleSnapshot } from './helpers';
 
@@ -569,6 +569,40 @@ describe('account page', () => {
     }));
   });
 
+  it('keeps an invite and exposes a retry when join policy fails', async () => {
+    let policyAttempts = 0;
+    sessionStorage.setItem('proofmesh_github_invite', 'pmi_keep01');
+    sessionStorage.setItem('proofmesh_github_invite_scope', 'prover');
+    const { calls } = mockHost({
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'octocat', github_bound: false, installer_origin: null },
+      },
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
+      '/api/site-notices': { body: { notices: [] } },
+      '/api/github/join': () => {
+        policyAttempts += 1;
+        return policyAttempts === 1
+          ? { status: 503, body: { error: 'join policy unavailable' } }
+          : { body: { open_registration: true } };
+      },
+      'POST /auth/github/account': {
+        body: { login: 'octocat', member_id: null, pending: null, roles: [], devices: [] },
+      },
+    });
+
+    renderAt('/account');
+    expect(await screen.findByRole('heading', { name: '无法读取加入方式' })).toBeInTheDocument();
+    expect(screen.getByText(/读取加入方式失败/)).toBeInTheDocument();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_keep01');
+    expect(screen.queryByLabelText('邀请码')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
+    expect(await screen.findByRole('heading', { name: '选择成员身份' })).toBeInTheDocument();
+    expect(screen.getByLabelText('邀请码（非高级链接可留空）')).not.toBeRequired();
+    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_keep01');
+    expect(calls.filter((call) => call.path === '/api/github/join')).toHaveLength(2);
+  });
+
   it('lets an unbound GitHub user join with an invite code, member_id, and selected roles', async () => {
     let bound = false;
     let bootstrapCalls = 0;
@@ -582,6 +616,7 @@ describe('account page', () => {
       },
       '/api/health': { body: { ok: true, role: 'prover', roles: ['prover', 'planner'], member_id: 'alice_01' } },
       '/api/site-notices': { body: { notices: [] } },
+      '/api/github/join': { body: {} },
       '/api/me/agents?activity=1': { body: sampleAgents() },
       'POST /auth/github/account': (init) => {
         const body = JSON.parse(String(init?.body ?? '{}')) as { code?: string; member_id?: string; roles?: string[] };
@@ -699,5 +734,151 @@ describe('account page', () => {
     const agentsSection = screen.getByLabelText('我的在线节点与 Agent 管理');
     fireEvent.click(within(agentsSection).getByRole('button', { name: '重试' }));
     expect(await screen.findByText('octo:prover-1')).toBeInTheDocument();
+  });
+
+  it('supports pmt_ PAT issuance, one-time plaintext hidden after reload, and single revoke without dropping Web Session (B1-2)', async () => {
+    const mintedSecret = 'pmt_live_secret_once_0123456789abcdef0123456789ab';
+    let patRows: MemberPatRecord[] = [
+      {
+        token_id: 'pat_old001',
+        token_hint: 'pmt_old1…9999',
+        label: '旧笔记本',
+        member_id: 'octo',
+        role: 'prover',
+        roles: ['prover'],
+        created_at: 1796000000,
+        expires_at: null,
+        revoked_at: 1796500000,
+        last_used_at: 1796400000,
+        active: false,
+      },
+    ];
+
+    const setupMock = () =>
+      mockHost({
+        ...signedInBootstrap,
+        'POST /auth/github/account': { body: sampleAccount({ roles: ['prover', 'draft_verifier'] }) },
+        '/api/me/agents?activity=1': { body: sampleAgents() },
+        'GET /api/me/tokens': () => ({ body: patRows }),
+        'POST /api/me/tokens': (init) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            label?: string;
+            roles?: string[];
+            expires_hours?: number;
+          };
+          const record = {
+            token_id: 'pat_new002',
+            token_hint: 'pmt_live…89ab',
+            label: body.label ?? '',
+            member_id: 'octo',
+            role: body.roles?.[0] ?? 'prover',
+            roles: body.roles ?? ['prover', 'draft_verifier'],
+            created_at: 1797010600,
+            expires_at: body.expires_hours ? 1797010600 + body.expires_hours * 3600 : null,
+            revoked_at: null,
+            last_used_at: null,
+            active: true,
+          };
+          patRows = [record, ...patRows];
+          return {
+            status: 201,
+            body: {
+              ...record,
+              token: mintedSecret,
+              notice: 'This token is shown only once. Save it in PROOFMESH_TOKEN.',
+            },
+          };
+        },
+        'POST /api/me/tokens/pat_new002/revoke': () => {
+          patRows = patRows.map((row) =>
+            row.token_id === 'pat_new002' ? { ...row, active: false, revoked_at: 1797010900 } : row,
+          );
+          return { body: patRows.find((row) => row.token_id === 'pat_new002') };
+        },
+      });
+
+    const firstHost = setupMock();
+    const firstRender = renderAt('/account');
+
+    const patSection = await screen.findByRole('region', { name: '个人访问令牌' });
+    expect(await within(patSection).findByText('pmt_old1…9999')).toBeInTheDocument();
+    expect(within(patSection).getByText('已吊销')).toBeInTheDocument();
+
+    /* Mint a new PAT with label, expiry, and narrowed role scope. */
+    fireEvent.change(within(patSection).getByLabelText('令牌备注（可选）'), {
+      target: { value: '725 算力机' },
+    });
+    fireEvent.change(within(patSection).getByLabelText('有效期'), {
+      target: { value: '168' },
+    });
+    fireEvent.click(within(patSection).getByLabelText('draft_verifier'));
+    fireEvent.click(within(patSection).getByRole('button', { name: '签发个人令牌' }));
+
+    const secretRegion = await within(patSection).findByRole('region', { name: '新签发的个人令牌' });
+    expect(within(secretRegion).getByTestId('created-pat-plaintext')).toHaveTextContent(mintedSecret);
+    expect(within(secretRegion).getByRole('button', { name: '复制个人访问令牌' })).toBeInTheDocument();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+
+    const createCall = firstHost.calls.find((call) => call.method === 'POST' && call.path === '/api/me/tokens');
+    expect(createCall?.body).toEqual({
+      label: '725 算力机',
+      roles: ['prover'],
+      expires_hours: 168,
+    });
+
+    /* Simulate full page reload on `/account/tokens`: plaintext disappears, prefix remains. */
+    firstRender.unmount();
+    const reloadHost = setupMock();
+    renderAt('/account/tokens');
+
+    const reloadedSection = await screen.findByRole('region', { name: '个人访问令牌' });
+    expect(await within(reloadedSection).findByText('pmt_live…89ab')).toBeInTheDocument();
+    expect(within(reloadedSection).queryByRole('region', { name: '新签发的个人令牌' })).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(mintedSecret);
+
+    /* Revoke the single active PAT; Web Session stays intact. */
+    fireEvent.click(within(reloadedSection).getByRole('button', { name: '吊销' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认吊销' }));
+
+    await waitFor(() => {
+      expect(
+        reloadHost.calls.some(
+          (call) => call.method === 'POST' && call.path === '/api/me/tokens/pat_new002/revoke',
+        ),
+      ).toBe(true);
+    });
+    expect(await within(reloadedSection).findByText('有效 0 / 20')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'octocat' })).toBeInTheDocument();
+    expect(reloadHost.calls.some((call) => call.path === '/auth/github/logout')).toBe(false);
+  });
+
+  it('validates PAT form inputs and recovers from list errors with retry', async () => {
+    let attempts = 0;
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'POST /auth/github/account': { body: sampleAccount({ roles: ['prover', 'planner'] }) },
+      '/api/me/agents?activity=1': { body: sampleAgents() },
+      'GET /api/me/tokens': () => {
+        attempts += 1;
+        if (attempts === 1) return { status: 503, body: { error: 'tokens store busy' } };
+        return { body: [] };
+      },
+    });
+
+    renderAt('/account/tokens');
+    const patSection = await screen.findByRole('region', { name: '个人访问令牌' });
+    expect(await within(patSection).findByText(/暂时无法读取个人访问令牌列表：tokens store busy/)).toBeInTheDocument();
+
+    fireEvent.click(within(patSection).getByRole('button', { name: '重试' }));
+    expect(await within(patSection).findByText(/暂无个人访问令牌/)).toBeInTheDocument();
+
+    /* Unchecking every role fails client-side validation before sending POST. */
+    fireEvent.click(within(patSection).getByLabelText('prover'));
+    fireEvent.click(within(patSection).getByLabelText('planner'));
+    fireEvent.click(within(patSection).getByRole('button', { name: '签发个人令牌' }));
+    expect(await within(patSection).findByText('请至少保留一个令牌角色。')).toBeInTheDocument();
+    expect(calls.some((call) => call.method === 'POST' && call.path === '/api/me/tokens')).toBe(false);
   });
 });

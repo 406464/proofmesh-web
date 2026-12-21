@@ -314,7 +314,16 @@ describe('Tab 1: Overview & operations', () => {
     let maintEnabled = false;
     const { calls } = mockHost(
       adminBaseRoutes({
-        '/api/admin/overview': () => ({ body: sampleOverview({ maintenance: { enabled: maintEnabled, updated_at: NOW } }) }),
+        '/api/admin/overview': () => ({
+          body: sampleOverview({
+            config: {
+              ...sampleOverview().config,
+              reload_supported: true,
+              reload_status: 'applied',
+            },
+            maintenance: { enabled: maintEnabled, updated_at: NOW },
+          }),
+        }),
         'POST /api/admin/maintenance': (init) => {
           const parsed = JSON.parse(String(init?.body)) as { enabled: boolean };
           maintEnabled = parsed.enabled;
@@ -369,6 +378,73 @@ describe('Tab 1: Overview & operations', () => {
     fireEvent.click(accessTab);
     expect(accessTab).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByRole('heading', { name: '生成新邀请码' })).toBeInTheDocument();
+  });
+
+  it('hides hot reload button for pure Rust pm-host (reload_supported false or omitted)', async () => {
+    mockHost(
+      adminBaseRoutes({
+        '/api/admin/overview': () => ({
+          body: sampleOverview({
+            config: {
+              ...sampleOverview().config,
+              reload_supported: false,
+              reload_status: 'unsupported',
+            },
+          }),
+        }),
+      }),
+    );
+
+    renderAdmin('/admin?tab=overview');
+    expect(await screen.findByText('v3.0.0-test')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '热重载配置' })).not.toBeInTheDocument();
+    expect(screen.getByText(/当前纯 Rust pm-host 不支持运行期热重载/)).toBeInTheDocument();
+    expect(screen.getByText('需重启生效')).toBeInTheDocument();
+  });
+
+  it('disables hot reload gracefully when POST /api/admin/reload answers 501 or 404', async () => {
+    mockHost(
+      adminBaseRoutes({
+        '/api/admin/overview': () => ({
+          body: sampleOverview({
+            config: {
+              ...sampleOverview().config,
+              reload_supported: true,
+              reload_status: 'applied',
+            },
+          }),
+        }),
+        'POST /api/admin/reload': { status: 501, body: { error: 'reload_not_supported' } },
+      }),
+    );
+
+    renderAdmin('/admin?tab=overview');
+    expect(await screen.findByText('v3.0.0-test')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '热重载配置' }));
+    const reloadDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(reloadDialog).getByRole('button', { name: '确认重载' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '热重载配置' })).not.toBeInTheDocument();
+    });
+    const notices = await screen.findAllByText(/当前 Host 不支持配置热重载/);
+    expect(notices.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders clear capability-group hint when GET /api/admin/overview or /api/verifiers answers 404', async () => {
+    mockHost(
+      adminBaseRoutes({
+        '/api/admin/overview': { status: 404, body: { error: 'route_not_taken_over' } },
+        '/api/verifiers': { status: 404, body: { error: 'route_not_taken_over' } },
+        '/api/admin/verifiers/health-events': { status: 404, body: { error: 'route_not_taken_over' } },
+      }),
+    );
+
+    renderAdmin('/admin?tab=overview');
+    expect(await screen.findByText(/当前 Host 未启用管理概览能力组/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '验证节点' }));
+    expect(await screen.findByText(/当前 Host 未启用验证池能力组（verifiers，GET \/api\/verifiers 返回 404）/)).toBeInTheDocument();
   });
 });
 
@@ -1092,6 +1168,61 @@ describe('Tab 3 hardening: settings shapes & notices resilience', () => {
     expect(transitionFrames.every((text) => !text.includes('身份A公告'))).toBe(true);
   });
 
+  it('never paints identity A runtime settings in the first layout frame after authEpoch changes', async () => {
+    const frames: string[] = [];
+    function FrameProbe() {
+      useLayoutEffect(() => {
+        frames.push(document.body.textContent ?? '');
+      });
+      return null;
+    }
+    const { fetchMock } = configHost();
+    const original = fetchMock.getMockImplementation()!;
+    let settingsCalls = 0;
+    fetchMock.mockImplementation((input, init) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname === '/api/admin/settings') {
+        settingsCalls += 1;
+        if (settingsCalls === 1) return original(input, init);
+        /* Identity B stays pending so only transition frames are observed. */
+        return new Promise<Response>(() => {});
+      }
+      return original(input, init);
+    });
+    function Harness() {
+      const { setToken } = useSession();
+      return (
+        <>
+          <button type="button" onClick={() => setToken('next-credential')}>
+            刷新身份
+          </button>
+          <ConfigTab
+            overview={overviewWithoutNotices() as unknown as AdminOverview}
+            overviewReady
+            overviewError={null}
+            onRefreshOverview={() => {}}
+          />
+          <FrameProbe />
+        </>
+      );
+    }
+    render(
+      <SessionProvider>
+        <ToastProvider>
+          <ConfirmProvider>
+            <Harness />
+          </ConfirmProvider>
+        </ToastProvider>
+      </SessionProvider>,
+    );
+    expect(await screen.findByText('允许 Planner 创建任务')).toBeInTheDocument();
+    const before = frames.length;
+    fireEvent.click(screen.getByRole('button', { name: '刷新身份' }));
+    const transitionFrames = frames.slice(before);
+    expect(transitionFrames.length).toBeGreaterThan(0);
+    expect(transitionFrames.every((text) => !text.includes('允许 Planner 创建任务'))).toBe(true);
+  });
+
   it('does not fall back to identity A site notices when identity B fails', async () => {
     let siteCalls = 0;
     configHost({
@@ -1250,6 +1381,17 @@ describe('Tab 3 hardening: settings shapes & notices resilience', () => {
 });
 
 describe('Tab 4: Verifiers & health events', () => {
+  it('does not query retired verifier administration routes on direct navigation', async () => {
+    const { calls } = mockHost(adminBaseRoutes({
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'ada-lovelace', github_bound: true, capabilities: ['live', 'admin-control'] },
+      },
+    }));
+    renderAdmin('/admin?tab=verifiers');
+    expect(await screen.findByText(/暂未提供独立验证节点/)).toBeVisible();
+    expect(calls.some(({ path }) => path.includes('/verifiers'))).toBe(false);
+  });
+
   it('renders verifiers pool, health events stream, and applies/lifts cooldown via Modal', async () => {
     const { calls } = mockHost(
       adminBaseRoutes({

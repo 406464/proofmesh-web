@@ -2,11 +2,13 @@
 
 import { useState, type FormEvent } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
+import { projectApi } from '@/api/config';
 import { paths } from '@/api/endpoints';
 import { SITE } from '@/config/site';
-import { useSession } from '@/core/session';
+import { githubBindingState, useSession } from '@/core/session';
 import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { WelcomeLink } from '@/features/welcome/WelcomeBanner';
+import { PARITY_LAB_NAV_LABEL, PARITY_LAB_PROJECT_ID } from '@/features/research/parityLab';
 import { useTheme } from '@/core/theme';
 import { GithubMark, MoonIcon, ProofMeshMark, SunIcon } from './icons';
 import { GithubAvatar } from './GithubAvatar';
@@ -14,6 +16,7 @@ import { GithubAvatar } from './GithubAvatar';
 const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
   '/monitor': () => import('@/pages/MonitorPage'),
   '/workbench': () => import('@/pages/WorkbenchPage'),
+  '/projects': () => import('@/pages/ProjectsPage'),
   '/patrol': () => import('@/pages/PatrolPage'),
   '/join': () => import('@/pages/JoinPage'),
   '/admin': () => import('@/pages/AdminPage'),
@@ -25,9 +28,10 @@ function prefetchRoute(to: string): void {
 }
 
 export function SiteHeader() {
-  const { isAdmin } = useSession();
+  const { isAdmin, bootstrap } = useSession();
+  const showProjects = projectApi(bootstrap) !== 'disabled';
   const location = useLocation();
-  const navRef = useSlidingIndicator<HTMLElement>(`${location.pathname}:${isAdmin ? 1 : 0}`);
+  const navRef = useSlidingIndicator<HTMLElement>(`${location.pathname}:${isAdmin ? 1 : 0}:${showProjects}`);
 
   return (
     <header className="site-header">
@@ -46,6 +50,18 @@ export function SiteHeader() {
         <NavLink to="/workbench" onPointerEnter={() => prefetchRoute('/workbench')} onFocus={() => prefetchRoute('/workbench')}>
           工作台
         </NavLink>
+        {showProjects && <>
+          <NavLink
+            to={`/projects/${PARITY_LAB_PROJECT_ID}`}
+            onPointerEnter={() => prefetchRoute('/projects')}
+            onFocus={() => prefetchRoute('/projects')}
+          >
+            {PARITY_LAB_NAV_LABEL}
+          </NavLink>
+          <NavLink to="/projects" end onPointerEnter={() => prefetchRoute('/projects')} onFocus={() => prefetchRoute('/projects')}>
+            研究项目
+          </NavLink>
+        </>}
         <NavLink to="/patrol" onPointerEnter={() => prefetchRoute('/patrol')} onFocus={() => prefetchRoute('/patrol')}>
           巡检
         </NavLink>
@@ -107,13 +123,28 @@ function AuthControl() {
   const { bootstrap, bootstrapReady, token } = useSession();
   if (!bootstrapReady) return <span className="auth-placeholder" aria-hidden="true" />;
   if (token) return <TokenAuth />;
-  return bootstrap.github_enabled ? <GithubAuth /> : <TokenAuth />;
+  const githubState = githubBindingState(bootstrap);
+  if (githubState !== 'anonymous' || bootstrap.github_enabled) return <GithubAuth />;
+  return <TokenAuth />;
 }
 
 function GithubAuth() {
   const { bootstrap, signOutGithub } = useSession();
   const login = bootstrap.github_username;
+  const state = githubBindingState(bootstrap);
   if (!login) {
+    if (state === 'bound') {
+      return (
+        <div className="account-chip">
+          <Link to="/account" className="account-name" title="个人中心">
+            <span className="account-name-text">已绑定成员</span>
+          </Link>
+          <button type="button" className="text-button" onClick={() => void signOutGithub()}>
+            退出
+          </button>
+        </div>
+      );
+    }
     return (
       <a className="button button-primary button-small" href={paths.githubStart()}>
         <GithubMark />
@@ -121,11 +152,17 @@ function GithubAuth() {
       </a>
     );
   }
+  const unbound = state === 'unbound';
   return (
-    <div className="account-chip">
-      <Link to="/account" className="account-name" title="个人中心">
+    <div className={unbound ? 'account-chip account-chip-unbound' : 'account-chip'}>
+      <Link
+        to="/account"
+        className="account-name"
+        title={unbound ? '个人中心：完成加入团队' : '个人中心'}
+      >
         <GithubAvatar login={login} size={18} className="header-avatar" />
-        <span>{login}</span>
+        <span className="account-name-text">{login}</span>
+        {unbound ? <span className="account-unbound-status"> · 待绑定身份</span> : null}
       </Link>
       <button type="button" className="text-button" onClick={() => void signOutGithub()}>
         退出
