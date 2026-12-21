@@ -31,9 +31,10 @@ interface QuickStartProps {
   channel: ReturnType<typeof installerChannel>;
   bundleQuery: QueryResult<ClientBundleManifest>;
   v3: boolean;
+  canInstallVerifier: boolean;
 }
 
-export function QuickStartSection({ channel, bundleQuery, v3 }: QuickStartProps) {
+export function QuickStartSection({ channel, bundleQuery, v3, canInstallVerifier }: QuickStartProps) {
   const { bootstrap, bootstrapReady } = useSession();
   const [platform, setPlatform] = useState<Platform>(detectPlatform);
   const tabsRef = useSlidingIndicator<HTMLDivElement>(platform);
@@ -50,7 +51,7 @@ export function QuickStartSection({ channel, bundleQuery, v3 }: QuickStartProps)
     `请帮我接入 ProofMesh，身份为 ${selected.join('+')}，使用 Host 返回的成员 ID。`,
     `使用安装命令 ${command}。`,
     bootstrap.github_enabled ? '由我本人在 GitHub 输入终端显示的一次性设备码。Planner 需要管理员授权。' : '由我本人完成凭据配置。',
-    selected.includes('verifier') ? '请先检查 Docker 和 Compose v2，安装后确认 Lean 草稿自检通过。' : '',
+    selected.includes('verifier') ? '请先确认站点已启用独立草稿服务，检查 Docker 和 Compose v2（至少 2.17）。安装后核对 Lean 内存预算至少为 8 GiB，并确认草稿自检通过。' : '',
     selected.some((role) => role !== 'verifier') ? '按安装器输出配置 MCP，保留现有服务。' : '仅选 Verifier 无需 MCP。',
     '请勿读取或输出令牌。验证连接后汇报结果，暂不领取任务。',
   ].join('');
@@ -146,16 +147,16 @@ export function QuickStartSection({ channel, bundleQuery, v3 }: QuickStartProps)
       </div>
 
       <p className="hint" style={{ marginTop: 14 }}>
-        {current.hint}安装器会先校验客户端制品的 SHA-256，再引导你在 GitHub 输入终端显示的设备码。安装器会自动保存凭据并验证 MCP，无需复制个人令牌。
+        {current.hint}安装器会先校验客户端制品的 SHA-256，再引导你在 GitHub 输入终端显示的设备码。安装器会自动保存凭据，无需复制个人令牌。
       </p>
 
       {v3 && command && (
         <div className="stack">
           <p className="hint">
             Researcher 与 Prover 共用连接。Verifier 使用 Docker Compose v2，Lean 自检通过后可接其他成员的共享草稿。
-            开放派单课题的草稿源码可能在其他成员设备上编译。正式验证需管理员手动授予可信算力。
+            开放派单课题的草稿源码可能在其他成员设备上编译。志愿者节点的自检通过不授予正式验证权限。
           </p>
-          <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={bootstrap.remote_verifier !== false} />
+          <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={canInstallVerifier} />
           {selected.length > 0 && (
             <>
               <p className="hint">{prompt}</p>

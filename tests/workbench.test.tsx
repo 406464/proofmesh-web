@@ -1226,6 +1226,9 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
       'POST /mcp': (init) => {
         const { params } = JSON.parse(String(init?.body));
         requests.push(params);
+        if (requests.length === 2) {
+          return { body: { result: { isError: true, content: [{ type: 'text', text: 'volunteer draft verifier unreachable' }] } } };
+        }
         const pending = params.name === 'verify_draft';
         const job = { job_id: 'job_example', pending, result: pending ? null : { ok: true } };
         return { body: { result: { content: [{ type: 'text', text: JSON.stringify(job) }] } } };
@@ -1238,8 +1241,11 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(await screen.findByText(/等待验证结果 · job_example/)).toBeInTheDocument();
     expect(screen.queryByText('编译未通过')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '查询验证结果' }));
+    expect(await screen.findByRole('region', { name: '草稿验证结果' })).toHaveTextContent('等待外部验证服务');
+    expect(screen.getByText(/等待验证结果 · job_example/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '查询验证结果' }));
     expect(await screen.findByText('编译通过')).toBeInTheDocument();
-    expect(requests.map((request) => request.name)).toEqual(['verify_draft', 'get_verification_job']);
+    expect(requests.map((request) => request.name)).toEqual(['verify_draft', 'get_verification_job', 'get_verification_job']);
     expect(requests[1].arguments).toEqual({ job_id: 'job_example' });
   });
 
@@ -1289,7 +1295,75 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
 
     expect(await screen.findByText('编译通过')).toBeInTheDocument();
+    expect(screen.getByText(/仍为未受信任草稿/)).toBeInTheDocument();
     expect(calls.some((call) => call.method === 'POST' && call.path === '/mcp')).toBe(true);
+  });
+
+  it.each([
+    'built-in verifier queue retired; dispatch verification via external ProofMesh-Verifier',
+    'volunteer draft verifier is not configured',
+    'external verifier request failed',
+    'volunteer draft verifier submit failed with HTTP 503',
+  ])('shows an external-service wait state for %s', async (message) => {
+    writeStoredToken('tok-prover');
+    mockHost(authRoutes('prover', {
+      'POST /mcp': { body: { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: message }] } } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
+    expect(await screen.findByRole('region', { name: '草稿验证结果' })).toHaveTextContent('等待外部验证服务');
+    expect(screen.queryByText(/编译未通过/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [503, 'Service Unavailable', true],
+    [502, 'Bad Gateway', true],
+    [503, 'host_maintenance', false],
+  ] as const)('distinguishes a gateway outage from explicit Host errors (%d %s)', async (status, error, waiting) => {
+    writeStoredToken('tok-prover');
+    mockHost(authRoutes('prover', { 'POST /mcp': { status, body: { error } } }));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
+    if (waiting) {
+      const panel = await screen.findByRole('region', { name: '草稿验证结果' });
+      expect(panel).toHaveTextContent('等待外部验证服务');
+      expect(panel).toHaveTextContent(error);
+    } else {
+      expect((await screen.findAllByText(error)).length).toBeGreaterThan(0);
+      expect(screen.queryByText('等待外部验证服务')).toBeNull();
+    }
+    expect(screen.queryByText(/编译未通过/)).toBeNull();
+  });
+
+  it.each([
+    [{ ok: true, verified: false, trusted: false, draft_only: true, outcome: 'passed', compiler_checked: true }, '编译通过'],
+    [{ ok: true, verified: true, trusted: true, diagnostics: [{ severity: 'warning', message: 'unused' }] }, '编译通过'],
+    [{ execution_class: 'PROOF_REJECTED', error: 'external verifier unavailable' }, '证明未通过验证'],
+    [{ execution_class: 'ENV_FAULT', error: 'volunteer draft verifier is no longer configured' }, '等待外部验证服务'],
+    [{ execution_class: 'ENV_FAULT', error: 'external verifier exhausted retry attempts' }, '外部验证重试耗尽'],
+    [{ execution_class: 'ENV_FAULT', error: 'Lean path not configured' }, '验证环境异常'],
+    [{ execution_class: 'RESOURCE_LIMIT' }, '验证资源不足'],
+    [{ outcome: 'infra_fault', compiler_checked: false }, '验证环境异常'],
+    [{ execution_class: 'TRANSPORT' }, '等待外部验证服务'],
+  ] as const)('matches the panel and toast for draft result %j', async (fields, label) => {
+    writeStoredToken('tok-prover');
+    const job = { status: 'completed', pending: false, result: { ok: false, ...fields } };
+    mockHost(authRoutes('prover', {
+      'POST /mcp': { body: { result: { structuredContent: job } } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
+    const panel = await screen.findByRole('region', { name: '草稿验证结果' });
+    expect(panel).toHaveTextContent(label);
+    expect(screen.getByText(`草稿验证 · ${label}`)).toBeVisible();
+    expect(screen.queryByText(/草稿编译未通过|可信验证通过/)).toBeNull();
+    if (label === '编译通过') expect(panel).toHaveTextContent('仍为未受信任草稿');
   });
 
   it('searches toolkit catalog with only_importable, global scope, pagination, and handles available:false', async () => {

@@ -4,6 +4,7 @@ import { CopyButton } from '@/components/CopyButton';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
 import { readCollection, type ClaimableWork, type MemberCollection, type PendingDelivery } from './memberReads';
+import { verificationLabel } from './verification';
 import './MemberQueues.css';
 
 function Identifier({ label, id }: { label: string; id: string }) {
@@ -31,12 +32,11 @@ function WorkRow({ work }: { work: ClaimableWork }) {
 
 function DeliveryRow({ item }: { item: PendingDelivery }) {
   const evidence = item.evidence_level === 'numerical' ? '数值证据' : item.evidence_level;
-  const verification = item.verification_status === 'unverified' ? '尚未验证' : item.verification_status;
   return (
     <li>
       <strong>{item.work_id} · 版本 {item.version}</strong>
       <p>{item.bench_id} · {item.kind} · 作者 {item.author_id}</p>
-      <p>{evidence} · 待复核 · {verification}</p>
+      <p>{evidence} · 复核状态：待复核 · 验证状态：{verificationLabel(item.verification_status)}</p>
       <Identifier label="交付" id={item.delivery_id} />
     </li>
   );
@@ -71,6 +71,7 @@ function Collection({
           {after ? '刷新并返回首页' : '刷新'}
         </button>
       </header>
+      {!work && <p className="hint">人工复核与可信验证分别记录。复核通过不会改变验证结论。</p>}
       {error ? (
         <div className="stack" role="alert">
           <p>{errorMessage(error)}</p>

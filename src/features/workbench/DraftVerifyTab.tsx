@@ -1,7 +1,7 @@
 /* Sub-tab 7: Draft Lean proof verification via MCP `verify_draft`. */
 
 import { useMemo, useState, type FormEvent } from 'react';
-import { errorMessage } from '@/api/client';
+import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult } from '@/api/endpoints';
 import type { Json, TaskDetail } from '@/api/types';
 import { Badge, LeanCode, useToast } from '@/components/ui';
@@ -18,6 +18,11 @@ interface DraftDiagnostic {
 
 interface DraftVerifyResult {
   ok?: boolean;
+  compiler_checked?: boolean;
+  status?: string;
+  outcome?: string;
+  execution_class?: string | null;
+  failure_class?: string | null;
   diagnostics?: DraftDiagnostic[];
   backend?: string;
   duration_ms?: number;
@@ -103,29 +108,40 @@ export function DraftVerifyTab({ task, initialNodeId, onVerified }: DraftVerifyT
       const response = await commands.callMcpTool(client, tool, args);
       const payload = mcpToolResult<DraftResponse>(response);
       // Native Host returns a job envelope. Older hosts may return a direct result.
-      if (payload && typeof payload === 'object' && payload.pending) {
+      if (payload && typeof payload === 'object' && (payload.pending || payload.status === 'pending')) {
         if (!payload.job_id) throw new Error('验证作业缺少作业 ID');
         setPendingJob(payload.job_id);
         return;
       }
-      const unwrapped = payload && typeof payload === 'object' && 'result' in payload
-        ? payload.result
-        : payload;
-      if (!unwrapped) throw new Error('Host 未返回草稿验证结果');
-      setPendingJob(null);
-      setParsedResult(unwrapped);
-      if (unwrapped && typeof unwrapped === 'object' && unwrapped.ok === true) {
-        toast.show(`草稿编译通过（${nodeId}）`, { tone: 'success' });
-      } else if (unwrapped && typeof unwrapped === 'object' && unwrapped.ok === false) {
-        toast.show(`草稿编译未通过，请查看诊断信息`, { tone: 'error' });
-      } else {
-        toast.show('草稿验证已返回结果', { tone: 'info' });
+      let result = payload;
+      if (payload && typeof payload === 'object' && 'result' in payload) {
+        result = payload.result ?? null;
+        // Some responses carry the terminal fault on the job instead of the compiler result.
+        if (payload.status === 'exhausted' || payload.status === 'infra_fault') {
+          result = { ...result, status: payload.status };
+        }
       }
+      if (!result) throw new Error('Host 未返回草稿验证结果');
+      setPendingJob(null);
+      const verdict = draftVerdict(result);
+      setParsedResult(typeof result === 'string' && verdict.detail ? { error: result } : result);
+      toast.show(`草稿验证 · ${verdict.label}`, { tone: verdict.tone });
       onVerified?.();
     } catch (caught) {
       const msg = errorMessage(caught);
-      setError(msg);
-      toast.show(msg, { tone: 'error' });
+      // A gateway may fail before the Host can return an MCP envelope. Preserve
+      // specific Host errors (e.g. maintenance or authorization) as such.
+      const gatewayUnavailable = caught instanceof ApiError && [502, 503, 504].includes(caught.status)
+        && /^(?:HTTP 50[234]|Bad Gateway|Service Unavailable|Gateway Timeout)$/i.test(msg);
+      if (gatewayUnavailable || externalServiceUnavailable(msg) || retriesExhausted(msg)) {
+        const failure = { error: msg, execution_class: gatewayUnavailable ? 'TRANSPORT' : null };
+        const verdict = draftVerdict(failure);
+        setParsedResult(failure);
+        toast.show(verdict.label, { tone: verdict.tone });
+      } else {
+        setError(msg);
+        toast.show(msg, { tone: 'error' });
+      }
     } finally {
       setBusy(false);
     }
@@ -137,7 +153,7 @@ export function DraftVerifyTab({ task, initialNodeId, onVerified }: DraftVerifyT
         <div className="section-head">
           <div>
             <h2>Lean 草稿验证（MCP verify_draft）</h2>
-            <p className="hint">仅编译校验草稿，不会正式提交证明或变更节点状态。</p>
+            <p className="hint">草稿始终不受信任（untrusted），即使编译通过也不会提交或签署证明、变更节点状态或进入正式证明链。</p>
           </div>
         </div>
 
@@ -295,8 +311,7 @@ function DraftResultPanel({ result }: { result: DraftVerifyResult | string }) {
     );
   }
 
-  const ok = result.ok === true;
-  const verdict = ok ? '编译通过' : result.ok === false ? '编译未通过' : '未返回编译结论';
+  const verdict = draftVerdict(result);
   const diagnostics = Array.isArray(result.diagnostics) ? result.diagnostics : [];
   const rawOutput = [result.error, result.stderr, result.stdout, result.output]
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
@@ -307,7 +322,7 @@ function DraftResultPanel({ result }: { result: DraftVerifyResult | string }) {
       <div className="section-head">
         <div className="cluster">
           <h2>验证结果</h2>
-          <Badge tone={ok ? 'skin' : 'pit'}>{verdict}</Badge>
+          <Badge tone={verdict.tone === 'success' ? 'skin' : verdict.tone === 'error' ? 'pit' : 'muted'}>{verdict.label}</Badge>
           {result.backend ? <Badge tone="muted">后端 {result.backend}</Badge> : null}
           {typeof result.duration_ms === 'number' ? (
             <Badge tone="muted">耗时 {formatMillis(result.duration_ms)}</Badge>
@@ -315,11 +330,7 @@ function DraftResultPanel({ result }: { result: DraftVerifyResult | string }) {
         </div>
       </div>
 
-      {ok && diagnostics.length === 0 ? (
-        <div className="wb-callout">
-          <strong>草稿编译通过，无报错或 sorry 诊断。</strong>
-        </div>
-      ) : null}
+      {verdict.detail && <p role="status">{verdict.detail}</p>}
 
       {diagnostics.length > 0 ? (
         <div className="stack" data-gap="sm" role="list" aria-label="编译诊断列表">
@@ -344,4 +355,42 @@ function DraftResultPanel({ result }: { result: DraftVerifyResult | string }) {
       {rawOutput ? <pre className="wb-pre-plain">{rawOutput}</pre> : null}
     </section>
   );
+}
+
+function externalServiceUnavailable(message: string): boolean {
+  return /built-in verifier queue retired/i.test(message)
+    || /(?:external verifier|draft verifier|ProofMesh-Verifier|verification service) (?:is )?(?:not configured|no longer configured|not available|(?:temporarily )?unavailable|unreachable)/i.test(message)
+    || /(?:external|draft) verifier (?:(?:read|request) failed|(?:enqueue|submit|status) failed with HTTP (?:429|5[0-9]{2}))/i.test(message);
+}
+
+function retriesExhausted(message: string): boolean {
+  return /external verifier exhausted retry attempts/i.test(message);
+}
+
+function draftVerdict(value: DraftVerifyResult | string): {
+  label: string;
+  tone: 'info' | 'success' | 'error';
+  detail?: string;
+} {
+  const result = typeof value === 'string' ? { error: value } : value;
+  const execution = result.execution_class ?? result.failure_class;
+  const message = result.error ?? '';
+  if (execution === 'PROOF_REJECTED') {
+    return { label: '证明未通过验证', tone: 'error', detail: '验证器已检查草稿并拒绝了该证明（PROOF_REJECTED）。' };
+  }
+  if (result.status === 'exhausted' || result.outcome === 'exhausted' || retriesExhausted(message)) {
+    return { label: '外部验证重试耗尽', tone: 'info', detail: '已达到重试上限，未得到证明结论。请检查服务后重新验证。' };
+  }
+  if (execution === 'TRANSPORT' || externalServiceUnavailable(message)) {
+    return { label: '等待外部验证服务', tone: 'info', detail: '验证服务尚未配置或暂时无法连接，尚无证明结论。请稍后重试。' };
+  }
+  if (execution === 'RESOURCE_LIMIT') {
+    return { label: '验证资源不足', tone: 'info', detail: '验证进程达到资源限制，未得出证明结论。请检查 Lean 内存预算。' };
+  }
+  if (execution === 'ENV_FAULT' || result.status === 'infra_fault' || result.outcome === 'infra_fault' || result.compiler_checked === false) {
+    return { label: '验证环境异常', tone: 'info', detail: '基础设施故障（infra_fault），尚无证明结论。请检查验证环境后重试。' };
+  }
+  if (result.ok === true) return { label: '编译通过', tone: 'success', detail: '草稿通过编译，仍为未受信任草稿，不会提交或签署。' };
+  if (result.ok === false) return { label: '编译未通过', tone: 'error' };
+  return { label: '未返回编译结论', tone: 'info' };
 }

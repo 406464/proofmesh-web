@@ -1,6 +1,6 @@
 /* Join page (`/join` and `/join/form`):
  *   1. One-click onboarding wizard & client artifact verification
- *   2. Pure Verifier node enrollment (`proofmesh-client worker enroll` + Docker Compose)
+ *   2. Independent draft Verifier onboarding through the v3 installer
  *   3. Invite code redemption (`#invite`, `?code=...`, `#invite?code=...`)
  *   4. Official QQ community & static feedback / help entries
  */
@@ -23,7 +23,8 @@ export function JoinPage() {
     key: bootstrapReady && !channel.external ? 'join-client-bundle' : null,
     fetcher: (signal) => reads.clientBundle(client, signal),
   });
-  const v3 = channel.external || bundle.data?.client_version?.startsWith('3.') === true;
+  const v3 = bootstrapReady && (channel.external || bundle.data?.client_version?.startsWith('3.') === true);
+  const canInstallVerifier = v3 && bootstrap.remote_verifier !== false && channel.scripts.startsWith('https://');
 
   useEffect(() => {
     document.title = '接入指南 · ProofMesh';
@@ -46,8 +47,8 @@ export function JoinPage() {
         </nav>
       </div>
 
-      <QuickStartSection channel={channel} bundleQuery={bundle} v3={v3} />
-      <VerifierEnrollSection origin={channel.scripts} v3={v3} />
+      <QuickStartSection channel={channel} bundleQuery={bundle} v3={v3} canInstallVerifier={canInstallVerifier} />
+      <VerifierEnrollSection canInstall={canInstallVerifier} />
       {!bootstrap.github_device_pat && <InviteRedeemSection />}
       <CommunityHelpSection />
     </div>

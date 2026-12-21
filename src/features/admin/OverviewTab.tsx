@@ -13,6 +13,7 @@ import type { AdminOverview, CommandResult } from '@/api/types';
 import { Badge, DataTable, useConfirm, useToast, type DataColumn } from '@/components/ui';
 import { PassRateValue } from '@/components/PassRateValue';
 import { formatCompact, formatDuration, formatInteger } from '@/core/format';
+import { verifierPoolStats } from '@/core/verifierPool';
 import { useSession } from '@/core/session';
 import { formatTimestamp, isCapabilityUnavailableError, RELOAD_LABELS } from './utils';
 
@@ -105,6 +106,7 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
   const online = overview.live?.online;
   const outcomes = overview.live?.outcomes;
   const verifiers = online?.verifiers;
+  const poolStats = verifierPoolStats(verifiers);
   const roles = online?.role_counts;
   const alerts = overview.live?.alerts ?? [];
   const maintenanceEnabled = Boolean(overview.maintenance?.enabled);
@@ -319,7 +321,7 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
                 <span className="stat-value">{formatInteger(online?.total_nodes)}</span>
                 <small>
                   P {formatInteger(roles?.planner)} · Pr {formatInteger(roles?.prover)}
-                  {showPool && ` · V ${formatInteger(verifiers?.online_workers ?? roles?.verifier)}`}
+                  {showPool && !poolStats.empty && ` · V ${formatInteger(verifiers?.online_workers ?? roles?.verifier)}`}
                 </small>
               </dd>
             </div>
@@ -404,9 +406,7 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
                 <dt>执行中</dt>
                 <dd>
                   <span className="stat-value">{formatInteger(verifiers?.jobs?.CLAIMED ?? 0)}</span>
-                  <small>
-                    槽位 {formatInteger(verifiers?.busy_slots)} / {formatInteger(verifiers?.total_slots)}
-                  </small>
+                  <small>{poolStats.empty ? poolStats.registration : `槽位 ${poolStats.slots}`}</small>
                 </dd>
               </div>
               <div className="stat">
@@ -425,7 +425,7 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
               </div>
             </dl>
 
-            {capacityEntries.length > 0 ? (
+            {!poolStats.empty && capacityEntries.length > 0 ? (
               <div className="stack" data-gap="sm" style={{ marginTop: 22 }}>
                 <table className="capacity">
                   <caption>各验证能力容量</caption>

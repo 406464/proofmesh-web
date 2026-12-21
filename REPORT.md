@@ -296,14 +296,16 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 
 ### 5.3 读接口清单
 
-当前 Rust Host 的 `/api/web/bootstrap` 返回 `capabilities` 和 `project_api`。未启用 `projects` 时隐藏项目入口，显式注入的兼容配置仍优先。未启用 `verifiers` 时，验证池的空快照不能用于判断独立 Worker 在线数。工作台保留贡献明细，隐藏旧验证历史和草稿提交入口。探索工单与提案审批仅在旧版兼容站点提供。
+当前 Rust Host 的 `/api/web/bootstrap` 返回 `capabilities` 和 `project_api`。未启用 `projects` 时隐藏项目入口，显式注入的兼容配置仍优先。未启用 `verifiers` 时，工作台保留贡献明细，隐藏旧验证历史和草稿提交入口。探索工单与提案审批仅在旧版兼容站点提供。
+
+即使启用了 `verifiers`，`GET /api/verifiers` 的空 `workers` 列表和 `online.verifiers.total_workers=0` 也可能只是为兼容旧客户端保留的响应结构，不能据此判断独立 Verifier 在线数。已登记节点数大于零时，仍显示实际的 `online_workers`，包括零。
 
 | # | 方法 & 路径 | 关键响应字段 | 前端用途 |
 | --- | --- | --- | --- |
 | 1 | `GET /api/web/bootstrap` | 见 5.2① | 启动特性开关 |
 | 2 | `GET /api/health` | 见 5.2② | 身份/能力/版本 |
 | 3 | `GET /api/site-notices` | `notices[]{body,level}` | 顶部站点公告 |
-| 4 | `GET /api/cluster/live[?public=1]` | `online{total_nodes,role_counts,planners,provers{count,active_leased_nodes,members[member,model_id,model_tier,leased_nodes]},verifiers{mode,busy_slots,total_slots,jobs,online_workers,capacity,queue_metrics,build_details}}`、`outcomes{tasks_merged,tasks_total,open_nodes,verified_leaves,accepted_decompositions,verified_lines,assisted_handoffs,useful_replan_triggers,tasks_active,leased_nodes,needs_replan_nodes,pending_replan_proposals}`、`runtime{version,server_time,host_started_at,backend,verify_runs_total,verify_runs_passed,verify_pass_rate_pct,total_compile_seconds}`、`tokens{self_reported_input,self_reported_output,self_reported_exploration,self_reported_total}`、`leaderboards{members,verifiers,models,harnesses,scoring_formula}`、`recent_activity{recent_notes_count,recent_notes,recent_completions,recent_verifications}`、`tasks_summary[]{task_id,module_name,status,verified_leaves,total_leaves,open_nodes,needs_replan_nodes,owner_planner,solvability,solvability_tags}`、`alerts[]{code,message,severity}`、`model_tiers_summary{labels,examples,sources}` | 集群概览全页 |
+| 4 | `GET /api/cluster/live[?public=1]` | `online{total_nodes,role_counts,planners,provers{count,active_leased_nodes,members[member,model_id,model_tier,leased_nodes]},verifiers{verifier_mode,busy_slots,total_slots,jobs,online_workers,total_workers,capacity,queue_metrics,build_details}}`、`outcomes{tasks_merged,tasks_total,open_nodes,verified_leaves,accepted_decompositions,verified_lines,assisted_handoffs,useful_replan_triggers,tasks_active,leased_nodes,needs_replan_nodes,pending_replan_proposals}`、`runtime{version,server_time,host_started_at,backend,verify_runs_total,verify_runs_passed,verify_pass_rate_pct,total_compile_seconds}`、`tokens{self_reported_input,self_reported_output,self_reported_exploration,self_reported_total}`、`leaderboards{members,verifiers,models,harnesses,scoring_formula}`、`recent_activity{recent_notes_count,recent_notes,recent_completions,recent_verifications}`、`tasks_summary[]{task_id,module_name,status,verified_leaves,total_leaves,open_nodes,needs_replan_nodes,owner_planner,solvability,solvability_tags}`、`alerts[]{code,message,severity}`、`model_tiers_summary{labels,examples,sources}` | 集群概览全页 |
 | 5 | `GET /api/leaderboard` | `tasks_total,tasks_merged,members[],totals,scoring_formula` | 工作台贡献榜 |
 | 6 | `GET /api/models/tiers[?model_id=]` | `tiers{档位:{models[]}},sources,labels,descriptions,classification{model_id,tier}` | 分级指南 + 模型 datalist |
 | 7 | `GET /api/tasks` | `[]{task_id,module_name,owner_planner,status,solvability,solvability_tags}` | 任务选择器 |
@@ -349,7 +351,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 | 42 | `POST /api/tasks/<task>/nodes/<node>/review-count-counterexample` | `{failure_id,decision:'confirm'\|'dismiss',review_note}` | 计数反例复核 |
 | 43 | `POST /api/tasks/<task>/proposals/<id>/review` | `{decision:'approve'\|'reject',small_case,counterexample,review_note}` | 采纳/拒绝重拆提案 |
 | 44 | `POST /api/tasks/<task>/policy` | `{priority?,tags?,expected_tags?,dispatch_enabled?,owner_planner?,co_planners?,catalogue_paused?}` | 仅在健康接口明确允许配置探索时提交探索字段 |
-| 45 | `POST /mcp` | JSON-RPC：`initialize`/`tools/list`/`tools/call`；前端用 `verify_draft`、`review_exploration_candidate`、`apply_exploration_candidate`、`resolve_exploration` | 探索候选审批与草稿校验 |
+| 45 | `POST /mcp` | JSON-RPC：`initialize`/`tools/list`/`tools/call`；前端用 `verify_draft`、`get_verification_job`、`review_exploration_candidate`、`apply_exploration_candidate`、`resolve_exploration` | 探索候选审批与草稿校验 |
 | 46 | `POST /auth/github/account` | 见 5.2④ | 个人中心全部写操作 |
 | 47 | `POST /auth/github/logout` | `{}` | 登出 |
 
@@ -403,16 +405,21 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 
 ### 5.6 以 MCP 承载的命令（`POST /mcp`）
 
-Engine 的 MCP 工具契约见 `docs/INTERFACE_CONTRACT.md`（Engine 侧）。前端只用其中 4 个：
+Engine 的 MCP 工具契约见 `docs/INTERFACE_CONTRACT.md`（Engine 侧）。下表列出草稿验证及探索候选复核使用的工具。
 
 | 工具 | 参数 | 用途 |
 | --- | --- | --- |
-| `verify_draft` | `{node_id, proof_body, helpers?, imports?, …}` | 草稿校验（探索候选复核） |
+| `verify_draft` | `{task_id, node_id, proof_body, helpers?, imports?}` | 发起草稿验证 |
+| `get_verification_job` | `{job_id}` | 按原作业 ID 查询结果，避免重复提交 |
 | `review_exploration_candidate` | `{work_id,candidate_id,action:'return'\|'reject',review_note,agent_id}` | 退回/驳回候选 |
 | `apply_exploration_candidate` | `{work_id,candidate_id,agent_id}` | 有权 Planner 采纳候选 |
 | `resolve_exploration` | `{decision_id,resolution}` | 记录裁决 |
 
 响应按 JSON-RPC：`{result:{content:[{type:'text',text}],isError?}}`；`text` 是 JSON 串，`isError` 时优先把 `text` 当错误消息。
+
+草稿作业返回 `pending: true` 时保留 `job_id`，查询完成后读取 `result`。即使编译通过，草稿仍为 `untrusted`，不会签署或提交证明。外部验证服务未配置或暂时不可用时显示“等待外部验证服务”。重试耗尽、基础设施故障和证明被拒分别处理。
+
+项目的人工复核与可信验证独立。只有可信验证返回 `verified` 表示证明可以进入正式证明链。`verification_status` 为 `unverified` 也可能是因为还没有验证作业。
 
 ---
 

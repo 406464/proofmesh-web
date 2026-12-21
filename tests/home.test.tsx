@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { SITE } from '../src/config/site';
 import { readStoredToken, writeStoredToken } from '../src/core/session';
-import { installCommand, safeInstallerOrigin, verifierEnrollCommand } from '../src/features/join/install';
+import { installCommand, safeInstallerOrigin } from '../src/features/join/install';
 import { mockHost, sampleSnapshot } from './helpers';
 
 const anonymousHost = (live: unknown = { status: 200, body: sampleSnapshot() }) => ({
@@ -307,6 +307,5 @@ describe('install command helpers', () => {
     expect(installCommand('linux', 'https://h.example')).toBe('curl -fsSL https://h.example/install.sh | sh');
     expect(installCommand('macos', 'https://h.example')).toBe('curl -fsSL https://h.example/install.sh | sh');
     expect(installCommand('linux', 'http://[::1]:5173')).toBe("curl -fsSL 'http://[::1]:5173/install.sh' | sh");
-    expect(verifierEnrollCommand('http://[::1]:5173')).toContain("--host 'http://[::1]:5173'");
   });
 });

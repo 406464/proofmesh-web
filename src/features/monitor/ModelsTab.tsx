@@ -15,6 +15,7 @@ import type { LiveSnapshot } from '@/api/live';
 import type { DispatchQueue, ModelCatalog, PoolWorker, QueueItem, VerifierPool } from '@/api/types';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
 import { formatInteger, formatMillis } from '@/core/format';
+import { EMPTY_VERIFIER_POOL_HINT, verifierPoolStats } from '@/core/verifierPool';
 import { useQuery } from '@/core/hooks';
 import { githubBindingState, useSession } from '@/core/session';
 import { hardwareSummary, solvabilityTagTone, tierTone } from './types';
@@ -586,6 +587,7 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
   );
 
   const publicVerifiers = snapshot?.online?.verifiers;
+  const poolStats = verifierPoolStats(publicVerifiers);
   const jobsMap = connected ? poolQuery.data?.jobs : publicVerifiers?.jobs;
 
   return (
@@ -608,16 +610,14 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
             <div className="stat">
               <dt>在线节点</dt>
               <dd>
-                <span className="stat-value">{formatInteger(publicVerifiers?.online_workers)}</span>
-                <small>已登记 {formatInteger(publicVerifiers?.total_workers)}</small>
+                <span className="stat-value">{poolStats.online}</span>
+                <small>{poolStats.registration}</small>
               </dd>
             </div>
             <div className="stat">
               <dt>槽位占用</dt>
               <dd>
-                <span className="stat-value">
-                  {`${formatInteger(publicVerifiers?.busy_slots)} / ${formatInteger(publicVerifiers?.total_slots)}`}
-                </span>
+                <span className="stat-value">{poolStats.slots}</span>
               </dd>
             </div>
             <div className="stat">
@@ -635,9 +635,11 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
               </dd>
             </div>
           </dl>
-          <p className="hint">
-            未登录公共视图仅展示集群聚合计数。登录后可查看各验证节点的健康状态、真实节点 ID 与负载分布。
-          </p>
+          {!poolStats.empty && (
+            <p className="hint">
+              未登录公共视图仅展示集群聚合计数。登录后可查看各验证节点的健康状态、真实节点 ID 与负载分布。
+            </p>
+          )}
         </div>
       ) : poolQuery.error ? (
         <div className="empty-state" role="alert">
@@ -652,7 +654,7 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
         </div>
       ) : (
         <div className="stack">
-          {poolQuery.data ? (
+          {poolQuery.data && workerRows.length > 0 ? (
             <dl className="stats">
               <div className="stat">
                 <dt>在线节点</dt>
@@ -697,7 +699,7 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
             label="验证节点状态"
             loading={poolQuery.loading && !poolQuery.data}
             pageSize={10}
-            empty="当前没有登记的验证节点"
+            empty={EMPTY_VERIFIER_POOL_HINT}
           />
         </div>
       )}

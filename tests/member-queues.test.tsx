@@ -81,7 +81,7 @@ it('pages each read independently and only reads summaries until the member refr
   expect(await available.findByText('复查样本')).toBeVisible();
   expect(available.getByText(/租约轮次 0/)).toHaveTextContent('版本 2');
   expect(await pending.findByText('d-01')).toBeVisible();
-  expect(pending.getByText(/尚未验证/)).toBeVisible();
+  expect(pending.getByText(/未获可信确认/)).toBeVisible();
   expect(pending.getByRole('button', { name: '复制交付 ID d-01' })).toBeEnabled();
   fireEvent.click(available.getByRole('button', { name: '下一页' }));
   expect(await available.findByText('第二项工作')).toBeVisible();
@@ -97,6 +97,20 @@ it('pages each read independently and only reads summaries until the member refr
   expect(calls.filter(({ path }) => path.startsWith(base)).every(({ method, path }) =>
     method === 'GET' && [base, base + '/work', base + '/deliveries', jobs, inbox, jobs + '&after=probe-00', inbox + '&after=d-01'].includes(path),
   )).toBe(true);
+});
+
+it.each([
+  { verification_status: 'pending', label: '可信验证待处理' },
+  { verification_status: 'exhausted', label: '验证次数已用尽' },
+  { verification_status: 'infra_fault', label: '验证基础设施故障' },
+  { verification_status: 'verified', label: '可信验证通过' },
+  { verification_status: 'unverified', label: '未获可信确认' },
+])('labels delivery verification status $verification_status without conflating review', async ({ verification_status, label }) => {
+  mockHost({ ...defaults, [inbox]: { body: { items: [{ ...delivery, verification_status }], next_after: null } } });
+  show();
+  const queue = within(await screen.findByRole('region', { name: '待复核交付' }));
+  expect(await queue.findByText(/验证状态：/)).toHaveTextContent(`验证状态：${label}`);
+  expect(queue.getByText(/复核状态：待复核/)).toBeVisible();
 });
 
 it('retries one failed collection without hiding or reloading its sibling', async () => {

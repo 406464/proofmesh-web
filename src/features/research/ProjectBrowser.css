@@ -76,6 +76,20 @@
   word-break: break-all;
 }
 
+.verification-guide summary {
+  cursor: pointer;
+  color: var(--accent-text);
+}
+
+.verification-guide p {
+  margin: 6px 0;
+}
+
+.verification-guide code {
+  display: inline-block;
+  font: 12.5px/1.5 var(--font-mono);
+}
+
 .project-detail-section {
   margin-top: 16px;
   padding-top: 14px;

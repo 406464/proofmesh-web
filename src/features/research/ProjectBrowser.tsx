@@ -23,6 +23,7 @@ import {
   type WorkSummary,
 } from './memberReads';
 import { DeliveryReviewControls, WorkActionControls } from './ProjectWorkbenchControls';
+import { verificationLabel } from './verification';
 import './ProjectBrowser.css';
 
 export function workStatusLabel(status: string): string {
@@ -62,10 +63,6 @@ export function evidenceLabel(level: string): string {
   if (level === 'numerical') return '数值证据';
   if (level === 'observation') return '观察记录';
   return level;
-}
-
-export function verificationLabel(status: string): string {
-  return status === 'unverified' ? '尚未验证' : status;
 }
 
 export function workPath(projectId: string, workId: string): string {
@@ -239,6 +236,20 @@ function WorkBrowser({ projectId, refreshToken = 0 }: { projectId: string; refre
   );
 }
 
+function VerificationGuide() {
+  return (
+    <details className="verification-guide hint">
+      <summary>验证状态说明</summary>
+      <p><code>pending</code> 作业正在等待验证，暂时没有结论。</p>
+      <p><code>completed + verified</code> 可信验证通过，证明可以进入正式证明链。</p>
+      <p><code>completed + unverified</code> 作业已完成，但未获可信确认。尚无验证作业时也会显示 <code>unverified</code>。</p>
+      <p><code>exhausted</code> 重试次数已用尽，未得到证明结论。</p>
+      <p><code>infra_fault</code> 验证环境或资源出现问题，无法判断证明是否通过。</p>
+      <p>草稿验证始终为 <code>untrusted</code>，即使编译通过也不会提交或签署正式证明。</p>
+    </details>
+  );
+}
+
 function DeliveryBrowser({ projectId, refreshToken = 0 }: { projectId: string; refreshToken?: number }) {
   const session = useSession();
   const [history, setHistory] = useState<string[]>([]);
@@ -257,6 +268,7 @@ function DeliveryBrowser({ projectId, refreshToken = 0 }: { projectId: string; r
           {after ? '刷新并返回首页' : '刷新'}
         </button>
       </header>
+      <VerificationGuide />
       {error ? (
         <ListError error={error} loading={loading} retry={refresh} what="交付列表" />
       ) : loading || !data ? (
@@ -392,6 +404,7 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
           )}
         </dd>
       </dl>
+      <VerificationGuide />
       {source ? (
         <section className="stack project-detail-section" data-gap="xs" aria-label="来源交付">
           <h3>来源交付</h3>
@@ -507,6 +520,7 @@ export function DeliveryDetailView({ projectId, deliveryId }: { projectId: strin
         <dt>配置摘要</dt>
         <dd><code>{data.config_sha256}</code></dd>
       </dl>
+      <VerificationGuide />
       <DeliveryReviewControls delivery={data} onReviewed={refresh} />
       <section className="stack project-detail-section" data-gap="xs">
         <h3>报告原文</h3>

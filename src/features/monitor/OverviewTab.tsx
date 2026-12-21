@@ -20,6 +20,7 @@ import {
   formatInteger,
   formatMillis,
 } from '@/core/format';
+import { verifierPoolStats } from '@/core/verifierPool';
 import { PassRateValue } from '@/components/PassRateValue';
 import { TASK_STATUS } from './types';
 
@@ -31,6 +32,7 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
   const outcomes = snapshot.outcomes;
   const runtime = snapshot.runtime;
   const verifiers = online?.verifiers;
+  const poolStats = verifierPoolStats(verifiers);
   const windowMinutes = Math.round((online?.window_seconds ?? 300) / 60);
 
   return (
@@ -43,7 +45,7 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
             value={formatInteger(roles?.prover)}
             hint={`领取中 ${formatInteger(online?.provers?.active_leased_nodes)} 个节点`}
           />
-          {showPool && <Stat label="Verifier" value={formatInteger(roles?.verifier)} />}
+          {showPool && !poolStats.empty && <Stat label="Verifier" value={formatInteger(roles?.verifier)} />}
           <Stat label="Planner" value={formatInteger(roles?.planner)} />
           <Stat label="Researcher" value={formatInteger(roles?.researcher)} />
         </dl>
@@ -80,15 +82,8 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
               value={<PassRateValue value={runtime?.verify_pass_rate_pct} />}
               hint={`${formatInteger(runtime?.verify_runs_passed)} / ${formatInteger(runtime?.verify_runs_total)} 次`}
             />
-            <Stat
-              label="在线 Worker"
-              value={formatInteger(verifiers?.online_workers)}
-              hint={`已登记 ${formatInteger(verifiers?.total_workers)}`}
-            />
-            <Stat
-              label="槽位占用"
-              value={`${formatInteger(verifiers?.busy_slots)} / ${formatInteger(verifiers?.total_slots)}`}
-            />
+            <Stat label="在线 Worker" value={poolStats.online} hint={poolStats.registration} />
+            <Stat label="槽位占用" value={poolStats.slots} />
             <Stat
               label="排队任务"
               value={formatInteger(verifiers?.queued?.count)}
@@ -96,7 +91,7 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
             />
           </dl>
           <div className="verifier-detail">
-            <CapacityTable capacity={verifiers?.capacity} />
+            {!poolStats.empty && <CapacityTable capacity={verifiers?.capacity} />}
             <RecentRuns runs={snapshot.recent_activity?.recent_verifications ?? []} />
           </div>
         </> : <p className="hint">当前站点暂未提供独立验证节点的在线和队列统计。</p>}
