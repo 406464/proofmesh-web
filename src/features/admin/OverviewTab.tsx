@@ -13,6 +13,7 @@ import type { AdminOverview, CommandResult } from '@/api/types';
 import { Badge, DataTable, useConfirm, useToast, type DataColumn } from '@/components/ui';
 import { PassRateValue } from '@/components/PassRateValue';
 import { formatCompact, formatDuration, formatInteger } from '@/core/format';
+import { VerifierCapacityTable } from '@/components/VerifierCapacityTable';
 import { verifierPoolStats } from '@/core/verifierPool';
 import { useSession } from '@/core/session';
 import { formatTimestamp, isCapabilityUnavailableError, RELOAD_LABELS } from './utils';
@@ -211,8 +212,6 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
     { key: 'value', header: '生效值', render: (row) => <div className="admin-cell-wrap">{row.value}</div> },
     { key: 'source', header: '来源', render: (row) => row.source, mono: true, hideOnMobile: true },
   ];
-
-  const capacityEntries = Object.entries(verifiers?.capacity ?? {});
 
   return (
     <div className="admin-panel">
@@ -425,29 +424,9 @@ export function OverviewTab({ overview, loading, error, onRefresh, onSelectTab }
               </div>
             </dl>
 
-            {!poolStats.empty && capacityEntries.length > 0 ? (
-              <div className="stack" data-gap="sm" style={{ marginTop: 22 }}>
-                <table className="capacity">
-                  <caption>各验证能力容量</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">能力 / 后端</th>
-                      <th scope="col">可派节点</th>
-                      <th scope="col">空闲槽位</th>
-                      <th scope="col">排队作业</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {capacityEntries.map(([kind, cap]) => (
-                      <tr key={kind} data-idle={cap.workers ? undefined : 'true'}>
-                        <th scope="row">{kind}</th>
-                        <td>{formatInteger(cap.workers)}</td>
-                        <td>{formatInteger(cap.free_slots)}</td>
-                        <td>{formatInteger(cap.queued)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            {!poolStats.empty && Object.keys(verifiers?.capacity ?? {}).length > 0 ? (
+              <div style={{ marginTop: 22 }}>
+                <VerifierCapacityTable capacity={verifiers?.capacity} caption="各验证能力容量" />
               </div>
             ) : null}
 

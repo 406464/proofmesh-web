@@ -310,6 +310,23 @@ describe('AdminPage access gate', () => {
 });
 
 describe('Tab 1: Overview & operations', () => {
+  it('uses the same reported capacity fields as the monitor', async () => {
+    const overview = sampleOverview();
+    const verifiers = {
+      ...overview.live.online.verifiers,
+      capacity: {
+        L1: { reported: true, workers: 2, free_slots: 0, queued: 0, queue_reported: false },
+        L2: { reported: false, workers: 0, free_slots: 0, queued: 0, queue_reported: false },
+      },
+    };
+    const live = { ...overview.live, online: { ...overview.live.online, verifiers } };
+    mockHost(adminBaseRoutes({ '/api/admin/overview': { body: { ...overview, live } } }));
+    renderAdmin('/admin?tab=overview');
+    const table = within(await screen.findByRole('table', { name: '各验证能力容量' }));
+    expect(table.getByRole('row', { name: 'L1 2 0 —' })).toBeVisible();
+    expect(table.getByRole('row', { name: 'L2 未上报 —' })).toBeVisible();
+  });
+
   it('renders overview metrics, toggles maintenance with {enabled} after confirm, and triggers hot reload', async () => {
     let maintEnabled = false;
     const { calls } = mockHost(

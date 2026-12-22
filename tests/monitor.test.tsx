@@ -95,6 +95,40 @@ describe('monitor page', () => {
     expect(within(verifiers).queryByText('各验证档位')).toBeNull();
   });
 
+  it('separates unreported capacity and queue counts from real zeroes', async () => {
+    const snapshot = sampleSnapshot();
+    const verifiers = {
+      ...snapshot.online.verifiers,
+      queued: { count: 7 },
+      capacity: {
+        L1: { reported: true, workers: 2, free_slots: 0, queued: 0, queue_reported: false },
+        L2: { reported: false, workers: 0, free_slots: 0, queued: 0, queue_reported: false },
+        AXIOMS: { reported: true, workers: 0, free_slots: 0, queued: 0, queue_reported: true },
+      },
+    };
+    mockHost(anonymousHost({ body: { ...snapshot, online: { ...snapshot.online, verifiers } } }));
+    renderMonitor();
+    const panel = within(await screen.findByRole('region', { name: '验证集群' }));
+    const table = within(await panel.findByRole('table', { name: '各验证档位' }));
+    const cells = (tier: string) =>
+      within(table.getByRole('rowheader', { name: tier }).closest('tr')!).getAllByRole('cell').map((cell) => cell.textContent);
+    expect(cells('L1')).toEqual(['2', '0', '—']);
+    expect(cells('L2')).toEqual(['未上报', '—']);
+    expect(cells('AXIOMS')).toEqual(['0', '0', '0']);
+    expect(panel.getByText('排队任务').parentElement).toHaveTextContent('7');
+    expect(panel.getByText(/可能共用槽位/)).toHaveTextContent('未提供该档位的排队数');
+    expect(panel.queryByText(/旧版数据/)).toBeNull();
+  });
+
+  it('keeps old numeric rows with a warning when reporting flags are absent', async () => {
+    mockHost(anonymousHost({ body: sampleSnapshot() }));
+    renderMonitor();
+    const table = within(await screen.findByRole('table', { name: '各验证档位' }));
+    expect(table.getByRole('row', { name: 'L1 6 13 0' })).toBeVisible();
+    expect(table.getByRole('row', { name: 'L2 0 0 0' })).toBeVisible();
+    expect(screen.getByText(/旧版数据未区分零值和未上报/)).toBeVisible();
+  });
+
   it('explains the empty public model pool without requesting member data', async () => {
     const snapshot = sampleSnapshot();
     snapshot.online!.verifiers = { ...snapshot.online!.verifiers!, total_workers: 0, online_workers: 0, busy_slots: 0, total_slots: 0 };
