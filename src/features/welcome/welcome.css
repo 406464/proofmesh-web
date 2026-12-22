@@ -410,7 +410,7 @@
 
 .welcome-roles {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 14px;
   margin-top: 20px;
 }
@@ -441,6 +441,10 @@
 
 .welcome-role-card[data-role='prover'] {
   --role-accent: var(--tone-flesh);
+}
+
+.welcome-role-card[data-role='researcher'] {
+  --role-accent: var(--accent);
 }
 
 .welcome-role-card[data-role='verifier'] {
