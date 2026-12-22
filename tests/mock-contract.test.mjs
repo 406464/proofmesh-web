@@ -119,7 +119,13 @@ describe('bootstrap & public reads', () => {
       assert.ok(key in body, `missing ${key}`);
     }
     assert.ok(body.online.role_counts.planner >= 0);
-    assert.ok(body.leaderboards.members[0].self_reported_tokens >= 0);
+    assert.deepEqual(body.leaderboards.members, []);
+    assert.ok(body.leaderboards.models.length > 0);
+    assert.ok(body.leaderboards.harnesses.length > 0);
+    const member = await get('/api/cluster/live?omit=tasks_summary', 'dev-prover');
+    assert.ok(member.body.leaderboards.members[0].self_reported_tokens >= 0);
+    const shared = await get('/api/cluster/live?public=1&omit=tasks_summary', null);
+    assert.deepEqual(shared.body.leaderboards.members, []);
     assert.ok(body.tasks_summary[0].task_id);
     assert.ok(Array.isArray(body.model_tiers_summary.sources));
   });
