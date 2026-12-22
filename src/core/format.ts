@@ -41,9 +41,15 @@ export function formatMillis(value: number | null | undefined): string {
 }
 
 /** Unix seconds → "HH:MM:SS" in local time. */
-export function formatClock(unixSeconds: number | null | undefined): string {
+export function formatClock(unixSeconds: number | null | undefined, withOffset = false): string {
   if (!isNumber(unixSeconds)) return DASH;
-  return new Date(unixSeconds * 1000).toLocaleTimeString('zh-CN', { hour12: false });
+  return new Date(unixSeconds * 1000).toLocaleTimeString('zh-CN', {
+    hourCycle: 'h23',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZoneName: withOffset ? 'shortOffset' : undefined,
+  });
 }
 
 function trim(value: number, digits: number): string {
