@@ -540,6 +540,18 @@ describe('WorkbenchPage · task directory & creation', () => {
 });
 
 describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () => {
+  it('shows a neutral label for a finished task without open leaves', async () => {
+    const task = makeDeepTaskDetail();
+    task.status = 'MERGED';
+    task.solvability = { ready: false, tags: ['no_open_nodes'] };
+    task.solvability_tags = ['no_open_nodes'];
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', overviewRoutes(task)));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    expect(await screen.findByText('无开放节点')).toHaveAttribute('data-tone', 'muted');
+    expect(screen.queryByText('no_open_nodes')).toBeNull();
+  });
+
   it('caps visual indentation at level 4 for L-deep-tree-069 (depth 8), shows +N/L<depth> badges, and renders unknown FAILED status neutrally', async () => {
     writeStoredToken('tok-admin');
     mockHost(authRoutes('admin'));

@@ -341,6 +341,7 @@ describe('monitor tasks tab', () => {
         task_id: 'L-merged/1',
         module_name: 'Conjectures.Beta',
         status: 'MERGED',
+        solvability_tags: ['no_open_nodes'],
         verified_leaves: 5,
         total_leaves: 5,
         open_nodes: 0,
@@ -390,6 +391,13 @@ describe('monitor tasks tab', () => {
 
     // Reset to all and search
     fireEvent.click(within(filterGroup).getByRole('button', { name: /全部/ }));
+    const search = screen.getByRole('searchbox', { name: '搜索任务 ID、模块名或可解性标签…' });
+    for (const value of ['无开放节点', 'no_open_nodes']) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText('无开放节点')).toHaveAttribute('data-tone', 'muted');
+      expect(screen.getByText('L-merged/1')).toBeInTheDocument();
+      expect(screen.queryByText('L-alpha')).not.toBeInTheDocument();
+    }
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索任务 ID、模块名或可解性标签…' }), {
       target: { value: 'L-merged/1' },
     });

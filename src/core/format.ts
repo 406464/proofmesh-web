@@ -52,6 +52,11 @@ export function formatClock(unixSeconds: number | null | undefined, withOffset =
   });
 }
 
+/** A finished task with no open leaves does not indicate an environment failure. */
+export function formatSolvabilityTag(tag: string): string {
+  return tag === 'no_open_nodes' ? '无开放节点' : tag;
+}
+
 function trim(value: number, digits: number): string {
   return Number(value.toFixed(digits)).toString();
 }
