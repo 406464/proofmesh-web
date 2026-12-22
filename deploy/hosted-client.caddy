@@ -1,0 +1,13 @@
+# Import inside the site, before the SPA catch-all. Keep root redirects on Host.
+handle_path /client/v3/* {
+    route {
+        @unknownClientAsset not path /install.sh /install.sh.sha256 /install.ps1 /install.ps1.sha256 /client.pyz /client.pyz.sha256 /client-bundle.json /client-bundle.json.sha256
+        respond @unknownClientAsset 404
+
+        root * {$PROOFMESH_HOSTED_CLIENT_ROOT:/opt/proofmesh/production/web/client/v3}
+        header Cache-Control "no-cache"
+        @clientDigest path *.sha256
+        header @clientDigest Content-Type "text/plain; charset=utf-8"
+        file_server
+    }
+}
