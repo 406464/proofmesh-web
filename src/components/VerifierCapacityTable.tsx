@@ -41,8 +41,8 @@ export function VerifierCapacityTable({ capacity, caption = '各验证档位' }:
         </tbody>
       </table>
       <p className="hint">
-        各档位可能共用槽位，请勿逐行相加。
-        {missingQueue && '排队栏的“—”表示未提供该档位的排队数。'}
+        各档位可能共用槽位，请勿相加。
+        {missingQueue && '“—”表示未提供该档位的排队数。'}
         {legacy && '旧版数据未区分零值和未上报。'}
       </p>
     </div>
