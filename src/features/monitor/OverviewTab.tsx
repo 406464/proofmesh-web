@@ -9,7 +9,6 @@ import { hasVerifierPool } from '@/api/config';
 import { useSession } from '@/core/session';
 import type {
   LiveAlert,
-  LiveCapacityTier,
   LiveSnapshot,
   LiveTaskRow,
   LiveVerificationRun,
@@ -20,6 +19,7 @@ import {
   formatInteger,
   formatMillis,
 } from '@/core/format';
+import { VerifierCapacityTable } from '@/components/VerifierCapacityTable';
 import { verifierPoolStats } from '@/core/verifierPool';
 import { PassRateValue } from '@/components/PassRateValue';
 import { TASK_STATUS } from './types';
@@ -30,6 +30,12 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
   const online = snapshot.online;
   const roles = online?.role_counts;
   const outcomes = snapshot.outcomes;
+  const tasks = snapshot.tasks_summary ?? [];
+  const counts = taskStatusCounts(tasks);
+  // tasks_merged counts retained merged sources, including archived tasks.
+  // Only a complete catalogue can tell us how many are currently MERGED.
+  const complete = tasks.length === outcomes?.tasks_total && tasks.every((task) => task.status);
+  const merged = complete ? counts.find(({ status }) => status === 'MERGED')?.count ?? 0 : outcomes?.tasks_merged;
   const runtime = snapshot.runtime;
   const verifiers = online?.verifiers;
   const poolStats = verifierPoolStats(verifiers);
@@ -55,21 +61,26 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
         <dl className="stats">
           <Stat label="任务总数" value={formatInteger(outcomes?.tasks_total)} />
           <Stat label="进行中" value={formatInteger(outcomes?.tasks_active)} />
-          <Stat label="已合并" value={formatInteger(outcomes?.tasks_merged)} />
+          <Stat label={complete ? "已合并" : "累计合并"} value={formatInteger(merged)} />
           <Stat
             label="待认领节点"
             value={formatInteger(outcomes?.open_nodes)}
             hint={`已领取 ${formatInteger(outcomes?.leased_nodes)}`}
           />
         </dl>
-        <TaskStatusBar tasks={snapshot.tasks_summary ?? []} />
+        <TaskStatusBar counts={counts} partial={!complete} />
       </Panel>
 
       <Panel title="成果">
         <dl className="stats">
           <Stat label="已验证叶子" value={formatInteger(outcomes?.verified_leaves)} />
           <Stat label="采纳拆分" value={formatInteger(outcomes?.accepted_decompositions)} />
-          <Stat label="验证代码" value={formatCompact(outcomes?.verified_lines)} hint="行" />
+          <Stat
+            label="验证代码"
+            value={outcomes?.verified_lines == null ? '—' : (
+              <span className="verified-lines">{formatCompact(outcomes.verified_lines)}<small>行</small></span>
+            )}
+          />
           <Stat label="协助交接" value={formatInteger(outcomes?.assisted_handoffs)} />
         </dl>
       </Panel>
@@ -91,7 +102,7 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
             />
           </dl>
           <div className="verifier-detail">
-            {!poolStats.empty && <CapacityTable capacity={verifiers?.capacity} />}
+            {!poolStats.empty && <VerifierCapacityTable capacity={verifiers?.capacity} />}
             <RecentRuns runs={snapshot.recent_activity?.recent_verifications ?? []} />
           </div>
         </> : <p className="hint">当前站点暂未提供独立验证节点的在线和队列统计。</p>}
@@ -164,10 +175,9 @@ export function taskStatusCounts(tasks: LiveTaskRow[]): Array<{ status: string; 
     .sort((a, b) => b.count - a.count);
 }
 
-function TaskStatusBar({ tasks }: { tasks: LiveTaskRow[] }) {
-  const counts = taskStatusCounts(tasks);
+function TaskStatusBar({ counts, partial }: { counts: ReturnType<typeof taskStatusCounts>; partial: boolean }) {
   const total = counts.reduce((sum, item) => sum + item.count, 0);
-  if (!total) return <p className="muted">暂无任务</p>;
+  if (!total) return <p className="muted">{partial ? '暂无任务明细' : '暂无任务'}</p>;
   return (
     <figure className="status-bar">
       <div className="bar" aria-hidden="true">
@@ -180,6 +190,7 @@ function TaskStatusBar({ tasks }: { tasks: LiveTaskRow[] }) {
         ))}
       </div>
       <figcaption>
+        {partial && <span className="muted">以下为当前返回的 {formatInteger(total)} 项任务</span>}
         <ul className="legend">
           {counts.map(({ status, count }) => (
             <li key={status} data-tone={TASK_STATUS[status]?.tone ?? 'muted'}>
@@ -193,34 +204,6 @@ function TaskStatusBar({ tasks }: { tasks: LiveTaskRow[] }) {
 }
 
 /* ------------------------------ verifier detail ----------------------------- */
-
-function CapacityTable({ capacity }: { capacity?: Record<string, LiveCapacityTier> }) {
-  const tiers = Object.entries(capacity ?? {});
-  if (!tiers.length) return null;
-  return (
-    <table className="capacity">
-      <caption>各验证档位</caption>
-      <thead>
-        <tr>
-          <th scope="col">档位</th>
-          <th scope="col">Worker</th>
-          <th scope="col">空闲槽位</th>
-          <th scope="col">排队</th>
-        </tr>
-      </thead>
-      <tbody>
-        {tiers.map(([tier, row]) => (
-          <tr key={tier} data-idle={row.workers ? undefined : 'true'}>
-            <th scope="row">{tier}</th>
-            <td>{formatInteger(row.workers)}</td>
-            <td>{formatInteger(row.free_slots)}</td>
-            <td>{formatInteger(row.queued)}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
 
 function RecentRuns({ runs }: { runs: LiveVerificationRun[] }) {
   if (!runs.length) return null;

@@ -19,6 +19,9 @@ export interface LiveRoleCounts {
 }
 
 export interface LiveCapacityTier {
+  /** False marks compatibility zeroes. Older hosts omit these flags. */
+  reported?: boolean;
+  queue_reported?: boolean;
   workers?: number;
   free_slots?: number;
   queued?: number;

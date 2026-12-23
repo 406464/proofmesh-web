@@ -7,7 +7,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { hasToolkit, hasVerifierPool } from '@/api/config';
-import { errorMessage } from '@/api/client';
+import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult, reads } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskListItem } from '@/api/types';
 import { CopyButton } from '@/components/CopyButton';
@@ -167,10 +167,22 @@ export function WorkbenchPage() {
   });
   // Some Hosts omit the pending queue from the task overview.
   const canListProposals = session.connected && (session.isPlanner || session.roles.includes('prover'));
+  const hasNativeProposalsRest = session.bootstrap.capabilities?.includes('planner') ?? false;
+  const hasMcpFallback = session.bootstrap.capabilities === undefined || session.bootstrap.capabilities.includes('mcp');
   const proposalsQuery = useQuery({
     key: listKey && canListProposals && !task?.pending_proposals ? `wb-proposals:${listKey}` : null,
     enabled: activeTab === 'proposals',
     fetcher: async (signal) => {
+      if (hasNativeProposalsRest) {
+        try {
+          const rest = await reads.taskProposals(session.client, taskId!, 'PENDING', signal);
+          if (rest && Array.isArray(rest.proposals)) return rest.proposals;
+        } catch (caught) {
+          if (!(caught instanceof ApiError && caught.status === 404 && hasMcpFallback)) {
+            throw caught;
+          }
+        }
+      }
       const reply = await commands.callMcpTool(
         session.client, 'list_replan_proposals', { task_id: taskId!, status: 'PENDING' }, signal,
       );

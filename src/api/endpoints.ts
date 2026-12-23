@@ -88,6 +88,7 @@ import type {
   TaskListItem,
   TaskNotesResponse,
   TaskPolicyBody,
+  TaskProposalsResponse,
   TaskPolicyResult,
   TaskVerifications,
   TokenRecord,
@@ -221,6 +222,8 @@ export const paths = {
     `${paths.task(taskId)}/nodes/${enc(nodeId)}/${action}`,
   taskProposalReview: (taskId: string, proposalId: string) =>
     `${paths.task(taskId)}/proposals/${enc(proposalId)}/review`,
+  taskProposals: (taskId: string, status?: string) =>
+    withQuery(`${paths.task(taskId)}/proposals`, { status }),
   taskPolicy: (taskId: string) => `${paths.task(taskId)}/policy`,
   mcp: () => '/mcp',
 
@@ -330,6 +333,8 @@ export const reads = {
     api.get<TaskVerifications>(paths.taskVerifications(taskId), { signal }),
   taskNotes: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskNotesResponse>(paths.taskNotes(taskId), { signal }),
+  taskProposals: (api: Reader, taskId: string, status?: string, signal?: Signal) =>
+    api.get<TaskProposalsResponse>(paths.taskProposals(taskId, status), { signal }),
   taskExplorations: (
     api: Reader,
     taskId: string,

@@ -95,6 +95,40 @@ describe('monitor page', () => {
     expect(within(verifiers).queryByText('各验证档位')).toBeNull();
   });
 
+  it('separates unreported capacity and queue counts from real zeroes', async () => {
+    const snapshot = sampleSnapshot();
+    const verifiers = {
+      ...snapshot.online.verifiers,
+      queued: { count: 7 },
+      capacity: {
+        L1: { reported: true, workers: 2, free_slots: 0, queued: 0, queue_reported: false },
+        L2: { reported: false, workers: 0, free_slots: 0, queued: 0, queue_reported: false },
+        AXIOMS: { reported: true, workers: 0, free_slots: 0, queued: 0, queue_reported: true },
+      },
+    };
+    mockHost(anonymousHost({ body: { ...snapshot, online: { ...snapshot.online, verifiers } } }));
+    renderMonitor();
+    const panel = within(await screen.findByRole('region', { name: '验证集群' }));
+    const table = within(await panel.findByRole('table', { name: '各验证档位' }));
+    const cells = (tier: string) =>
+      within(table.getByRole('rowheader', { name: tier }).closest('tr')!).getAllByRole('cell').map((cell) => cell.textContent);
+    expect(cells('L1')).toEqual(['2', '0', '—']);
+    expect(cells('L2')).toEqual(['未上报', '—']);
+    expect(cells('AXIOMS')).toEqual(['0', '0', '0']);
+    expect(panel.getByText('排队任务').parentElement).toHaveTextContent('7');
+    expect(panel.getByText(/可能共用槽位/)).toHaveTextContent('未提供该档位的排队数');
+    expect(panel.queryByText(/旧版数据/)).toBeNull();
+  });
+
+  it('keeps old numeric rows with a warning when reporting flags are absent', async () => {
+    mockHost(anonymousHost({ body: sampleSnapshot() }));
+    renderMonitor();
+    const table = within(await screen.findByRole('table', { name: '各验证档位' }));
+    expect(table.getByRole('row', { name: 'L1 6 13 0' })).toBeVisible();
+    expect(table.getByRole('row', { name: 'L2 0 0 0' })).toBeVisible();
+    expect(screen.getByText(/旧版数据未区分零值和未上报/)).toBeVisible();
+  });
+
   it('explains the empty public model pool without requesting member data', async () => {
     const snapshot = sampleSnapshot();
     snapshot.online!.verifiers = { ...snapshot.online!.verifiers!, total_workers: 0, online_workers: 0, busy_slots: 0, total_slots: 0 };
@@ -141,6 +175,25 @@ describe('monitor page', () => {
     expect(calls.some(({ path }) => path === '/api/verifiers')).toBe(false);
   });
 
+  it.each([0, 13])('uses %i current merges even when an archive retains its source', async (merged) => {
+    const snap = sampleSnapshot();
+    snap.tasks_summary = [
+      ...Array.from({ length: merged }, (_, i) => ({ task_id: String(i), status: 'MERGED' })),
+      { task_id: 'archive', status: 'ARCHIVED' },
+    ];
+    snap.outcomes = { ...snap.outcomes, tasks_total: merged + 1, tasks_active: 0, tasks_merged: merged + 1, verified_lines: 3167000 };
+    mockHost(anonymousHost({ body: snap }));
+    renderMonitor();
+    const tasks = await screen.findByRole('region', { name: '任务' });
+    expect(within(tasks).getByText('已合并').nextElementSibling).toHaveTextContent(String(merged));
+    expect(within(tasks).getByText('已归档 1')).toBeVisible();
+    if (merged) expect(within(tasks).getByText('已合并 13')).toBeVisible();
+    const lines = screen.getByText('验证代码').nextElementSibling;
+    expect(lines).toHaveTextContent('316.7 万行');
+    expect(lines?.querySelector('.stat-value small')).toHaveTextContent('行');
+    expect(screen.getByText(/更新于/)).toHaveTextContent(/GMT/);
+  });
+
   it('renders aggregate counters from the public snapshot', async () => {
     mockHost(anonymousHost({ body: sampleSnapshot() }));
     renderMonitor();
@@ -152,6 +205,8 @@ describe('monitor page', () => {
 
     const tasks = screen.getByRole('region', { name: '任务' });
     expect(within(tasks).getByText('368')).toBeInTheDocument();
+    expect(within(tasks).getByText('累计合并').nextElementSibling).toHaveTextContent('11');
+    expect(within(tasks).getByText('以下为当前返回的 3 项任务')).toBeVisible();
     expect(within(tasks).getByText('进行中 2')).toBeInTheDocument();
     expect(within(tasks).getByText('已合并 1')).toBeInTheDocument();
 
@@ -320,6 +375,7 @@ describe('monitor tasks tab', () => {
         task_id: 'L-merged/1',
         module_name: 'Conjectures.Beta',
         status: 'MERGED',
+        solvability_tags: ['no_open_nodes'],
         verified_leaves: 5,
         total_leaves: 5,
         open_nodes: 0,
@@ -369,6 +425,13 @@ describe('monitor tasks tab', () => {
 
     // Reset to all and search
     fireEvent.click(within(filterGroup).getByRole('button', { name: /全部/ }));
+    const search = screen.getByRole('searchbox', { name: '搜索任务 ID、模块名或可解性标签…' });
+    for (const value of ['无开放节点', 'no_open_nodes']) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText('无开放节点')).toHaveAttribute('data-tone', 'muted');
+      expect(screen.getByText('L-merged/1')).toBeInTheDocument();
+      expect(screen.queryByText('L-alpha')).not.toBeInTheDocument();
+    }
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索任务 ID、模块名或可解性标签…' }), {
       target: { value: 'L-merged/1' },
     });

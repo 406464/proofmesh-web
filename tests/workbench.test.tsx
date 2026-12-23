@@ -540,6 +540,18 @@ describe('WorkbenchPage · task directory & creation', () => {
 });
 
 describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () => {
+  it('shows a neutral label for a finished task without open leaves', async () => {
+    const task = makeDeepTaskDetail();
+    task.status = 'MERGED';
+    task.solvability = { ready: false, tags: ['no_open_nodes'] };
+    task.solvability_tags = ['no_open_nodes'];
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', overviewRoutes(task)));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    expect(await screen.findByText('无开放节点')).toHaveAttribute('data-tone', 'muted');
+    expect(screen.queryByText('no_open_nodes')).toBeNull();
+  });
+
   it('caps visual indentation at level 4 for L-deep-tree-069 (depth 8), shows +N/L<depth> badges, and renders unknown FAILED status neutrally', async () => {
     writeStoredToken('tok-admin');
     mockHost(authRoutes('admin'));
@@ -979,16 +991,90 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(tab).toHaveAccessibleName('提案与策略 0');
   });
 
-  it('saves native task policy without exploration settings and keeps proposals read-only', async () => {
-    writeStoredToken('tok-admin');
-    const { calls } = mockHost(authRoutes('admin', {
-      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'planner', 'mcp'] } },
+  it('saves native task policy without exploration settings and enables proposal review via REST for named planners', async () => {
+    writeStoredToken('tok-planner');
+    const task = makeDeepTaskDetail();
+    let reviewAttempts = 0;
+    const { calls } = mockHost(authRoutes('planner', {
+      ...overviewRoutes({ ...task, pending_proposals: undefined }),
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'planner'] } },
+      'GET /api/tasks/L-deep-tree-069/proposals?status=PENDING': {
+        body: {
+          task_id: 'L-deep-tree-069',
+          proposals: [
+            {
+              proposal_id: 'prop_deep_1',
+              proposer_member: 'lin',
+              target_node_id: 'deep-1',
+              target_version: 1,
+              rationale: '按奇偶拆分',
+              keep_children: ['deep-1-a'],
+              shared_child_ids: ['deep-shared'],
+              child_specs: [
+                {
+                  node_id: 'deep-1-b',
+                  statement: 'theorem b : True',
+                  difficulty: 'hard',
+                  min_tier: 'A',
+                  depends_on: ['deep-1-a'],
+                },
+              ],
+              glue_helpers: 'lemma helper_odd : True := trivial',
+              glue_proof: 'exact deep_1_b',
+            },
+          ],
+        },
+      },
+      'POST /api/tasks/L-deep-tree-069/proposals/prop_deep_1/review': () => {
+        reviewAttempts += 1;
+        if (reviewAttempts === 1) {
+          return {
+            status: 422,
+            body: {
+              ok: false,
+              error: 'glue verification failed',
+              diagnostic: "unknown identifier 'deep_1_b'",
+              errors: ["unknown identifier 'deep_1_b'"],
+            },
+          };
+        }
+        return {
+          body: { proposal_id: 'prop_deep_1', proposal_status: 'APPROVED', status: 'DECOMPOSED' },
+        };
+      },
       'POST /api/tasks/L-deep-tree-069/policy': { body: { priority: 80 } },
     }));
     renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
     expect(await screen.findByText('prop_deep_1')).toBeVisible();
-    expect(screen.queryByRole('button', { name: '批准提案' })).toBeNull();
+    expect(screen.getByText('目标 v1')).toBeVisible();
+    expect(screen.getByText('deep-shared')).toBeVisible();
+    expect(screen.getByText('辅助引理（glue_helpers）')).toBeVisible();
+    expect(screen.getByText('胶水证明（glue_proof）')).toBeVisible();
+    expect(document.body.textContent).toContain('helper_odd');
+    expect(document.body.textContent).toContain('exact deep_1_b');
+    expect(calls.some(({ path }) => path === '/mcp')).toBe(false);
     expect(screen.queryByLabelText(/探索并行上限/)).toBeNull();
+
+    // Approve modal hides reject-only small_case/counterexample fields and surfaces 422 Lean diagnostic.
+    fireEvent.click(screen.getByRole('button', { name: '批准提案' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByLabelText(/小例核验记录/)).toBeNull();
+    expect(within(dialog).queryByLabelText(/反例记录/)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText(/审批说明/), { target: { value: 'v4 原生审批' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认批准' }));
+    expect(await within(dialog).findByText("unknown identifier 'deep_1_b'")).toBeVisible();
+
+    // Retry succeeds cleanly.
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认批准' }));
+    await waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          method: 'POST',
+          path: '/api/tasks/L-deep-tree-069/proposals/prop_deep_1/review',
+          body: { decision: 'approve', review_note: 'v4 原生审批' },
+        }),
+      ),
+    );
     fireEvent.change(screen.getByLabelText(/优先级/), { target: { value: '80' } });
     fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
     await waitFor(() => expect(calls.some(({ path }) => path.endsWith('/policy'))).toBe(true));
@@ -997,6 +1083,17 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(body).not.toHaveProperty('exploration_enabled');
     expect(body).not.toHaveProperty('exploration_active_limit');
     expect(body).not.toHaveProperty('exploration_draft_limit');
+  });
+
+  it('keeps proposals read-only when bootstrap capabilities omit planner', async () => {
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', {
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'mcp'] } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    expect(await screen.findByText('prop_deep_1')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '批准提案' })).toBeNull();
+    expect(screen.getByText('站点暂不支持审批')).toBeVisible();
   });
 
   it('shows attribution without scores and skips unavailable workbench endpoints', async () => {
