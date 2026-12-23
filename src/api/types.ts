@@ -797,6 +797,13 @@ export interface PoolWorker extends WorkerHardwareFields {
   jobs_failed: number;
   total_compile_ms?: number;
   trusted?: boolean;
+  trusted_dispatch?: boolean;
+  verification_checks?: number;
+  environment_faults?: number;
+  canary_passed?: number;
+  canary_failed?: number;
+  quarantined?: boolean;
+  quarantine_reason?: string | null;
   worker_version?: string | null;
   capabilities?: { only_own?: boolean; participant_shared_drafts?: boolean; [key: string]: unknown };
 }
@@ -978,6 +985,10 @@ export interface AdminWorker {
   trusted_dispatch?: boolean;
   verification_checks?: number;
   environment_faults?: number;
+  canary_passed?: number;
+  canary_failed?: number;
+  quarantined?: boolean;
+  quarantine_reason?: string | null;
   participant_shared_drafts?: boolean;
   worker_id?: string | null;
   status?: string | null;

@@ -35,6 +35,10 @@ interface MergedWorker {
   trusted_dispatch?: boolean;
   verification_checks?: number;
   environment_faults?: number;
+  canary_passed?: number;
+  canary_failed?: number;
+  quarantined?: boolean;
+  quarantine_reason?: string | null;
   worker_id: string;
   status: string;
   backend: string;
@@ -71,6 +75,10 @@ function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: Admin
       trusted_dispatch: w.trusted_dispatch,
       verification_checks: w.verification_checks,
       environment_faults: w.environment_faults,
+      canary_passed: w.canary_passed,
+      canary_failed: w.canary_failed,
+      quarantined: Boolean(w.quarantined || w.status === 'QUARANTINED'),
+      quarantine_reason: w.quarantine_reason ?? null,
       sharedDrafts: w.participant_shared_drafts === true,
       worker_version: w.worker_version ?? null,
       health_status: w.health_status ?? null,
@@ -92,9 +100,13 @@ function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: Admin
       jobs_completed: w.jobs_completed,
       jobs_failed: w.jobs_failed,
       trusted: w.trusted ?? existing?.trusted ?? false,
-      trusted_dispatch: existing?.trusted_dispatch,
-      verification_checks: existing?.verification_checks,
-      environment_faults: existing?.environment_faults,
+      trusted_dispatch: w.trusted_dispatch ?? existing?.trusted_dispatch,
+      verification_checks: w.verification_checks ?? existing?.verification_checks,
+      environment_faults: w.environment_faults ?? existing?.environment_faults,
+      canary_passed: w.canary_passed ?? existing?.canary_passed,
+      canary_failed: w.canary_failed ?? existing?.canary_failed,
+      quarantined: Boolean(w.quarantined ?? existing?.quarantined ?? w.status === 'QUARANTINED'),
+      quarantine_reason: w.quarantine_reason ?? existing?.quarantine_reason ?? null,
       sharedDrafts: w.capabilities?.participant_shared_drafts ?? existing?.sharedDrafts ?? false,
       worker_version: w.worker_version ?? existing?.worker_version ?? null,
       health_status: existing?.health_status ?? (w.status === 'ONLINE' ? 'HEALTHY' : w.status),
@@ -263,11 +275,15 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
       sortValue: (row) => row.status,
       render: (row) => (
         <div className="admin-badge-list">
-          <Badge tone={row.status === 'ONLINE' ? 'flesh' : 'muted'}>
-            {row.status === 'ONLINE' ? '在线' : row.status === 'STALE' ? '陈旧' : row.status}
-          </Badge>
+          {row.quarantined ? (
+            <Badge tone="pit">已熔断隔离</Badge>
+          ) : (
+            <Badge tone={row.status === 'ONLINE' ? 'flesh' : 'muted'}>
+              {row.status === 'ONLINE' ? '在线' : row.status === 'STALE' ? '陈旧' : row.status}
+            </Badge>
+          )}
           <Badge tone={row.trusted ? 'skin' : 'muted'}>{row.trusted ? '可信' : row.sharedDrafts ? '共享草稿' : '草稿'}</Badge>
-          {row.trusted && row.trusted_dispatch != null && (
+          {!row.quarantined && row.trusted && row.trusted_dispatch != null && (
             <Badge tone={row.trusted_dispatch ? 'flesh' : 'muted'}>
               {row.trusted_dispatch ? '可接正式 L1' : row.probe_pending ? '等待自检' : '暂停正式接单'}
             </Badge>
@@ -303,6 +319,9 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
               ? `有效回执 ${formatInteger(row.verification_checks)} · 环境故障 ${formatInteger(row.environment_faults)}`
               : `完成 ${formatInteger(row.jobs_completed)} · 失败 ${formatInteger(row.jobs_failed)}`}
           </span>
+          {row.canary_passed != null && row.canary_passed > 0 && !row.quarantined ? (
+            <span className="admin-cell-sub">蜜罐通过 {formatInteger(row.canary_passed)}</span>
+          ) : null}
         </div>
       ),
     },
@@ -319,17 +338,26 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
         const cooling = isCooling(row);
         return (
           <div className="admin-cell-wrap">
-            <Badge tone={cooling ? 'pit' : row.status === 'ONLINE' ? 'flesh' : 'muted'}>
-              {cooling ? '冷静中' : row.health_status ?? '正常'}
-            </Badge>
-            {cooling && row.cooldown_until ? (
-              <span className="admin-cell-sub">
-                至 {formatTimestamp(row.cooldown_until)}
-                {row.cooldown_reason ? ` · ${row.cooldown_reason}` : ''}
-              </span>
-            ) : row.last_selfcheck || row.probe_pending ? (
-              <span className="admin-cell-sub">{workerSelfcheckSummary(row.last_selfcheck, row.probe_pending)}</span>
-            ) : null}
+            {row.quarantined ? (
+              <>
+                <Badge tone="pit">已熔断隔离</Badge>
+                {row.quarantine_reason ? <span className="admin-cell-sub">{row.quarantine_reason}</span> : null}
+              </>
+            ) : (
+              <>
+                <Badge tone={cooling ? 'pit' : row.status === 'ONLINE' ? 'flesh' : 'muted'}>
+                  {cooling ? '冷静中' : row.health_status ?? '正常'}
+                </Badge>
+                {cooling && row.cooldown_until ? (
+                  <span className="admin-cell-sub">
+                    至 {formatTimestamp(row.cooldown_until)}
+                    {row.cooldown_reason ? ` · ${row.cooldown_reason}` : ''}
+                  </span>
+                ) : row.last_selfcheck || row.probe_pending ? (
+                  <span className="admin-cell-sub">{workerSelfcheckSummary(row.last_selfcheck, row.probe_pending)}</span>
+                ) : null}
+              </>
+            )}
           </div>
         );
       },
