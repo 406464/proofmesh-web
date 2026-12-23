@@ -11,7 +11,7 @@ import { paths, reads } from '@/api/endpoints';
 import type { LiveSnapshot } from '@/api/live';
 import type { TaskListItem } from '@/api/types';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
-import { formatInteger } from '@/core/format';
+import { formatInteger, formatSolvabilityTag } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { githubBindingState, useSession } from '@/core/session';
 import {
@@ -200,7 +200,7 @@ export function TasksTab({
                 </a>
               ) : null}
               {!githubUnbound ? (
-                <Link className="button button-small" to="/join#invite">
+                <Link className="button button-small" to="/join">
                   前往接入页
                 </Link>
               ) : null}
@@ -222,8 +222,8 @@ export function TasksTab({
             searchable
             searchPlaceholder="搜索任务 ID、模块名或可解性标签…"
             searchText={(row) => {
-              const tags = row.solvability_tags ?? row.solvability?.tags ?? [];
-              const parts = [row.task_id, row.module_name, row.status, ...tags];
+              const tags = row.solvability_tags?.length ? row.solvability_tags : (row.solvability?.tags ?? []);
+              const parts = [row.task_id, row.module_name, row.status, ...tags, ...tags.map(formatSolvabilityTag)];
               if (connected && row.owner_planner) parts.push(row.owner_planner);
               return parts.filter(Boolean).join(' ');
             }}
@@ -266,7 +266,7 @@ function SolvabilityBadges({ row }: { row: MonitorTaskRow }) {
     <div className="badge-group">
       {tags.map((tag) => (
         <Badge key={tag} tone={solvabilityTagTone(tag)}>
-          {tag}
+          {formatSolvabilityTag(tag)}
         </Badge>
       ))}
       {!tags.length && ready !== undefined ? (

@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ProofMesh-org/proofmesh-client
-          ref: 532f4d11e7fea808dc90fe6ac3ae7d56cbb3baf9
+          ref: fb6586d091d9b0ae6179130eab51c90f52c8563e
           path: installer-source
           persist-credentials: false
       - name: Build production static artifacts (v3-dist)
@@ -81,6 +81,7 @@ jobs:
           npm run build
           test -s dist/index.html
           (cd installer-source && python3 -m scripts.build_hosted ../dist/client/v3 && python3 scripts/check_bundle.py ../dist/client/v3)
+          node scripts/hosted_checksums.mjs dist/client/v3
           GZIP=-9 tar -czf "$RUNNER_TEMP/proofmesh-web-prod.tar.gz" -C dist .
       - name: Deploy static release archive over SSH
         env:
@@ -147,7 +148,7 @@ jobs:
           set -euo pipefail
           base="${PRODUCTION_HEALTH_BASE:-https://proofmesh.goldbach.tech}"
           base="${base%/}"
-          for file in install.sh install.ps1 client.pyz client.pyz.sha256 client-bundle.json; do
+          for file in install.sh{,.sha256} install.ps1{,.sha256} client.pyz{,.sha256} client-bundle.json{,.sha256}; do
             curl -fsS --compressed --max-time 30 "$base/client/v3/$file" | cmp - "dist/client/v3/$file"
           done
           for file in install.sh install.ps1; do

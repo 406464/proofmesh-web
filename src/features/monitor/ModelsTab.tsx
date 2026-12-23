@@ -14,7 +14,7 @@ import { paths, reads } from '@/api/endpoints';
 import type { LiveSnapshot } from '@/api/live';
 import type { DispatchQueue, ModelCatalog, PoolWorker, QueueItem, VerifierPool } from '@/api/types';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
-import { formatInteger, formatMillis } from '@/core/format';
+import { formatInteger, formatMillis, formatSolvabilityTag } from '@/core/format';
 import { EMPTY_VERIFIER_POOL_HINT, verifierPoolStats } from '@/core/verifierPool';
 import { useQuery } from '@/core/hooks';
 import { githubBindingState, useSession } from '@/core/session';
@@ -34,7 +34,7 @@ function QueueDependencyStatus({ row }: { row: QueueItem }) {
   const hasReady = row.deps_ready !== undefined;
   const primaryLabel = hasReady ? (row.deps_ready ? '依赖就绪' : '等待前置') : null;
   const rawTags = row.solvability_tags?.length ? row.solvability_tags : (row.solvability?.tags ?? []);
-  const tags = [...new Set(rawTags)].filter((tag) => Boolean(tag) && tag !== primaryLabel);
+  const tags = [...new Set(rawTags.map(formatSolvabilityTag))].filter((tag) => Boolean(tag) && tag !== primaryLabel);
 
   return (
     <div className="queue-deps">
@@ -380,7 +380,7 @@ function DispatchQueueSection() {
               </a>
             ) : null}
             {!githubUnbound ? (
-              <Link className="button button-small" to="/join#invite">
+              <Link className="button button-small" to="/join">
                 使用邀请码接入
               </Link>
             ) : null}

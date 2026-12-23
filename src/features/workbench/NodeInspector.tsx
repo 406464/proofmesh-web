@@ -7,7 +7,7 @@ import type { CountCounterexample, Solvability } from '@/api/types';
 import { CopyButton } from '@/components/CopyButton';
 import { MarkdownBody } from '@/components/MarkdownPreview';
 import { Badge, LeanCode, useConfirm, useToast } from '@/components/ui';
-import { formatClock } from '@/core/format';
+import { formatClock, formatSolvabilityTag } from '@/core/format';
 import { useSession } from '@/core/session';
 import {
   CounterexampleModal,
@@ -236,8 +236,8 @@ export function NodeInspector({
               <dt>可解性标签</dt>
               <dd className="cluster" style={{ gap: 6 }}>
                 {tags.map((tag) => (
-                  <Badge key={tag} tone={solvability?.ready === false ? 'pit' : 'muted'}>
-                    {tag}
+                  <Badge key={tag} tone={solvability?.ready === false && tag !== 'no_open_nodes' ? 'pit' : 'muted'}>
+                    {formatSolvabilityTag(tag)}
                   </Badge>
                 ))}
               </dd>

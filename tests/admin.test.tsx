@@ -101,6 +101,12 @@ function sampleOverview(overrides: Record<string, unknown> = {}) {
           worker_id: 'worker-01',
           status: 'ONLINE',
           trusted: true,
+          trusted_dispatch: true,
+          verification_checks: 12,
+          environment_faults: 2,
+          canary_passed: 3,
+          canary_failed: 0,
+          quarantined: false,
           active_jobs: 1,
           max_concurrency: 4,
           worker_version: '3.0.0',
@@ -120,6 +126,23 @@ function sampleOverview(overrides: Record<string, unknown> = {}) {
           cooldown_until: NOW + 900,
           cooldown_reason: 'MANUAL',
           member_id: 'chen',
+        },
+        {
+          worker_id: 'draft-deadbeef0001',
+          status: 'QUARANTINED',
+          trusted: false,
+          trusted_dispatch: false,
+          quarantined: true,
+          quarantine_reason: 'CANARY_FALSE_PASS',
+          canary_passed: 0,
+          canary_failed: 1,
+          active_jobs: 0,
+          max_concurrency: 1,
+          worker_version: '3.3.0',
+          health_status: 'QUARANTINED',
+          cooldown_until: null,
+          cooldown_reason: null,
+          member_id: 'mallory',
         },
       ],
     },
@@ -310,6 +333,23 @@ describe('AdminPage access gate', () => {
 });
 
 describe('Tab 1: Overview & operations', () => {
+  it('uses the same reported capacity fields as the monitor', async () => {
+    const overview = sampleOverview();
+    const verifiers = {
+      ...overview.live.online.verifiers,
+      capacity: {
+        L1: { reported: true, workers: 2, free_slots: 0, queued: 0, queue_reported: false },
+        L2: { reported: false, workers: 0, free_slots: 0, queued: 0, queue_reported: false },
+      },
+    };
+    const live = { ...overview.live, online: { ...overview.live.online, verifiers } };
+    mockHost(adminBaseRoutes({ '/api/admin/overview': { body: { ...overview, live } } }));
+    renderAdmin('/admin?tab=overview');
+    const table = within(await screen.findByRole('table', { name: '各验证能力容量' }));
+    expect(table.getByRole('row', { name: 'L1 2 0 —' })).toBeVisible();
+    expect(table.getByRole('row', { name: 'L2 未上报 —' })).toBeVisible();
+  });
+
   it('renders overview metrics, toggles maintenance with {enabled} after confirm, and triggers hot reload', async () => {
     let maintEnabled = false;
     const { calls } = mockHost(
@@ -510,6 +550,7 @@ describe('Tab 2: Invites & tokens (web#78)', () => {
     {
       token_id: 'tok_dyn2',
       token_hint: 'pm_…e2f3',
+      participant_worker_id: 'draft-test-02',
       member_id: 'eli',
       role: 'verifier',
       roles: ['verifier'],
@@ -615,6 +656,7 @@ describe('Tab 2: Invites & tokens (web#78)', () => {
     }
 
     /* Toggle trust on dynamic verifier token eli */
+    expect(within(tokensRegion).getByText('参与者 ID draft-test-02')).toBeVisible();
     const eliRow = within(tokensRegion).getByText('eli').closest('tr')!;
     fireEvent.click(within(eliRow).getByRole('button', { name: '设为可信算力' }));
     await waitFor(() => {
@@ -1471,6 +1513,12 @@ describe('Tab 4: Verifiers & health events', () => {
     const workersTable = await screen.findByRole('region', { name: '已登记验证节点' });
     expect(await within(workersTable).findByText('16C · 64 GiB')).toBeInTheDocument();
     expect(within(workersTable).getByText('worker-01')).toBeInTheDocument();
+    expect(within(workersTable).getByText('可接正式 L1')).toBeVisible();
+    expect(within(workersTable).getByText('有效回执 12 · 环境故障 2')).toBeVisible();
+    expect(within(workersTable).getByText('蜜罐通过 3')).toBeVisible();
+    const quarantinedRow = within(workersTable).getByText('draft-deadbeef0001').closest('tr')!;
+    expect(within(quarantinedRow).getAllByText('已熔断隔离').length).toBeGreaterThanOrEqual(1);
+    expect(within(quarantinedRow).getByText('CANARY_FALSE_PASS')).toBeVisible();
     expect(within(workersTable).queryByText(/限额 0/)).not.toBeInTheDocument();
 
     const filter = screen.getByRole('searchbox', { name: '按节点名或成员筛选…' });
@@ -1514,6 +1562,132 @@ describe('Tab 4: Verifiers & health events', () => {
         .find((c) => (c.body as Record<string, unknown>).worker_id === 'worker-02');
       expect(liftCall?.body).toMatchObject({ worker_id: 'worker-02', duration_seconds: null });
     });
+  });
+
+  it('prioritizes explicit quarantine and overview dispatch pause over stale verifier pool snapshots', async () => {
+    const overview = sampleOverview();
+    const live = {
+      ...overview.live,
+      workers: [
+        {
+          worker_id: 'worker-quarantined-in-overview',
+          status: 'QUARANTINED',
+          trusted: false,
+          trusted_dispatch: false,
+          quarantined: true,
+          quarantine_reason: 'CANARY_FALSE_PASS',
+          canary_passed: 2,
+          canary_failed: 1,
+          active_jobs: 0,
+          max_concurrency: 1,
+          worker_version: '3.3.0',
+          health_status: 'QUARANTINED',
+          cooldown_until: null,
+          cooldown_reason: null,
+          member_id: 'vera',
+        },
+        {
+          worker_id: 'worker-quarantined-by-pool-status',
+          status: 'ONLINE',
+          trusted: true,
+          trusted_dispatch: true,
+          quarantined: false,
+          active_jobs: 0,
+          max_concurrency: 1,
+          worker_version: '3.3.0',
+          health_status: 'HEALTHY',
+          cooldown_until: null,
+          cooldown_reason: null,
+          member_id: 'bob',
+        },
+        {
+          worker_id: 'worker-paused-in-overview',
+          status: 'ONLINE',
+          trusted: true,
+          trusted_dispatch: false,
+          quarantined: false,
+          probe_pending: false,
+          active_jobs: 0,
+          max_concurrency: 1,
+          worker_version: '3.3.0',
+          health_status: 'HEALTHY',
+          cooldown_until: null,
+          cooldown_reason: null,
+          member_id: 'chen',
+        },
+      ],
+    };
+    mockHost(
+      adminBaseRoutes({
+        '/api/admin/overview': { body: { ...overview, live } },
+        '/api/verifiers': {
+          body: {
+            verifier_mode: 'remote',
+            jobs: {},
+            workers: [
+              {
+                worker_id: 'worker-quarantined-in-overview',
+                status: 'ONLINE',
+                backend: 'lean',
+                member_id: 'vera',
+                active_jobs: 0,
+                max_concurrency: 1,
+                jobs_completed: 10,
+                jobs_failed: 0,
+                trusted: true,
+                trusted_dispatch: true,
+                quarantined: false,
+                worker_version: '3.3.0',
+              },
+              {
+                worker_id: 'worker-quarantined-by-pool-status',
+                status: 'QUARANTINED',
+                backend: 'lean',
+                member_id: 'bob',
+                active_jobs: 0,
+                max_concurrency: 1,
+                jobs_completed: 4,
+                jobs_failed: 1,
+                trusted: true,
+                trusted_dispatch: true,
+                worker_version: '3.3.0',
+              },
+              {
+                worker_id: 'worker-paused-in-overview',
+                status: 'ONLINE',
+                backend: 'lean',
+                member_id: 'chen',
+                active_jobs: 0,
+                max_concurrency: 1,
+                jobs_completed: 8,
+                jobs_failed: 0,
+                trusted: true,
+                trusted_dispatch: true,
+                quarantined: false,
+                worker_version: '3.3.0',
+              },
+            ],
+          },
+        },
+        '/api/admin/verifiers/health-events': { body: { events: [] } },
+      }),
+    );
+
+    renderAdmin('/admin?tab=verifiers');
+    const workersTable = await screen.findByRole('region', { name: '已登记验证节点' });
+
+    const rowOverviewQ = (await within(workersTable).findByText('worker-quarantined-in-overview')).closest('tr')!;
+    expect(within(rowOverviewQ).getAllByText('已熔断隔离').length).toBeGreaterThanOrEqual(1);
+    expect(within(rowOverviewQ).getByText('CANARY_FALSE_PASS')).toBeVisible();
+    expect(within(rowOverviewQ).queryByText('可接正式 L1')).toBeNull();
+
+    const rowPoolQ = within(workersTable).getByText('worker-quarantined-by-pool-status').closest('tr')!;
+    expect(within(rowPoolQ).getAllByText('已熔断隔离').length).toBeGreaterThanOrEqual(1);
+    expect(within(rowPoolQ).queryByText('可接正式 L1')).toBeNull();
+
+    const rowPaused = within(workersTable).getByText('worker-paused-in-overview').closest('tr')!;
+    expect(within(rowPaused).getByText('暂停正式接单')).toBeVisible();
+    expect(within(rowPaused).queryByText('可接正式 L1')).toBeNull();
   });
 });
 

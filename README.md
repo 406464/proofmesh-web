@@ -102,4 +102,8 @@ MIT（见 `LICENSE`）。GitHub 图标来自 GitHub Octicons（MIT）。
 
 预发与正式部署将固定版本的客户端打包到 Web 发布目录的 `client/v3/`。预发沿用已发布 DEV 版本的 Verifier 镜像编号。菜单 4 要求同域部署 ProofMesh-Verifier 的 pm-draft-server 和 deploy/pm-draft.nginx，普通节点只处理非正式草稿。请先上线支持 GitHub Device Flow 和根安装器跳转的 Engine，再切换静态站。
 
-Nginx 采用 `deploy/nginx.conf.example` 的 `/account/tokens` 和 `/client/v3/` 规则。正式 Caddy 的 `@v3client` 保留现有五个文件白名单和 `uri strip_prefix /client/v3`，将对应的 root 切换到 `/opt/proofmesh/production/web/client/v3`。让 `/auth/github/device/*` 和根安装器继续代理到 Host。原 v2 profile 的根归档和清单保持独立。切换前后检查根安装脚本与同域镜像内容一致，回退时同步恢复原静态目录指向。
+Web 在安装器按站点改写、清单落盘并通过客户端检查后，运行 `node scripts/hosted_checksums.mjs dist/client/v3`。`install.sh`、`install.ps1` 和 `client-bundle.json` 各生成一份同名 `.sha256`，使用最终文件的原始字节。`client.pyz.sha256` 仍由客户端生成。校验文件均为单行小写十六进制摘要，独立于上游五件套的清单。
+
+首次发布前先更新静态资源路由，再切换 Web 目录。Nginx 参考 [同域配置](deploy/nginx.conf.example)。正式 Caddy 需要将旧的五文件 `@v3client` 规则替换为 [同域客户端片段](deploy/hosted-client.caddy)，放在 SPA 回退之前。该片段用 `handle_path` 去掉前缀，只允许这八个文件，其他路径返回 404。按需设置 `PROOFMESH_HOSTED_CLIENT_ROOT` 为对应发布目录，先用 `caddy validate` 验证站点配置。请保留站点已有的安全头和流量策略。`/auth/github/device/*` 和根安装器继续代理到 Host，原 v2 profile 的根归档和清单保持独立。
+
+预发与正式发布都会逐字节比对这八个文件和两个根安装脚本。如果校验地址返回 HTML，先核对代理白名单及当前静态目录。回退时恢复上一版静态目录，缺失的校验资源应返回 404。

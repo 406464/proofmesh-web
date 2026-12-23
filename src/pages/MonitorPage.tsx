@@ -165,7 +165,7 @@ function SyncStatus({
       <span className="pulse" aria-hidden="true" />
       {failed ? '刷新失败，显示上次数据' : '实时'}
       <span className="dot-sep" aria-hidden="true">·</span>
-      更新于 {formatClock(snapshot.runtime?.server_time)}
+      <span>更新于 {formatClock(snapshot.runtime?.server_time, true)}</span>
       <span className="dot-sep" aria-hidden="true">·</span>每 {POLL_INTERVAL_MS / 1000} 秒刷新
       {failed ? (
         <button type="button" className="text-button" onClick={onRetry}>
