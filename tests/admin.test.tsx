@@ -101,6 +101,9 @@ function sampleOverview(overrides: Record<string, unknown> = {}) {
           worker_id: 'worker-01',
           status: 'ONLINE',
           trusted: true,
+          trusted_dispatch: true,
+          verification_checks: 12,
+          environment_faults: 2,
           active_jobs: 1,
           max_concurrency: 4,
           worker_version: '3.0.0',
@@ -527,6 +530,7 @@ describe('Tab 2: Invites & tokens (web#78)', () => {
     {
       token_id: 'tok_dyn2',
       token_hint: 'pm_…e2f3',
+      participant_worker_id: 'draft-test-02',
       member_id: 'eli',
       role: 'verifier',
       roles: ['verifier'],
@@ -632,6 +636,7 @@ describe('Tab 2: Invites & tokens (web#78)', () => {
     }
 
     /* Toggle trust on dynamic verifier token eli */
+    expect(within(tokensRegion).getByText('参与者 ID draft-test-02')).toBeVisible();
     const eliRow = within(tokensRegion).getByText('eli').closest('tr')!;
     fireEvent.click(within(eliRow).getByRole('button', { name: '设为可信算力' }));
     await waitFor(() => {
@@ -1488,6 +1493,8 @@ describe('Tab 4: Verifiers & health events', () => {
     const workersTable = await screen.findByRole('region', { name: '已登记验证节点' });
     expect(await within(workersTable).findByText('16C · 64 GiB')).toBeInTheDocument();
     expect(within(workersTable).getByText('worker-01')).toBeInTheDocument();
+    expect(within(workersTable).getByText('可接正式 L1')).toBeVisible();
+    expect(within(workersTable).getByText('有效回执 12 · 环境故障 2')).toBeVisible();
     expect(within(workersTable).queryByText(/限额 0/)).not.toBeInTheDocument();
 
     const filter = screen.getByRole('searchbox', { name: '按节点名或成员筛选…' });

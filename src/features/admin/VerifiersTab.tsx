@@ -32,6 +32,9 @@ import {
 } from './utils';
 
 interface MergedWorker {
+  trusted_dispatch?: boolean;
+  verification_checks?: number;
+  environment_faults?: number;
   worker_id: string;
   status: string;
   backend: string;
@@ -65,6 +68,9 @@ function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: Admin
       jobs_completed: 0,
       jobs_failed: 0,
       trusted: Boolean(w.trusted),
+      trusted_dispatch: w.trusted_dispatch,
+      verification_checks: w.verification_checks,
+      environment_faults: w.environment_faults,
       sharedDrafts: w.participant_shared_drafts === true,
       worker_version: w.worker_version ?? null,
       health_status: w.health_status ?? null,
@@ -86,6 +92,9 @@ function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: Admin
       jobs_completed: w.jobs_completed,
       jobs_failed: w.jobs_failed,
       trusted: w.trusted ?? existing?.trusted ?? false,
+      trusted_dispatch: existing?.trusted_dispatch,
+      verification_checks: existing?.verification_checks,
+      environment_faults: existing?.environment_faults,
       sharedDrafts: w.capabilities?.participant_shared_drafts ?? existing?.sharedDrafts ?? false,
       worker_version: w.worker_version ?? existing?.worker_version ?? null,
       health_status: existing?.health_status ?? (w.status === 'ONLINE' ? 'HEALTHY' : w.status),
@@ -258,6 +267,11 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
             {row.status === 'ONLINE' ? '在线' : row.status === 'STALE' ? '陈旧' : row.status}
           </Badge>
           <Badge tone={row.trusted ? 'skin' : 'muted'}>{row.trusted ? '可信' : row.sharedDrafts ? '共享草稿' : '草稿'}</Badge>
+          {row.trusted && row.trusted_dispatch != null && (
+            <Badge tone={row.trusted_dispatch ? 'flesh' : 'muted'}>
+              {row.trusted_dispatch ? '可接正式 L1' : row.probe_pending ? '等待自检' : '暂停正式接单'}
+            </Badge>
+          )}
         </div>
       ),
     },
@@ -285,7 +299,9 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
             {formatInteger(row.active_jobs)} / {formatInteger(row.max_concurrency)}
           </span>
           <span className="admin-cell-sub">
-            完成 {formatInteger(row.jobs_completed)} · 失败 {formatInteger(row.jobs_failed)}
+            {row.verification_checks != null && row.environment_faults != null
+              ? `有效回执 ${formatInteger(row.verification_checks)} · 环境故障 ${formatInteger(row.environment_faults)}`
+              : `完成 ${formatInteger(row.jobs_completed)} · 失败 ${formatInteger(row.jobs_failed)}`}
           </span>
         </div>
       ),
