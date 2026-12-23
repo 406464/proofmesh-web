@@ -337,6 +337,7 @@ export interface CreateInviteResult extends InviteRecord {
 /** `GET /api/admin/tokens`. Static tokens have `token_id: null`; trust shows as the
  *  `trusted_verifier` role. Revoke/trust return the updated record. */
 export interface TokenRecord {
+  participant_worker_id?: string | null;
   token_id: string | null;
   token_hint?: string;
   member_id: string;
@@ -974,6 +975,9 @@ export interface WorkerSelfcheck {
 
 /** Workers listed by `/api/admin/overview`; deliberately without hardware fields. */
 export interface AdminWorker {
+  trusted_dispatch?: boolean;
+  verification_checks?: number;
+  environment_faults?: number;
   participant_shared_drafts?: boolean;
   worker_id?: string | null;
   status?: string | null;

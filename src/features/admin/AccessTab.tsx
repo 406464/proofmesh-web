@@ -124,7 +124,10 @@ export function AccessTab() {
 
   const tokenNeedle = tokenFilter.trim().toLowerCase();
   const inviteNeedle = inviteFilter.trim().toLowerCase();
-  const filteredTokens = tokens.filter((token) => token.member_id.toLowerCase().includes(tokenNeedle));
+  const filteredTokens = tokens.filter((token) =>
+    token.member_id.toLowerCase().includes(tokenNeedle) ||
+    token.participant_worker_id?.toLowerCase().includes(tokenNeedle)
+  );
   const filteredInvites = invites.filter((invite) => {
     if (!inviteNeedle) return true;
     const redeemers = redeemersByInvite.get(invite.invite_id) ?? [];
@@ -200,7 +203,7 @@ export function AccessTab() {
     setBusyTokenId(token.token_id);
     try {
       await commands.setTokenTrust(client, token.token_id, nextTrusted);
-      toast.show(nextTrusted ? `已授予 ${token.member_id} 可信算力` : `已取消 ${token.member_id} 的可信算力`, {
+      toast.show(nextTrusted ? `已授权 ${token.participant_worker_id ?? token.member_id}，请在验证节点页确认接单状态` : `已取消 ${token.participant_worker_id ?? token.member_id} 的可信授权`, {
         tone: 'success',
       });
       tokensQuery.refresh();
@@ -338,6 +341,7 @@ export function AccessTab() {
       render: (row) => (
         <div>
           <span>{row.member_id}</span>
+          {row.participant_worker_id && <span className="admin-cell-sub">参与者 ID {row.participant_worker_id}</span>}
           {row.token_hint ? <span className="admin-cell-sub">{row.token_hint}</span> : null}
         </div>
       ),
@@ -609,6 +613,7 @@ export function AccessTab() {
           <h2 id="admin-tokens-heading">成员令牌</h2>
           <span className="card-meta">{filteredTokens.length} 条</span>
         </div>
+        <p className="muted">可按成员或参与者 ID 搜索。可信授权作用于所选令牌，共用该令牌的实例会同时受影响。</p>
         <MemberSearch label="按成员 ID 搜索令牌" value={tokenFilter} onChange={setTokenFilter} />
         {tokensQuery.error ? (
           <p className="field-error" role="alert">
