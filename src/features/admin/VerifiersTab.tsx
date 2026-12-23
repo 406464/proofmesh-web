@@ -60,8 +60,10 @@ interface MergedWorker {
 
 function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: AdminWorker[] | undefined): MergedWorker[] {
   const byId = new Map<string, MergedWorker>();
+  const adminById = new Map<string, AdminWorker>();
   for (const w of adminWorkers ?? []) {
     if (!w.worker_id) continue;
+    adminById.set(w.worker_id, w);
     byId.set(w.worker_id, {
       worker_id: w.worker_id,
       status: w.status ?? 'UNKNOWN',
@@ -90,26 +92,39 @@ function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: Admin
   }
   for (const w of poolWorkers ?? []) {
     const existing = byId.get(w.worker_id);
+    const adminRaw = adminById.get(w.worker_id);
+    const quarantined = Boolean(
+      w.quarantined || w.status === 'QUARANTINED' || existing?.quarantined || existing?.status === 'QUARANTINED',
+    );
+    const status = quarantined
+      ? 'QUARANTINED'
+      : existing?.status && existing.status !== 'UNKNOWN'
+        ? existing.status
+        : w.status;
+    const trusted = !quarantined && (adminRaw?.trusted ?? w.trusted ?? false);
+    const trusted_dispatch = quarantined ? false : (existing?.trusted_dispatch ?? w.trusted_dispatch);
     byId.set(w.worker_id, {
       worker_id: w.worker_id,
-      status: w.status,
+      status,
       backend: w.backend ?? existing?.backend ?? '—',
       member_id: w.member_id ?? existing?.member_id ?? null,
       active_jobs: w.active_jobs,
       max_concurrency: w.max_concurrency,
       jobs_completed: w.jobs_completed,
       jobs_failed: w.jobs_failed,
-      trusted: w.trusted ?? existing?.trusted ?? false,
-      trusted_dispatch: w.trusted_dispatch ?? existing?.trusted_dispatch,
-      verification_checks: w.verification_checks ?? existing?.verification_checks,
-      environment_faults: w.environment_faults ?? existing?.environment_faults,
-      canary_passed: w.canary_passed ?? existing?.canary_passed,
-      canary_failed: w.canary_failed ?? existing?.canary_failed,
-      quarantined: Boolean(w.quarantined ?? existing?.quarantined ?? w.status === 'QUARANTINED'),
-      quarantine_reason: w.quarantine_reason ?? existing?.quarantine_reason ?? null,
+      trusted,
+      trusted_dispatch,
+      verification_checks: existing?.verification_checks ?? w.verification_checks,
+      environment_faults: existing?.environment_faults ?? w.environment_faults,
+      canary_passed: existing?.canary_passed ?? w.canary_passed,
+      canary_failed: existing?.canary_failed ?? w.canary_failed,
+      quarantined,
+      quarantine_reason: existing?.quarantine_reason ?? w.quarantine_reason ?? null,
       sharedDrafts: w.capabilities?.participant_shared_drafts ?? existing?.sharedDrafts ?? false,
       worker_version: w.worker_version ?? existing?.worker_version ?? null,
-      health_status: existing?.health_status ?? (w.status === 'ONLINE' ? 'HEALTHY' : w.status),
+      health_status: quarantined
+        ? 'QUARANTINED'
+        : (existing?.health_status ?? (status === 'ONLINE' ? 'HEALTHY' : status)),
       cooldown_until: existing?.cooldown_until ?? null,
       cooldown_reason: existing?.cooldown_reason ?? null,
       last_selfcheck: existing?.last_selfcheck ?? null,
