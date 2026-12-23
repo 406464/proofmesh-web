@@ -607,6 +607,7 @@ describe('monitor models & dispatch tab', () => {
               workers: [
                 {
                   worker_id: 'DESKTOP-SECRET-4569e074',
+                  display_name: '主验证节点',
                   status: 'ONLINE',
                   backend: 'lean',
                   member_id: 'secret-worker-erin',
@@ -625,6 +626,7 @@ describe('monitor models & dispatch tab', () => {
                 },
                 {
                   worker_id: 'worker-secret-02',
+                  display_name: '主验证节点',
                   status: 'STALE',
                   backend: 'lean',
                   active_jobs: 0,
@@ -658,6 +660,7 @@ describe('monitor models & dispatch tab', () => {
     expect(screen.queryByTestId('workbench-target')).not.toBeInTheDocument();
     expect(await screen.findByText('DESKTOP-SECRET-4569e074')).toBeInTheDocument();
     expect(screen.getByText('worker-secret-02')).toBeInTheDocument();
+    expect(screen.getAllByText('主验证节点')).toHaveLength(2);
     expect(screen.getByText('16 核 · 32 GiB 内存')).toBeInTheDocument();
     expect(screen.queryByText('验证节点 #1')).not.toBeInTheDocument();
     expect(screen.queryByText('验证节点 #2')).not.toBeInTheDocument();

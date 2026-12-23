@@ -40,6 +40,7 @@ interface MergedWorker {
   quarantined?: boolean;
   quarantine_reason?: string | null;
   worker_id: string;
+  display_name: string | null;
   status: string;
   backend: string;
   member_id: string | null;
@@ -66,6 +67,7 @@ function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: Admin
     adminById.set(w.worker_id, w);
     byId.set(w.worker_id, {
       worker_id: w.worker_id,
+      display_name: w.display_name?.trim() || null,
       status: w.status ?? 'UNKNOWN',
       backend: '—',
       member_id: w.member_id ?? null,
@@ -105,6 +107,9 @@ function mergeWorkers(poolWorkers: PoolWorker[] | undefined, adminWorkers: Admin
     const trusted_dispatch = quarantined ? false : (existing?.trusted_dispatch ?? w.trusted_dispatch);
     byId.set(w.worker_id, {
       worker_id: w.worker_id,
+      display_name: w.display_name === undefined
+        ? (existing?.display_name ?? null)
+        : (w.display_name?.trim() || null),
       status,
       backend: w.backend ?? existing?.backend ?? '—',
       member_id: w.member_id ?? existing?.member_id ?? null,
@@ -277,9 +282,10 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
                 data-cooldown={cooling ? 'true' : undefined}
                 aria-hidden="true"
               />
-              {row.worker_id}
+              <bdi dir="auto">{row.display_name || row.worker_id}</bdi>
             </span>
-            {row.member_id ? <span className="admin-cell-sub">成员 {row.member_id}</span> : null}
+            {row.display_name ? <span className="admin-cell-sub">节点 ID <bdi dir="ltr">{row.worker_id}</bdi></span> : null}
+            {row.member_id ? <span className="admin-cell-sub">成员 <bdi dir="auto">{row.member_id}</bdi></span> : null}
           </div>
         );
       },
@@ -512,7 +518,7 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
               label="已登记验证节点"
               searchable
               searchPlaceholder="按节点名或成员筛选…"
-              searchText={(row) => `${row.worker_id} ${row.member_id ?? ''} ${row.status} ${row.backend}`}
+              searchText={(row) => `${row.display_name ?? ''} ${row.worker_id} ${row.member_id ?? ''} ${row.status} ${row.backend}`}
               loading={verifiersQuery.loading && !verifiersQuery.data && workers.length === 0}
               empty={workers.length === 0 ? EMPTY_VERIFIER_POOL_HINT : undefined}
               pageSize={20}

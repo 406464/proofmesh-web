@@ -1452,6 +1452,17 @@ describe('Tab 4: Verifiers & health events', () => {
   it('renders verifiers pool, health events stream, and applies/lifts cooldown via Modal', async () => {
     const { calls } = mockHost(
       adminBaseRoutes({
+        '/api/admin/overview': {
+          body: sampleOverview({
+            live: {
+              ...sampleOverview().live,
+              workers: [
+                ...sampleOverview().live.workers.map((worker) => worker.worker_id === 'worker-01' ? { ...worker, display_name: '旧名称' } : worker),
+                { worker_id: 'worker-admin-only', display_name: '同名验证节点', status: 'ONLINE', member_id: 'only-admin' },
+              ],
+            },
+          }),
+        },
         '/api/verifiers': {
           body: {
             verifier_mode: 'remote',
@@ -1459,6 +1470,7 @@ describe('Tab 4: Verifiers & health events', () => {
             workers: [
               {
                 worker_id: 'worker-01',
+                display_name: null,
                 status: 'ONLINE',
                 backend: 'lean',
                 member_id: 'vera',
@@ -1476,6 +1488,7 @@ describe('Tab 4: Verifiers & health events', () => {
               },
               {
                 worker_id: 'worker-02',
+                display_name: '同名验证节点',
                 status: 'ONLINE',
                 backend: 'lean',
                 member_id: 'chen',
@@ -1512,6 +1525,10 @@ describe('Tab 4: Verifiers & health events', () => {
 
     const workersTable = await screen.findByRole('region', { name: '已登记验证节点' });
     expect(await within(workersTable).findByText('16C · 64 GiB')).toBeInTheDocument();
+    expect(within(workersTable).getAllByText('同名验证节点')).toHaveLength(2);
+    expect(within(workersTable).getByText('vera')).toBeInTheDocument();
+    expect(within(workersTable).queryByText('旧名称')).not.toBeInTheDocument();
+    expect(within(workersTable).getByText('worker-admin-only')).toBeInTheDocument();
     expect(within(workersTable).getByText('worker-01')).toBeInTheDocument();
     expect(within(workersTable).getByText('可接正式 L1')).toBeVisible();
     expect(within(workersTable).getByText('有效回执 12 · 环境故障 2')).toBeVisible();
