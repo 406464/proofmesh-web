@@ -500,7 +500,11 @@ export interface ProposalRow {
   proposer_member: string;
   proposer_tier?: string;
   keep_children?: string[];
+  shared_child_ids?: string[];
   child_specs?: ChildSpec[];
+  glue_proof?: string;
+  glue_helpers?: string;
+  target_version?: number;
   rationale: string;
   glue_check?: string | null;
 }

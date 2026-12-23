@@ -21,11 +21,23 @@ export interface ProposalsPolicyTabProps {
 export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNode, onMutated }: ProposalsPolicyTabProps) {
   const { client, health, isAdmin, bootstrap } = useSession();
   const legacyWorkbench = bootstrap.capabilities === undefined;
+  const supportsProposalReview = legacyWorkbench || (bootstrap.capabilities?.includes('planner') ?? false);
   const canEditExploration = health?.planner_configures_exploration === true;
   const toast = useToast();
 
-  // The list-only MCP response omits the child specifications needed for review.
-  const canApprove = legacyWorkbench && Boolean(task.pending_proposals) && canManage && canApproveProposals(health);
+  // Review buttons require full proposal details (child_specs / keep_children / glue_proof),
+  // not a summary-only list response from older Hosts.
+  const hasReviewDetails =
+    Boolean(task.pending_proposals) ||
+    Boolean(
+      proposals?.some(
+        (proposal) =>
+          proposal.child_specs !== undefined ||
+          proposal.keep_children !== undefined ||
+          proposal.glue_proof !== undefined,
+      ),
+    );
+  const canApprove = supportsProposalReview && hasReviewDetails && canManage && canApproveProposals(health);
 
   /* Proposal review modal state */
   const [reviewTarget, setReviewTarget] = useState<{ proposal: ProposalRow; decision: 'approve' | 'reject' } | null>(
@@ -197,7 +209,11 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
             <h2>待审批重规划提案{proposals ? `（${proposals.length}）` : null}</h2>
             {proposals && proposals.length > 0 && !canApprove ? (
               <Badge tone="muted">
-                {!legacyWorkbench ? '站点暂不支持审批' : task.pending_proposals ? '当前账号为只读查看' : '仅提供提案摘要'}
+                {!supportsProposalReview
+                  ? '站点暂不支持审批'
+                  : hasReviewDetails
+                    ? '当前账号为只读查看'
+                    : '仅提供提案摘要'}
               </Badge>
             ) : null}
           </div>
@@ -268,6 +284,17 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
                   </div>
                 ) : null}
 
+                {proposal.shared_child_ids?.length ? (
+                  <div className="cluster" style={{ gap: 6 }}>
+                    <span className="hint">复用共享子节点：</span>
+                    {proposal.shared_child_ids.map((id) => (
+                      <span key={id} className="wb-chip wb-mono">
+                        {id}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
                 {proposal.child_specs?.length ? (
                   <div className="stack" data-gap="sm">
                     <span className="hint">提议拆分的新子节点（{proposal.child_specs.length}）：</span>
@@ -280,6 +307,14 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
                       />
                     ))}
                   </div>
+                ) : null}
+
+                {proposal.glue_proof ? (
+                  <LeanCode
+                    code={proposal.glue_proof}
+                    title="胶水证明（glue_proof）"
+                    maxHeight={180}
+                  />
                 ) : null}
               </article>
             ))}
