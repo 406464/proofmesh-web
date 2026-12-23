@@ -9,7 +9,6 @@ import { hasVerifierPool } from '@/api/config';
 import { useSession } from '@/core/session';
 import type {
   LiveAlert,
-  LiveCapacityTier,
   LiveSnapshot,
   LiveTaskRow,
   LiveVerificationRun,
@@ -20,6 +19,7 @@ import {
   formatInteger,
   formatMillis,
 } from '@/core/format';
+import { VerifierCapacityTable } from '@/components/VerifierCapacityTable';
 import { verifierPoolStats } from '@/core/verifierPool';
 import { PassRateValue } from '@/components/PassRateValue';
 import { TASK_STATUS } from './types';
@@ -102,7 +102,7 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
             />
           </dl>
           <div className="verifier-detail">
-            {!poolStats.empty && <CapacityTable capacity={verifiers?.capacity} />}
+            {!poolStats.empty && <VerifierCapacityTable capacity={verifiers?.capacity} />}
             <RecentRuns runs={snapshot.recent_activity?.recent_verifications ?? []} />
           </div>
         </> : <p className="hint">当前站点暂未提供独立验证节点的在线和队列统计。</p>}
@@ -204,34 +204,6 @@ function TaskStatusBar({ counts, partial }: { counts: ReturnType<typeof taskStat
 }
 
 /* ------------------------------ verifier detail ----------------------------- */
-
-function CapacityTable({ capacity }: { capacity?: Record<string, LiveCapacityTier> }) {
-  const tiers = Object.entries(capacity ?? {});
-  if (!tiers.length) return null;
-  return (
-    <table className="capacity">
-      <caption>各验证档位</caption>
-      <thead>
-        <tr>
-          <th scope="col">档位</th>
-          <th scope="col">Worker</th>
-          <th scope="col">空闲槽位</th>
-          <th scope="col">排队</th>
-        </tr>
-      </thead>
-      <tbody>
-        {tiers.map(([tier, row]) => (
-          <tr key={tier} data-idle={row.workers ? undefined : 'true'}>
-            <th scope="row">{tier}</th>
-            <td>{formatInteger(row.workers)}</td>
-            <td>{formatInteger(row.free_slots)}</td>
-            <td>{formatInteger(row.queued)}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
 
 function RecentRuns({ runs }: { runs: LiveVerificationRun[] }) {
   if (!runs.length) return null;
