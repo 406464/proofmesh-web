@@ -17,6 +17,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const suiteCleanups = [];
 let base;
 let legacyBase;
+let tokenlessBase;
 
 function startMockServer(extraEnv = {}, registerCleanup = (stop) => suiteCleanups.push(stop)) {
   const proc = fork(resolve(ROOT, 'mock/server.mjs'), ['--port', '0'], {
@@ -76,7 +77,11 @@ async function post(path, body, token = 'dev-admin') {
 }
 
 before(async () => {
-  [base, legacyBase] = await Promise.all([startMockServer(), startMockServer({ MOCK_LEGACY_HEALTH: '1' })]);
+  [base, legacyBase, tokenlessBase] = await Promise.all([
+    startMockServer(),
+    startMockServer({ MOCK_LEGACY_HEALTH: '1' }),
+    startMockServer({ MOCK_TOKENLESS_WORKBENCH: '1' }),
+  ]);
 });
 
 after(async () => {
@@ -95,6 +100,38 @@ it('reports a mock child exiting before it publishes its port', async (t) => {
 });
 
 describe('bootstrap & public reads', () => {
+  it('keeps public snapshots scrubbed while tokenless workbench rankings return member rows', async () => {
+    const publicSnapshot = await fetch(`${tokenlessBase}/api/cluster/live`);
+    assert.equal(publicSnapshot.status, 200);
+    const publicBody = await publicSnapshot.json();
+    assert.deepEqual(publicBody.leaderboards.members, []);
+    assert.deepEqual(publicBody.leaderboards.verifiers, []);
+
+    const anonymousBoard = await fetch(`${tokenlessBase}/api/leaderboard`);
+    assert.equal(anonymousBoard.status, 200);
+    const anonymousBody = await anonymousBoard.json();
+    assert.ok(anonymousBody.members.length > 0);
+    assert.equal(anonymousBody.members[0].member, 'ada');
+
+    const authenticatedSnapshot = await fetch(`${tokenlessBase}/api/cluster/live`, {
+      headers: { Authorization: 'Bearer dev-prover' },
+    });
+    assert.ok((await authenticatedSnapshot.json()).leaderboards.members.length > 0);
+    const authenticatedBoard = await fetch(`${tokenlessBase}/api/leaderboard`, {
+      headers: { Authorization: 'Bearer dev-prover' },
+    });
+    assert.ok((await authenticatedBoard.json()).members.length > 0);
+
+    const invalid = await fetch(`${tokenlessBase}/api/leaderboard`, {
+      headers: { Authorization: 'Bearer not-a-valid-token' },
+    });
+    assert.equal(invalid.status, 401);
+    assert.equal((await invalid.json()).error, 'invalid or revoked bearer token');
+
+    const disabled = await fetch(`${base}/api/leaderboard`);
+    assert.equal(disabled.status, 401);
+  });
+
   it('exposes the deployment flags the console needs', async () => {
     const { body } = await get('/api/web/bootstrap', null);
     for (const key of [
