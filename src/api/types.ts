@@ -490,8 +490,14 @@ export interface NodeRow {
 export interface ChildSpec {
   node_id: string;
   statement: string;
+  imports?: string[];
+  depends_on?: string[];
+  difficulty?: 'hard' | 'normal' | 'chore' | string;
+  min_tier?: ModelTier | null;
+  preferred_tier?: ModelTier | null;
+  planner_guidance?: string | null;
   leaf_check?: string | null;
-  hypothesis_changes?: HypothesisChange[];
+  hypothesis_changes?: (HypothesisChange | string)[];
 }
 
 export interface ProposalRow {
@@ -500,9 +506,19 @@ export interface ProposalRow {
   proposer_member: string;
   proposer_tier?: string;
   keep_children?: string[];
+  shared_child_ids?: string[];
   child_specs?: ChildSpec[];
+  glue_proof?: string;
+  glue_helpers?: string;
+  target_version?: number;
   rationale: string;
   glue_check?: string | null;
+}
+
+/** `GET /api/tasks/{id}/proposals` */
+export interface TaskProposalsResponse {
+  task_id: string;
+  proposals: ProposalRow[];
 }
 
 export interface TaskNote {
@@ -688,13 +704,20 @@ export interface ProposalReviewBody {
 export interface ProposalReviewResult {
   proposal_id: string;
   task_id: string;
-  target_node_id: string;
-  status: 'APPROVED' | 'REJECTED' | string;
-  decision: 'approve' | 'reject';
+  target_node_id?: string;
+  node_id?: string;
+  version?: number;
+  status: 'APPROVED' | 'REJECTED' | 'DECOMPOSED' | string;
+  proposal_status?: 'APPROVED' | 'REJECTED' | string;
+  decision?: 'approve' | 'reject';
   reviewed_by: string;
   review_note: string;
   reviewed_at: UnixSeconds;
   children?: string[];
+  kept_children?: string[];
+  pruned_children?: string[];
+  new_children?: string[];
+  shared_child_ids?: string[];
 }
 
 /** `POST /api/tasks/{id}/policy` (and catalogue policy; `expected_tags` mismatch is 409). */
