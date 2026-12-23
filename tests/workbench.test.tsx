@@ -991,49 +991,80 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(tab).toHaveAccessibleName('提案与策略 0');
   });
 
-  it('saves native task policy without exploration settings and enables proposal review when planner capability is advertised', async () => {
-    writeStoredToken('tok-admin');
+  it('saves native task policy without exploration settings and enables proposal review via REST for named planners', async () => {
+    writeStoredToken('tok-planner');
     const task = makeDeepTaskDetail();
-    const { calls } = mockHost(authRoutes('admin', {
+    let reviewAttempts = 0;
+    const { calls } = mockHost(authRoutes('planner', {
       ...overviewRoutes({ ...task, pending_proposals: undefined }),
-      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'planner', 'mcp'] } },
-      'POST /mcp': () => ({
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'planner'] } },
+      'GET /api/tasks/L-deep-tree-069/proposals?status=PENDING': {
         body: {
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  proposals: [
-                    {
-                      proposal_id: 'prop_deep_1',
-                      proposer_member: 'lin',
-                      target_node_id: 'deep-1',
-                      rationale: '按奇偶拆分',
-                      keep_children: ['deep-1-a'],
-                      child_specs: [{ node_id: 'deep-1-b', statement: 'theorem b : True' }],
-                      glue_proof: 'exact deep_1_b',
-                    },
-                  ],
-                }),
-              },
-            ],
-          },
+          task_id: 'L-deep-tree-069',
+          proposals: [
+            {
+              proposal_id: 'prop_deep_1',
+              proposer_member: 'lin',
+              target_node_id: 'deep-1',
+              target_version: 1,
+              rationale: '按奇偶拆分',
+              keep_children: ['deep-1-a'],
+              shared_child_ids: ['deep-shared'],
+              child_specs: [
+                {
+                  node_id: 'deep-1-b',
+                  statement: 'theorem b : True',
+                  difficulty: 'hard',
+                  min_tier: 'A',
+                  depends_on: ['deep-1-a'],
+                },
+              ],
+              glue_helpers: 'lemma helper_odd : True := trivial',
+              glue_proof: 'exact deep_1_b',
+            },
+          ],
         },
-      }),
-      'POST /api/tasks/L-deep-tree-069/proposals/prop_deep_1/review': {
-        body: { proposal_id: 'prop_deep_1', proposal_status: 'APPROVED', status: 'DECOMPOSED' },
+      },
+      'POST /api/tasks/L-deep-tree-069/proposals/prop_deep_1/review': () => {
+        reviewAttempts += 1;
+        if (reviewAttempts === 1) {
+          return {
+            status: 422,
+            body: {
+              ok: false,
+              error: 'glue verification failed',
+              diagnostic: "unknown identifier 'deep_1_b'",
+              errors: ["unknown identifier 'deep_1_b'"],
+            },
+          };
+        }
+        return {
+          body: { proposal_id: 'prop_deep_1', proposal_status: 'APPROVED', status: 'DECOMPOSED' },
+        };
       },
       'POST /api/tasks/L-deep-tree-069/policy': { body: { priority: 80 } },
     }));
     renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
     expect(await screen.findByText('prop_deep_1')).toBeVisible();
+    expect(screen.getByText('目标 v1')).toBeVisible();
+    expect(screen.getByText('deep-shared')).toBeVisible();
+    expect(screen.getByText('辅助引理（glue_helpers）')).toBeVisible();
     expect(screen.getByText('胶水证明（glue_proof）')).toBeVisible();
+    expect(document.body.textContent).toContain('helper_odd');
     expect(document.body.textContent).toContain('exact deep_1_b');
+    expect(calls.some(({ path }) => path === '/mcp')).toBe(false);
     expect(screen.queryByLabelText(/探索并行上限/)).toBeNull();
+
+    // Approve modal hides reject-only small_case/counterexample fields and surfaces 422 Lean diagnostic.
     fireEvent.click(screen.getByRole('button', { name: '批准提案' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByLabelText(/小例核验记录/)).toBeNull();
+    expect(within(dialog).queryByLabelText(/反例记录/)).toBeNull();
     fireEvent.change(within(dialog).getByLabelText(/审批说明/), { target: { value: 'v4 原生审批' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认批准' }));
+    expect(await within(dialog).findByText("unknown identifier 'deep_1_b'")).toBeVisible();
+
+    // Retry succeeds cleanly.
     fireEvent.click(within(dialog).getByRole('button', { name: '确认批准' }));
     await waitFor(() =>
       expect(calls).toContainEqual(

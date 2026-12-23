@@ -1,7 +1,7 @@
 /* Sub-tab 4: Replan proposals review + Task policy viewer/editor. */
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { errorMessage } from '@/api/client';
+import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskPolicyBody } from '@/api/types';
 import { Badge, LeanCode, Modal, useToast } from '@/components/ui';
@@ -16,6 +16,22 @@ export interface ProposalsPolicyTabProps {
   canManage: boolean;
   onJumpNode: (nodeId: string) => void;
   onMutated: () => void;
+}
+
+function extractReviewDiagnostic(caught: unknown): string {
+  if (!(caught instanceof ApiError) || !caught.body || typeof caught.body !== 'object') return '';
+  const body = caught.body as Record<string, unknown>;
+  if (typeof body.diagnostic === 'string' && body.diagnostic.trim()) {
+    return body.diagnostic.trim();
+  }
+  if (Array.isArray(body.errors)) {
+    const joined = body.errors
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .join('\n')
+      .trim();
+    if (joined) return joined;
+  }
+  return '';
 }
 
 export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNode, onMutated }: ProposalsPolicyTabProps) {
@@ -48,6 +64,7 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
   const [counterexample, setCounterexample] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState('');
+  const [reviewDiagnostic, setReviewDiagnostic] = useState('');
   const reviewNoteRef = useRef<HTMLTextAreaElement>(null);
 
   const openReview = (proposal: ProposalRow, decision: 'approve' | 'reject') => {
@@ -57,6 +74,7 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
     setCounterexample('');
     setReviewBusy(false);
     setReviewError('');
+    setReviewDiagnostic('');
   };
 
   const submitReview = async (event: FormEvent) => {
@@ -65,16 +83,18 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
     const { proposal, decision } = reviewTarget;
     if (decision === 'reject' && !reviewNote.trim()) {
       setReviewError('驳回提案时必须填写审批说明（review_note）');
+      setReviewDiagnostic('');
       return;
     }
     setReviewBusy(true);
     setReviewError('');
+    setReviewDiagnostic('');
     try {
       await commands.reviewProposal(client, task.task_id, proposal.proposal_id, {
         decision,
         review_note: reviewNote.trim(),
-        ...(smallCase.trim() ? { small_case: smallCase.trim() } : {}),
-        ...(counterexample.trim() ? { counterexample: counterexample.trim() } : {}),
+        ...(decision === 'reject' && smallCase.trim() ? { small_case: smallCase.trim() } : {}),
+        ...(decision === 'reject' && counterexample.trim() ? { counterexample: counterexample.trim() } : {}),
       });
       toast.show(
         decision === 'approve'
@@ -86,6 +106,7 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
       onMutated();
     } catch (caught) {
       setReviewError(errorMessage(caught));
+      setReviewDiagnostic(extractReviewDiagnostic(caught));
     } finally {
       setReviewBusy(false);
     }
@@ -232,7 +253,13 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
           <div className="empty">当前任务没有待审批的重规划提案。</div>
         ) : (
           <div className="stack">
-            {proposals.map((proposal) => (
+            {proposals.map((proposal) => {
+              const targetNode = task.nodes.find((node) => node.node_id === proposal.target_node_id);
+              const isStaleVersion =
+                proposal.target_version != null &&
+                targetNode?.version != null &&
+                targetNode.version !== proposal.target_version;
+              return (
               <article key={proposal.proposal_id} className="wb-proposal-card">
                 <div className="wb-proposal-head">
                   <div className="cluster" style={{ gap: 8 }}>
@@ -244,6 +271,13 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
                     >
                       目标节点 {proposal.target_node_id}
                     </button>
+                    {proposal.target_version != null ? (
+                      <Badge tone={isStaleVersion ? 'pit' : 'muted'}>
+                        {isStaleVersion
+                          ? `版本已过期（提案 v${proposal.target_version} / 当前 v${targetNode?.version}）`
+                          : `目标 v${proposal.target_version}`}
+                      </Badge>
+                    ) : null}
                     <Badge tone="flesh">
                       提案人 {proposal.proposer_member}{proposal.proposer_tier ? ` · ${proposal.proposer_tier}` : null}
                     </Badge>
@@ -298,15 +332,38 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
                 {proposal.child_specs?.length ? (
                   <div className="stack" data-gap="sm">
                     <span className="hint">提议拆分的新子节点（{proposal.child_specs.length}）：</span>
-                    {proposal.child_specs.map((child) => (
-                      <LeanCode
-                        key={child.node_id}
-                        code={child.statement}
-                        title={`${child.node_id}${child.leaf_check ? ` · ${checkLabel(child.leaf_check)}` : ''}`}
-                        maxHeight={180}
-                      />
-                    ))}
+                    {proposal.child_specs.map((child) => {
+                      const meta = [
+                        child.difficulty,
+                        child.min_tier ? `min:${child.min_tier}` : null,
+                        child.preferred_tier ? `pref:${child.preferred_tier}` : null,
+                        child.depends_on?.length ? `deps:${child.depends_on.join(',')}` : null,
+                        child.leaf_check ? checkLabel(child.leaf_check) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      return (
+                        <div key={child.node_id} className="stack" data-gap="xs">
+                          <LeanCode
+                            code={child.statement}
+                            title={`${child.node_id}${meta ? ` · ${meta}` : ''}`}
+                            maxHeight={180}
+                          />
+                          {child.planner_guidance ? (
+                            <p className="hint">指导说明：{child.planner_guidance}</p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
                   </div>
+                ) : null}
+
+                {proposal.glue_helpers ? (
+                  <LeanCode
+                    code={proposal.glue_helpers}
+                    title="辅助引理（glue_helpers）"
+                    maxHeight={180}
+                  />
                 ) : null}
 
                 {proposal.glue_proof ? (
@@ -317,7 +374,8 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
                   />
                 ) : null}
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -547,38 +605,45 @@ export function ProposalsPolicyTab({ task, proposals, query, canManage, onJumpNo
             />
           </div>
 
-          <div className="form-grid">
-            <div className="field">
-              <label className="field-label" htmlFor="wb-proposal-small-case">
-                小例核验记录（可选）
-              </label>
-              <input
-                id="wb-proposal-small-case"
-                className="input"
-                placeholder="例如 n = 6, 8 核对通过"
-                value={smallCase}
-                onChange={(event) => setSmallCase(event.target.value)}
-              />
-            </div>
+          {reviewTarget?.decision === 'reject' ? (
+            <div className="form-grid">
+              <div className="field">
+                <label className="field-label" htmlFor="wb-proposal-small-case">
+                  小例核验记录（可选）
+                </label>
+                <input
+                  id="wb-proposal-small-case"
+                  className="input"
+                  placeholder="例如 n = 6, 8 核对通过"
+                  value={smallCase}
+                  onChange={(event) => setSmallCase(event.target.value)}
+                />
+              </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor="wb-proposal-ce">
-                反例记录（可选）
-              </label>
-              <input
-                id="wb-proposal-ce"
-                className="input"
-                placeholder="若发现反例可在此填写"
-                value={counterexample}
-                onChange={(event) => setCounterexample(event.target.value)}
-              />
+              <div className="field">
+                <label className="field-label" htmlFor="wb-proposal-ce">
+                  反例记录（可选）
+                </label>
+                <input
+                  id="wb-proposal-ce"
+                  className="input"
+                  placeholder="若发现反例可在此填写"
+                  value={counterexample}
+                  onChange={(event) => setCounterexample(event.target.value)}
+                />
+              </div>
             </div>
-          </div>
+          ) : null}
 
           {reviewError ? (
-            <p className="field-error" role="alert">
-              {reviewError}
-            </p>
+            <div className="field-error stack" data-gap="xs" role="alert">
+              <p>{reviewError}</p>
+              {reviewDiagnostic ? (
+                <pre className="wb-mono" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>
+                  {reviewDiagnostic}
+                </pre>
+              ) : null}
+            </div>
           ) : null}
         </form>
       </Modal>
