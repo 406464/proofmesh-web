@@ -1,5 +1,8 @@
 # ProofMesh Web — Host 接口契约逐项验收矩阵（`proofmesh-web#1`）
 
+> **历史验收快照（`proofmesh-web@3.0.0`）**：本文记录 `proofmesh-web#1` 重构阶段的逐项验收结果与当时本地验证计数（含 §7.1 的 15 个测试文件快照），仅作历史留档。
+> 现行页面路由、测试收集范围（`vite.config.ts` `test.include`）与前端唯一 URL 出口请直接查阅 [`README.md`](../README.md) 与 [`src/api/endpoints.ts`](../src/api/endpoints.ts)；Host 侧权威接口契约见主仓 [`docs/INTERFACE_CONTRACT.md`](https://github.com/ProofMesh-org/ProofMesh/blob/dev/docs/INTERFACE_CONTRACT.md)。
+>
 > 归属议题：[ProofMesh-org/proofmesh-web#1](https://github.com/ProofMesh-org/proofmesh-web/issues/1)
 > 上游契约交接单：[ProofMesh-org/ProofMesh#273#issuecomment-7556834543](https://github.com/ProofMesh-org/ProofMesh/issues/273#issuecomment-7556834543) · 页面迁移追踪：[ProofMesh#276](https://github.com/ProofMesh-org/ProofMesh/issues/276) · Host 无头契约文档：[`ProofMesh/docs/INTERFACE_CONTRACT.md`](https://github.com/ProofMesh-org/ProofMesh/blob/dev/docs/INTERFACE_CONTRACT.md)
 

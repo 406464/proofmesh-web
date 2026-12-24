@@ -206,14 +206,18 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 
 ## 5. 后端 API 契约（前端完整复述）
 
+> **历史快照说明（初始 React 重构阶段）**：本节表格保留前端从 Engine 剥离重构时的 47 条 REST/MCP 端点快照，后续新增端点未逐条回填至下表，包括 v4 项目/工单/交付/研究台/知识库（`/api/v4/projects*`，含 `PUT /api/v4/projects/{id}/benches/{bench}`）、旧 `#725` 研究目录与 closeout（`/api/research/*`）、成果巡检（`/api/patrol/*`）、个人访问令牌（`/api/me/tokens*`）、GitHub 开放注册策略（`/api/github/join`）、Agent 公告（`/api/notices`）、管理端维护/设置/健康事件/节点归属/Goldbach 端点及工具库检索（`/api/toolkit/search`）。
+>
+> 现行前端消费清单以 [`src/api/endpoints.ts`](src/api/endpoints.ts) 与 [`src/api/types.ts`](src/api/types.ts) 为唯一真源（由 [`tests/contract.test.ts`](tests/contract.test.ts) 守卫）；Host 侧权威接口契约与状态语义见主仓 [`docs/INTERFACE_CONTRACT.md`](https://github.com/ProofMesh-org/ProofMesh/blob/dev/docs/INTERFACE_CONTRACT.md)，本仓不再重复维护。
+
 ### 5.1 通用约定
 
 - **基址**：同源（`''`）；可用 `window.__PROOFMESH_CONFIG__.api_base` 或 `VITE_API_BASE` 指定绝对地址。部署前缀由 `base_path`/`VITE_BASE_URL` 处理。
 - **鉴权**：`Authorization: Bearer <token>`；GitHub 模式用会话 cookie（`/auth/github/*`）。令牌 7 天过期，按 Host 基址分键存 `localStorage['proofmesh_token_<encoded base>']`。
 - **读**：`GET` 支持弱 ETag；带 `If-None-Match` 收到 `304` 时复用缓存体。`GET` 有 **15s 超时**（轮询不能挂住界面）。
-- **写**：`POST`，JSON；**不设超时**（审批重拆、验证草稿可能跑几分钟），失败由 UI 解锁按钮。
+- **写**：`POST` / `PUT`（如 `PUT /api/v4/projects/{id}/benches/{bench}`），JSON；**不设超时**（审批重拆、验证草稿可能跑几分钟），失败由 UI 解锁按钮。
 - **成功**：`2xx` + JSON；部分写操作返回 `{ok:true,…}` 或验证形状 `{ok:boolean, errors?:string[]}`（`ok:false` 视为失败并展示 `errors`）。
-- **失败**：非 2xx 返回 `{"error": string}`，可选 `reload_status`。前端映射：`401` 未登录/令牌失效 → “请输入有效的访问令牌以连接 Host”；`403` 越权 → “访问被拒绝…”；`404` 未找到；`429` 登录过频；`503` + `reload_status:"pending"` → “正在重载部署配置，等待当前请求结束。”。
+- **失败**：非 2xx 返回 `{"error": string}`，可选 `reload_status`。前端 `ApiClient`（[`src/api/client.ts`](src/api/client.ts)）统一抛出 `ApiError`，其 `message` 直接取 `error` 字段（缺失时为 `HTTP <status>`）；非 JSON 响应抛出固定代理/Host 错误提示，GET 超时抛出 `status: 0` 超时提示，`errorMessage()` 兜底显示「操作失败，请重试」。鉴权副作用（[`src/core/session.tsx`](src/core/session.tsx)）：`401`/`403` 均清除该路径 ETag 缓存；`/api/health`、`/api/web/bootstrap`、`/auth/github/session` 属于会话探测路径，不触发全局登出；其他路径 `401` 会清空本地令牌与 GitHub 绑定状态并递增 `authEpoch`；`/api/admin/*` 的 `403` 会失效管理态并重验 `/api/health`（15s 冷却）而不清空有效成员会话；普通资源 `403` 保留会话由页面自行提示无权。`ApiError.unavailable` 对应 `503`，`reloadStatus === "pending"` 表示 Host 正在重载，`503` + `host_maintenance` 触发维护态。
 - **轮询**：视图数据 15s；页面隐藏时暂停，重新可见时立即刷新；主机时钟 1s。
 - **MCP**：`POST /mcp`，JSON-RPC 2.0，`method:"tools/call"`。
 
@@ -242,7 +246,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 }
 ```
 
-消费方：`core/session.tsx`（启动一次；失败回退到 `/auth/github/session` 探测）。等价 Engine 的 `render()` 占位符（`__GITHUB_*__`、`__INSTALLER_*__`、`__VERIFIER_*__`、`__TOKENLESS_WORKBENCH__`、`__PROOFMESH_METACOGNITION__`、`__PROOFMESH_CLIENTS__`、`__PROOFMESH_MODEL_OPTIONS__`、`CLI_INSTALL` 版本号）。
+消费方：`core/session.tsx`（启动一次；现行 `resolveBootstrap()` 在 `/api/web/bootstrap` 不可用时回退探测 `GET /api/runtime`，仅当 `runtime.github_login !== false` 时再探测 `/auth/github/session`，并从中推导 `capabilities`、`installer_origin`、`remote_verifier`、`tokenless_workbench`、`metacognition`、`version` 与 `maintenance`；现行 `BootstrapResponse` 字段见 `src/api/types.ts`，不含历史示例中的 `client_adapters`，并新增 `capabilities`、`project_api`、`github_device_pat`、`maintenance`）。等价 Engine 的 `render()` 占位符（`__GITHUB_*__`、`__INSTALLER_*__`、`__VERIFIER_*__`、`__TOKENLESS_WORKBENCH__`、`__PROOFMESH_METACOGNITION__`、`__PROOFMESH_CLIENTS__`、`__PROOFMESH_MODEL_OPTIONS__`、`CLI_INSTALL` 版本号）。
 
 #### ② `GET /api/health` —— 身份与能力（原有，字段被前端完整使用）
 
@@ -296,7 +300,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 
 ### 5.3 读接口清单
 
-当前 Rust Host 的 `/api/web/bootstrap` 返回 `capabilities` 和 `project_api`。未启用 `projects` 时隐藏项目入口，显式注入的兼容配置仍优先。未启用 `verifiers` 时，工作台保留贡献明细，隐藏旧验证历史和草稿提交入口。探索工单与提案审批仅在旧版兼容站点提供。
+当前 Rust Host 的 `/api/web/bootstrap` 返回 `capabilities` 和 `project_api`。未启用 `projects` 时隐藏项目入口，显式注入的兼容配置仍优先。未启用 `verifiers` 时，工作台保留贡献明细，隐藏旧验证历史和草稿提交入口。探索工单（`explorations`）仅在旧版无 `capabilities` 兼容站点显示；提案审批（`proposals`）在旧版兼容站点与含 `planner` 能力的原生站点均可用（原生站点优先走 `GET /api/tasks/{task}/proposals`，404 时回退 MCP `list_replan_proposals`）；成果巡检（`/patrol`）与工具库检索（`toolkit`）分别受 `capabilities.patrol` / `capabilities.toolkit` 门禁，v4 原生站点不含对应能力时隐藏。
 
 即使启用了 `verifiers`，`GET /api/verifiers` 的空 `workers` 列表和 `online.verifiers.total_workers=0` 也可能只是为兼容旧客户端保留的响应结构，不能据此判断独立 Verifier 在线数。已登记节点数大于零时，仍显示实际的 `online_workers`，包括零。
 
@@ -347,7 +351,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 | 38 | `POST /api/tasks/<task>/nodes/<node>/guidance` | `{guidance}`（4096 UTF-8 字节） | 返回 `{ok,planner_guidance}` |
 | 39 | `POST /api/tasks/<task>/nodes/<node>/release` | `{}` | 强制释放租约 |
 | 40 | `POST /api/tasks/<task>/nodes/<node>/routing` | `{difficulty,min_tier}` | 调整节点分级 |
-| 41 | `POST /api/tasks/<task>/nodes/<node>/replan` | 重拆参数 | 已声明，界面未使用（重拆走提案审批） |
+| 41 | `POST /api/tasks/<task>/nodes/<node>/replan` | 重拆参数 | 历史重构时仅声明；现已由工作台 `ReplanModal` 调用（不支持 REST 时回退 MCP `replan_node`） |
 | 42 | `POST /api/tasks/<task>/nodes/<node>/review-count-counterexample` | `{failure_id,decision:'confirm'\|'dismiss',review_note}` | 计数反例复核 |
 | 43 | `POST /api/tasks/<task>/proposals/<id>/review` | `{decision:'approve'\|'reject',small_case,counterexample,review_note}` | 采纳/拒绝重拆提案 |
 | 44 | `POST /api/tasks/<task>/policy` | `{priority?,tags?,expected_tags?,dispatch_enabled?,owner_planner?,co_planners?,catalogue_paused?}` | 仅在健康接口明确允许配置探索时提交探索字段 |
@@ -405,15 +409,19 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 
 ### 5.6 以 MCP 承载的命令（`POST /mcp`）
 
-Engine 的 MCP 工具契约见 `docs/INTERFACE_CONTRACT.md`（Engine 侧）。下表列出草稿验证及探索候选复核使用的工具。
+Engine 的 MCP 工具契约见主仓 [`docs/INTERFACE_CONTRACT.md`](https://github.com/ProofMesh-org/ProofMesh/blob/dev/docs/INTERFACE_CONTRACT.md)。下表列出当前前端代码（`src/`）实际经 `commands.callMcpTool` 调用的 MCP 工具：
 
-| 工具 | 参数 | 用途 |
+| 工具 | 参数 / 用途 | 现行调用位置 |
 | --- | --- | --- |
-| `verify_draft` | `{task_id, node_id, proof_body, helpers?, imports?}` | 发起草稿验证 |
-| `get_verification_job` | `{job_id}` | 按原作业 ID 查询结果，避免重复提交 |
-| `review_exploration_candidate` | `{work_id,candidate_id,action:'return'\|'reject',review_note,agent_id}` | 退回/驳回候选 |
-| `apply_exploration_candidate` | `{work_id,candidate_id,agent_id}` | 有权 Planner 采纳候选 |
-| `resolve_exploration` | `{decision_id,resolution}` | 记录裁决 |
+| `verify_draft` | `{task_id, node_id, proof_body, helpers?, imports?}`：发起草稿验证 | `src/features/workbench/DraftVerifyTab.tsx` |
+| `get_verification_job` | `{job_id}`：按原作业 ID 查询异步验证结果，避免重复提交 | `src/features/workbench/DraftVerifyTab.tsx` |
+| `set_node_dispatch` | `{task_id, node_id, paused, reason?, category?}`：暂停或恢复节点派发 | `src/features/workbench/NodeModals.tsx` |
+| `replan_node` | 重规划节点（REST `POST /api/tasks/{task}/nodes/{node}/replan` 不可用时的兼容回退） | `src/features/workbench/NodeModals.tsx` |
+| `review_count_counterexample` | 计数反例复核（REST `review-count-counterexample` 不可用时的兼容回退） | `src/features/workbench/NodeModals.tsx` |
+| `task_notes` | 任务笔记发布（REST `POST /api/tasks/{task}/notes` 不可用时的兼容回退） | `src/features/workbench/NotesTab.tsx` |
+| `list_replan_proposals` | `{task_id, status: 'PENDING'}`：拉取待审批重拆提案（REST `GET /api/tasks/{task}/proposals` 不可用时的兼容回退） | `src/pages/WorkbenchPage.tsx` |
+
+> 历史注：早期重构快照曾列出 `review_exploration_candidate`、`apply_exploration_candidate`、`resolve_exploration` 三个探索评审 MCP 工具；现行 `ExplorationsTab.tsx` 仅面向管理员调用 REST `POST /api/admin/explorations/{work}/candidates/{cand}/adopt`，不再在浏览器端直接调用这三项探索 MCP 工具。
 
 响应按 JSON-RPC：`{result:{content:[{type:'text',text}],isError?}}`；`text` 是 JSON 串，`isError` 时优先把 `text` 当错误消息。
 
