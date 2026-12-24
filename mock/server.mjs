@@ -2725,20 +2725,6 @@ function getHealthEvents(ctx) {
   return send(ctx, 200, { events });
 }
 
-function promoteGithubVerifier(ctx) {
-  const me = requireAdmin(ctx);
-  const { github_id, member_id, expected_roles } = ctx.body;
-  const member = STATE.github.members.find((row) => row.github_id === github_id && row.member_id === member_id);
-  if (!member) fail(404, 'unknown member');
-  const roles = JSON.parse(member.roles);
-  if (!roles.includes('draft_verifier') || JSON.stringify(roles) !== JSON.stringify(expected_roles)) {
-    fail(409, 'refresh the draft verifier membership');
-  }
-  member.roles = JSON.stringify(roles.map((role) => role === 'draft_verifier' ? 'trusted_verifier' : role));
-  STATE.github.audit.unshift({ at: now(), actor: me.member_id || 'admin', action: 'promote_verifier', github_id, member_id });
-  return send(ctx, 200, { promoted_devices: 0 });
-}
-
 function postGithub(ctx) {
   const me = requireAdmin(ctx);
   const body = ctx.body;
@@ -3414,7 +3400,6 @@ const ROUTES = [
      does not answer 405 where the real Host answers 404. */
   ['GET', /^\/api\/admin\/github$/, () => fail(404, 'not found')],
   ['POST', /^\/api\/admin\/github$/, postGithub],
-  ['POST', /^\/api\/admin\/github\/promote-verifier$/, promoteGithubVerifier],
   ['POST', /^\/api\/admin\/explorations\/(\d+)\/candidates\/(\d+)\/adopt$/, postAdopt],
   ['GET', /^\/api\/admin\/goldbach$/, getGoldbachPlan],
   ['GET', /^\/api\/admin\/goldbach\/catalogue$/, getCatalogue],

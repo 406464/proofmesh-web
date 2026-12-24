@@ -1,16 +1,18 @@
 /* Tab 5: GitHub 团队 (github)
  *
  * Reads the GitHub report from `GET /api/admin/overview` (`.github`) and mutates
- * via `POST /api/admin/github` / `POST /api/admin/github/promote-verifier`.
- * The Host has no `GET /api/admin/github` route, so this tab never issues that read.
+ * exclusively via `POST /api/admin/github` (approve / reject / roles / remove / start_migration).
+ * The Host has no `GET /api/admin/github` route and no promote-verifier route.
+ * Member writes have no server-side CAS, so they use a same-origin Web Locks mutex,
+ * pre-write role comparison against `originalRoles`, and a post-write read-back check.
  * - Highlighted pending legacy-token binding requests with approve/reject (via useConfirm()).
- * - Searchable bound team members list (by member_id / login) with role adjustment Modal & remove/unbind.
+ * - Searchable bound team members list (by member_id / login) with role adjustment Modal & disable/restore.
  * - Legacy credential migration status (token_hint only; never exposes token secrets) & audit log.
  */
 
 import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { ApiError, errorMessage } from '@/api/client';
-import { commands } from '@/api/endpoints';
+import { errorMessage } from '@/api/client';
+import { commands, reads } from '@/api/endpoints';
 import type { AdminOverview, GithubBinding, GithubReport, GithubRequest } from '@/api/types';
 import { Badge, DataTable, Modal, useConfirm, useToast, type DataColumn } from '@/components/ui';
 import { useSession } from '@/core/session';
@@ -18,6 +20,34 @@ import { formatTimestamp, parseRoles } from './utils';
 
 type LegacyRow = GithubReport['legacy'][number];
 type AuditRow = GithubReport['audit'][number];
+
+const PRIMARY_ROLES = ['prover', 'planner', 'admin'];
+const VERIFIER_ROLES = ['verifier', 'draft_verifier', 'trusted_verifier'];
+const LAST_ADMIN_MESSAGE = '这是最后一位管理员，停用后管理台将无人可用';
+
+function sameRoles(a: readonly string[], b: readonly string[]): boolean {
+  return [...a].sort().join('\u0000') === [...b].sort().join('\u0000');
+}
+
+function describeRoles(roles: readonly string[]): string {
+  return roles.length ? roles.join('、') : '空（已停用）';
+}
+
+function countActiveAdmins(members: GithubBinding[]): number {
+  return members.filter((member) => {
+    const roles = parseRoles(member.roles);
+    return roles.length > 0 && roles.includes('admin');
+  }).length;
+}
+
+/** Serializes member writes across same-origin tabs; falls back directly when Web Locks is unavailable. */
+async function withGithubMemberLock<T>(githubId: number, run: () => Promise<T>): Promise<T> {
+  const nav = navigator as Navigator & {
+    locks?: { request<R>(name: string, callback: () => Promise<R>): Promise<R> };
+  };
+  if (!nav.locks || typeof nav.locks.request !== 'function') return run();
+  return nav.locks.request(`pm-github-member:${githubId}`, run);
+}
 
 export interface GithubTabProps {
   overview: AdminOverview | null;
@@ -91,12 +121,14 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
     if (!ok) return;
     setBusyKey(key);
     try {
-      await commands.githubAdmin(client, {
-        action,
-        github_id: req.github_id,
-        request_id: req.request_id,
-        member_id: req.member_id,
-      });
+      await withGithubMemberLock(req.github_id, () =>
+        commands.githubAdmin(client, {
+          action,
+          github_id: req.github_id,
+          request_id: req.request_id,
+          member_id: req.member_id,
+        }),
+      );
       toast.show(approve ? `已批准 @${req.login} 绑定 ${req.member_id}` : `已拒绝 @${req.login} 的绑定申请`, {
         tone: 'success',
       });
@@ -109,59 +141,110 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
   };
 
   const originalRoles = parseRoles(editingMember?.roles);
-  const originalPrimary = originalRoles.find((role) => ['prover', 'planner', 'admin'].includes(role)) ?? '';
-  const originalVerifier = originalRoles.find((role) => ['verifier', 'draft_verifier', 'trusted_verifier'].includes(role)) ?? '';
+  const originalPrimary = originalRoles.find((role) => PRIMARY_ROLES.includes(role)) ?? '';
+  const originalVerifier = originalRoles.find((role) => VERIFIER_ROLES.includes(role)) ?? '';
   const unchanged = primaryRole === originalPrimary && verifierRole === originalVerifier;
-  const promote = primaryRole === originalPrimary &&
-    originalVerifier === 'draft_verifier' && verifierRole === 'trusted_verifier';
+  const nextSelectedRoles = [primaryRole, verifierRole].filter(Boolean);
+  const removedRoles = originalRoles.filter((role) => !nextSelectedRoles.includes(role));
 
   const openRoleModal = (member: GithubBinding) => {
     const roles = parseRoles(member.roles);
     setEditingMember(member);
-    setPrimaryRole(roles.find((r) => ['prover', 'planner', 'admin'].includes(r)) ?? '');
-    setVerifierRole(roles.find((r) => ['verifier', 'draft_verifier', 'trusted_verifier'].includes(r)) ?? '');
+    setPrimaryRole(roles.find((r) => PRIMARY_ROLES.includes(r)) ?? '');
+    setVerifierRole(roles.find((r) => VERIFIER_ROLES.includes(r)) ?? '');
     setRoleError('');
+  };
+
+  /** Reads one member's current roles from the overview; returns false when the member list is unavailable. */
+  const readMemberRoles = async (
+    githubId: number,
+  ): Promise<{ status: 'found'; roles: string[]; allMembers: GithubBinding[] } | { status: 'missing' } | { status: 'unknown' }> => {
+    try {
+      const latest = await reads.adminOverview(client);
+      const list = latest.github?.members;
+      if (!Array.isArray(list)) return { status: 'unknown' };
+      const found = list.find((item) => item.github_id === githubId);
+      if (!found) return { status: 'missing' };
+      return { status: 'found', roles: parseRoles(found.roles), allMembers: list };
+    } catch {
+      return { status: 'unknown' };
+    }
+  };
+
+  /** Returns false only when a successful read-back proves the submitted roles were overwritten. */
+  const verifySubmittedRoles = async (githubId: number, expected: string[]): Promise<boolean> => {
+    const result = await readMemberRoles(githubId);
+    if (result.status === 'unknown') return true;
+    if (result.status === 'missing') return false;
+    return sameRoles(result.roles, expected);
   };
 
   const saveMemberRoles = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!editingMember || roleBusy || unchanged) return;
-    const nextRoles = [primaryRole, verifierRole].filter(Boolean);
+    const target = editingMember;
+    const nextRoles = nextSelectedRoles;
     if (nextRoles.length === 0) {
-      setRoleError('请至少保留一项角色；如需停用成员，请使用解绑/移除操作。');
+      setRoleError('请至少保留一项角色；如需停用成员，请使用「停用成员」操作。');
       return;
     }
+    if (originalRoles.includes('admin') && !nextRoles.includes('admin') && countActiveAdmins(members) <= 1) {
+      setRoleError(LAST_ADMIN_MESSAGE);
+      return;
+    }
+
     setRoleError('');
     setRoleBusy(true);
     try {
-      const { github_id, member_id } = editingMember;
-      if (promote) {
-        try {
-          const result = await commands.promoteGithubVerifier(client, {
-            github_id,
-            member_id,
-            expected_roles: originalRoles,
-          });
-          const count = result?.promoted_devices;
-          if (!Number.isSafeInteger(count) || count < 0) {
-            throw new Error('Host 未确认提升结果，请刷新成员列表并检查 Host 版本。');
+      const outcome = await withGithubMemberLock(target.github_id, async () => {
+        const pre = await readMemberRoles(target.github_id);
+        if (pre.status === 'missing') return { kind: 'missing' as const };
+        if (pre.status === 'found') {
+          if (!sameRoles(pre.roles, originalRoles)) {
+            return { kind: 'conflict' as const, currentRoles: pre.roles };
           }
-          toast.show(count ? '已提升验证权限，等待设备心跳' : '成员已获可信验证权限，当前没有草稿验证设备', {
-            tone: 'success',
-          });
-        } catch (promoteErr) {
-          if (!(promoteErr instanceof ApiError) || ![404, 405].includes(promoteErr.status)) {
-            throw promoteErr;
+          if (originalRoles.includes('admin') && !nextRoles.includes('admin') && countActiveAdmins(pre.allMembers) <= 1) {
+            return { kind: 'last-admin' as const };
           }
-          await commands.githubAdmin(client, { action: 'roles', github_id, member_id, roles: nextRoles });
-          toast.show(`已授予 ${member_id} 可信验证权限`, { tone: 'success' });
+        } else {
+          toast.show('无法确认最新状态（概览重读失败），将按打开弹窗时的角色继续提交', { tone: 'info' });
         }
-      } else {
-        await commands.githubAdmin(client, { action: 'roles', github_id, member_id, roles: nextRoles });
-        toast.show(`已更新 ${member_id} 的角色`, { tone: 'success' });
+        await commands.githubAdmin(client, {
+          action: 'roles',
+          github_id: target.github_id,
+          member_id: target.member_id,
+          roles: nextRoles,
+        });
+        const verified = await verifySubmittedRoles(target.github_id, nextRoles);
+        return { kind: 'written' as const, verified };
+      });
+
+      if (outcome.kind === 'missing') {
+        setEditingMember(null);
+        refreshAll();
+        toast.show(`成员 ${target.member_id} 已不存在（可能已被移除），本次未保存`, { tone: 'info' });
+        return;
       }
+      if (outcome.kind === 'conflict') {
+        setRoleError(`@${target.login} 的角色已被其他管理员改为 ${describeRoles(outcome.currentRoles)}，本次未保存，请刷新后再试`);
+        refreshAll();
+        return;
+      }
+      if (outcome.kind === 'last-admin') {
+        setRoleError(LAST_ADMIN_MESSAGE);
+        refreshAll();
+        return;
+      }
+
       setEditingMember(null);
       refreshAll();
+      if (!outcome.verified) {
+        toast.show('已提交角色修改，但你提交后，该成员又被其他管理员修改，请刷新概览确认最新角色', { tone: 'error' });
+      } else if (originalRoles.length === 0) {
+        toast.show(`已恢复 @${target.login}，对方需重新登录；旧令牌不会恢复`, { tone: 'success' });
+      } else {
+        toast.show(`已更新 ${target.member_id} 的角色`, { tone: 'success' });
+      }
     } catch (err) {
       const msg = errorMessage(err);
       setRoleError(msg);
@@ -174,24 +257,122 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
   const handleRemoveMember = async (member: GithubBinding) => {
     const key = `remove:${member.github_id}`;
     if (busyKey) return;
+    const memberRoles = parseRoles(member.roles);
+    if (memberRoles.length === 0) {
+      toast.show('该成员已被其他管理员停用', { tone: 'info' });
+      refreshAll();
+      return;
+    }
+    if (memberRoles.includes('admin') && countActiveAdmins(members) <= 1) {
+      toast.show(LAST_ADMIN_MESSAGE, { tone: 'error' });
+      return;
+    }
+
+    let confirmedRoles = memberRoles;
+    const preConfirm = await readMemberRoles(member.github_id);
+    if (preConfirm.status === 'missing') {
+      toast.show(`成员 ${member.member_id} 已不存在，本次未执行停用`, { tone: 'info' });
+      refreshAll();
+      return;
+    }
+    if (preConfirm.status === 'found') {
+      if (preConfirm.roles.length === 0) {
+        toast.show('该成员已被其他管理员停用', { tone: 'info' });
+        refreshAll();
+        return;
+      }
+      if (!sameRoles(preConfirm.roles, memberRoles)) {
+        toast.show(`@${member.login} 的角色已变为 ${describeRoles(preConfirm.roles)}，本次未停用，请刷新后再试`, {
+          tone: 'info',
+        });
+        refreshAll();
+        return;
+      }
+      if (preConfirm.roles.includes('admin') && countActiveAdmins(preConfirm.allMembers) <= 1) {
+        toast.show(LAST_ADMIN_MESSAGE, { tone: 'error' });
+        return;
+      }
+      confirmedRoles = preConfirm.roles;
+    } else {
+      toast.show('无法确认最新状态（概览重读失败），请在确认前核对角色', { tone: 'info' });
+    }
+
+    let activeTokenCount: number | null = null;
+    try {
+      const tokens = await reads.tokens(client);
+      if (Array.isArray(tokens)) {
+        activeTokenCount = tokens.filter(
+          (token) => token.member_id === member.member_id && token.active && !token.revoked_at,
+        ).length;
+      }
+    } catch {
+      activeTokenCount = null;
+    }
+
     const ok = await confirm({
-      title: '解绑并移除团队成员',
-      body: `确认移除 @${member.login}（成员 ${member.member_id}）的团队角色并停用其全部设备凭据？`,
-      confirmLabel: '确认移除',
+      title: `停用成员 · ${member.login}`,
+      body: (
+        <div className="stack">
+          <p>
+            确认停用 @{member.login}（成员 {member.member_id}）？其当前角色：{describeRoles(confirmedRoles)}。停用后：
+          </p>
+          <ul>
+            <li>注销其登录会话，清空角色；</li>
+            <li>
+              {activeTokenCount !== null
+                ? `撤销其全部成员令牌（其 ${activeTokenCount} 个活跃令牌将被永久撤销），不可恢复；`
+                : '撤销其全部成员令牌，不可恢复；'}
+            </li>
+            <li>释放在租节点、结束进行中的贡献会话；</li>
+            <li>恢复需要重新授予角色，且对方要重新登录、重新签发令牌。</li>
+          </ul>
+        </div>
+      ),
+      confirmLabel: '确认停用',
       tone: 'danger',
     });
     if (!ok) return;
+
     setBusyKey(key);
     try {
-      await commands.githubAdmin(client, {
-        action: 'remove',
-        github_id: member.github_id,
-        member_id: member.member_id,
+      const outcome = await withGithubMemberLock(member.github_id, async () => {
+        const preWrite = await readMemberRoles(member.github_id);
+        if (preWrite.status === 'missing') return { kind: 'missing' as const };
+        if (preWrite.status === 'found') {
+          if (preWrite.roles.length === 0) return { kind: 'already-disabled' as const };
+          if (!sameRoles(preWrite.roles, confirmedRoles)) {
+            return { kind: 'conflict' as const, currentRoles: preWrite.roles };
+          }
+          if (preWrite.roles.includes('admin') && countActiveAdmins(preWrite.allMembers) <= 1) {
+            return { kind: 'last-admin' as const };
+          }
+        }
+
+        await commands.githubAdmin(client, {
+          action: 'remove',
+          github_id: member.github_id,
+          member_id: member.member_id,
+        });
+        const verified = await verifySubmittedRoles(member.github_id, []);
+        return { kind: 'written' as const, verified };
       });
-      toast.show(`已移除成员 ${member.member_id}`, { tone: 'success' });
+
+      if (outcome.kind === 'missing') {
+        toast.show(`成员 ${member.member_id} 已不存在`, { tone: 'info' });
+      } else if (outcome.kind === 'already-disabled') {
+        toast.show('该成员已被其他管理员停用', { tone: 'info' });
+      } else if (outcome.kind === 'conflict') {
+        toast.show(`@${member.login} 的角色已变为 ${describeRoles(outcome.currentRoles)}，本次未停用`, { tone: 'info' });
+      } else if (outcome.kind === 'last-admin') {
+        toast.show(LAST_ADMIN_MESSAGE, { tone: 'error' });
+      } else if (!outcome.verified) {
+        toast.show('已提交停用，但你提交后，该成员又被其他管理员修改，请刷新概览确认', { tone: 'error' });
+      } else {
+        toast.show(`已停用成员 ${member.member_id}，对方需重新登录并重新签发令牌`, { tone: 'success' });
+      }
       refreshAll();
     } catch (err) {
-      toast.show(`移除成员失败：${errorMessage(err)}`, { tone: 'error' });
+      toast.show(`停用成员失败：${errorMessage(err)}`, { tone: 'error' });
     } finally {
       setBusyKey(null);
     }
@@ -263,26 +444,30 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
     {
       key: 'actions',
       header: '操作',
-      render: (row) => (
-        <div className="admin-cell-actions">
-          <button
-            type="button"
-            className="button button-small button-quiet"
-            disabled={busyKey !== null}
-            onClick={() => openRoleModal(row)}
-          >
-            调整角色
-          </button>
-          <button
-            type="button"
-            className="button button-small button-quiet"
-            disabled={busyKey !== null}
-            onClick={() => void handleRemoveMember(row)}
-          >
-            解绑移除
-          </button>
-        </div>
-      ),
+      render: (row) => {
+        const deactivated = parseRoles(row.roles).length === 0;
+        return (
+          <div className="admin-cell-actions">
+            <button
+              type="button"
+              className="button button-small button-quiet"
+              disabled={busyKey !== null}
+              onClick={() => openRoleModal(row)}
+            >
+              {deactivated ? '恢复成员' : '调整角色'}
+            </button>
+            <button
+              type="button"
+              className="button button-small button-quiet"
+              disabled={busyKey !== null || deactivated}
+              title={deactivated ? '该成员已处于停用状态，可通过恢复成员重新授予角色' : undefined}
+              onClick={() => void handleRemoveMember(row)}
+            >
+              停用成员
+            </button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -549,7 +734,7 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
         onClose={() => {
           if (!roleBusy) setEditingMember(null);
         }}
-        title={editingMember ? `调整角色 · ${editingMember.member_id}` : '调整角色'}
+        title={editingMember ? `${originalRoles.length === 0 ? '恢复成员' : '调整角色'} · ${editingMember.member_id}` : '调整角色'}
         size="sm"
         footer={
           <>
@@ -562,7 +747,7 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
               取消
             </button>
             <button type="submit" form="admin-github-role-form" className="button button-primary button-small" disabled={roleBusy || unchanged}>
-              {roleBusy ? '保存中…' : promote ? '确认提升' : '保存角色'}
+              {roleBusy ? '保存中…' : '保存角色'}
             </button>
           </>
         }
@@ -605,9 +790,11 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
             </label>
             {!unchanged && (
               <p className="hint">
-                {promote
-                  ? '将该账号全部草稿验证设备提升为可信，保留现有设备凭据、Prover 会话和仅验证本人草稿的设置。下次心跳生效。'
-                  : '保存此变更将停用该成员全部设备凭据，成员需要重新授权。'}
+                {originalRoles.length === 0
+                  ? '保存后将恢复该成员的团队角色；对方需重新登录并重新签发令牌，旧令牌不会恢复。'
+                  : removedRoles.length > 0
+                    ? '保存角色将调整该成员权限；不再匹配的令牌会被撤销，相关会话需重新授权。'
+                    : '保存角色将新增所选权限；保留原有角色，不撤销现有成员令牌。'}
               </p>
             )}
             {roleError ? (

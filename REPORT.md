@@ -340,7 +340,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 | 32 | `POST /api/admin/reload` | `{}` | 重载部署配置（期间其他请求返回 503 + `reload_status:"pending"`） |
 | 33 | `POST /api/admin/settings` | `{key,expected,value}` | `{value}`；`value:null` 恢复启动值；`409` 表示基线过期 |
 | 34 | `POST /api/admin/verifiers/cooldown` | `{worker_id,duration_seconds\|null,reason}` | 设置/解除冷静期 |
-| 35a | `POST /api/admin/github/promote-verifier` | `{github_id,member_id,expected_roles}` → `{promoted_devices}` | 单独提升草稿验证权限，保留设备凭据与 Prover 会话。冲突时刷新成员状态，不回退到角色重置接口。 |
+| 35a | ~~`POST /api/admin/github/promote-verifier`~~ | Host 未挂载（404） | 前端已移除调用，草稿验证提升统一走第 35 行 `action:'roles'`（与其他角色调整一致，可能重签发凭据） |
 | 35 | `POST /api/admin/github` | `{action:'approve'\|'reject'\|'roles'\|'remove'\|'start_migration',github_id?,request_id?,roles?}` | GitHub 迁移操作 |
 | 36 | `POST /api/admin/explorations/<work>/candidates/<cand>/adopt` | `{}` | 采纳探索候选并检查胶水 |
 | 37 | `POST /api/tasks/<task>/notes` | `{kind,node_id\|null,content}`（2048 UTF-8 字节） | 发布任务公告 |

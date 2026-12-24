@@ -277,9 +277,10 @@ describe('v4.0.0 compatibility fixes', () => {
     expect(await screen.findByRole('tab', { name: '总览与运维' })).toBeInTheDocument();
   });
 
-  it('skips retired admin invites, falls back on promote-verifier 404, handles retired health-events, and sends control.version', async () => {
+  it('skips retired admin invites, saves GitHub roles directly without promote-verifier, handles retired health-events, and sends control.version', async () => {
     writeStoredToken('tok-admin');
     const now = Math.floor(Date.now() / 1000);
+    const bobMember = { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover', 'draft_verifier'] };
     const overview = {
       config: {
         reload_supported: false,
@@ -328,7 +329,7 @@ describe('v4.0.0 compatibility fixes', () => {
       github: {
         deadline: null,
         requests: [],
-        members: [{ login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover', 'draft_verifier'] }],
+        members: [bobMember],
         legacy: [],
         audit: [],
       },
@@ -354,8 +355,11 @@ describe('v4.0.0 compatibility fixes', () => {
       'POST /api/admin/settings': { body: { ok: true } },
       '/api/verifiers': { body: { verifier_mode: 'remote', jobs: {}, workers: [] } },
       '/api/admin/verifiers/health-events': { status: 404, body: { error: 'route_not_taken_over' } },
-      'POST /api/admin/github/promote-verifier': { status: 404, body: { error: 'route_not_taken_over' } },
-      'POST /api/admin/github': { body: { ok: true } },
+      'POST /api/admin/github': (init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { action?: string; roles?: string[] };
+        if (body.action === 'roles' && body.roles) bobMember.roles = body.roles;
+        return { body: { ok: true } };
+      },
     };
 
     const { calls } = mockHost(routes);
@@ -369,7 +373,7 @@ describe('v4.0.0 compatibility fixes', () => {
     fireEvent.click(screen.getByRole('tab', { name: '验证节点' }));
     expect(await screen.findByText(/当前 Host 已停用节点健康事件流与冷静期接口/)).toBeInTheDocument();
 
-    /* GithubTab hides start_migration and falls back to POST /api/admin/github action=roles on 404. */
+    /* GithubTab hides start_migration and writes roles directly without calling retired promote-verifier. */
     fireEvent.click(screen.getByRole('tab', { name: 'GitHub 团队' }));
     expect(await screen.findByText(/GitHub 设备流与个人访问令牌（PAT）模式/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '启动 30 天过渡期' })).not.toBeInTheDocument();
@@ -377,7 +381,7 @@ describe('v4.0.0 compatibility fixes', () => {
     fireEvent.click(screen.getByRole('button', { name: '调整角色' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('验证算力角色'), { target: { value: 'trusted_verifier' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: '确认提升' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存角色' }));
     await waitFor(() => {
       const rolesCall = calls.find((call) => call.method === 'POST' && call.path === '/api/admin/github');
       expect(rolesCall?.body).toEqual({
@@ -387,6 +391,7 @@ describe('v4.0.0 compatibility fixes', () => {
         roles: ['prover', 'trusted_verifier'],
       });
     });
+    expect(calls.some((call) => call.path === '/api/admin/github/promote-verifier')).toBe(false);
 
     /* ConfigTab: scheduled non-inform notice cannot be revoked; ControlSettingCard sends expected: version. */
     fireEvent.click(screen.getByRole('tab', { name: '公告与设置' }));

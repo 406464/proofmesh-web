@@ -252,7 +252,6 @@ export const paths = {
   adminSettings: () => '/api/admin/settings',
   adminVerifierCooldown: () => '/api/admin/verifiers/cooldown',
   adminHealthEvents: (after?: number) => withQuery('/api/admin/verifiers/health-events', { after }),
-  adminGithubPromotion: () => '/api/admin/github/promote-verifier',
   adminGithub: () => '/api/admin/github',
   adminAdoptCandidate: (workId: string | number, candidateId: number) =>
     `/api/admin/explorations/${enc(String(workId))}/candidates/${candidateId}/adopt`,
@@ -441,8 +440,6 @@ export const commands = {
     api.post<{ revoked: number }>(paths.adminNoticesRevoke(), { notice_id: noticeId }),
   updateSetting: (api: Writer, body: UpdateSettingBody) => api.post<CommandResult>(paths.adminSettings(), body),
   cooldownWorker: (api: Writer, body: CooldownBody) => api.post<HealthEvent>(paths.adminVerifierCooldown(), body),
-  promoteGithubVerifier: (api: Writer, body: { github_id: number; member_id: string; expected_roles: string[] }) =>
-    api.post<{ promoted_devices: number }>(paths.adminGithubPromotion(), body),
   githubAdmin: (api: Writer, body: GithubAdminBody) => api.post<CommandResult>(paths.adminGithub(), body),
   adoptCandidate: (api: Writer, workId: string | number, candidateId: number) =>
     api.post<AdoptCandidateResult>(paths.adminAdoptCandidate(workId, candidateId), {}),

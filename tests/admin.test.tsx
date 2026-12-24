@@ -1692,64 +1692,129 @@ describe('Tab 4: Verifiers & health events', () => {
 });
 
 describe('Tab 5: GitHub team management', () => {
-  it('promotes draft devices without revoking credentials, even after conflicts or invalid responses', async () => {
-    const member = { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover', 'draft_verifier'] };
-    const path = '/api/admin/github/promote-verifier';
-    let attempt = 0;
-    const github = { deadline: null, requests: [], members: [member], legacy: [], audit: [] };
-    const { calls } = mockHost(adminBaseRoutes({
-      '/api/admin/overview': { body: sampleOverview({ github }) },
-      [`POST ${path}`]: () => {
-        attempt += 1;
-        if (attempt === 1) return { status: 409, body: { error: 'refresh the membership' } };
-        if (attempt === 2) return { body: { promoted_devices: -1 } };
-        member.roles = ['prover', 'trusted_verifier'];
-        return { body: { promoted_devices: 2 } };
-      },
-    }));
+  type TeamMember = { login: string; github_id: number; member_id: string; roles: string[] };
+
+  function mockGithubTeam(
+    members: TeamMember[],
+    opts: {
+      requests?: Array<{ login: string; github_id: number; member_id: string; roles: string[]; request_id: string }>;
+      tokens?: Array<Record<string, unknown>>;
+      onWrite?: (body: Record<string, unknown>) => { status?: number; body?: unknown } | undefined;
+      onOverview?: (readIndex: number) => { status?: number; body?: unknown } | undefined;
+    } = {},
+  ) {
+    const state = {
+      members: members.map((m) => ({ ...m, roles: [...m.roles] })),
+      requests: (opts.requests ?? []).map((r) => ({ ...r, roles: [...r.roles] })),
+    };
+    let overviewReads = 0;
+    const { calls } = mockHost(
+      adminBaseRoutes({
+        '/api/admin/overview': () => {
+          overviewReads += 1;
+          const custom = opts.onOverview?.(overviewReads);
+          if (custom) return custom;
+          return {
+            body: sampleOverview({
+              github: {
+                deadline: null,
+                requests: state.requests,
+                members: state.members.map((m) => ({ ...m, roles: [...m.roles] })),
+                legacy: [],
+                audit: [],
+              },
+            }),
+          };
+        },
+        '/api/admin/tokens': { body: opts.tokens ?? [] },
+        'POST /api/admin/github': (init) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          const custom = opts.onWrite?.(body);
+          if (custom) return custom;
+          if (body.action === 'roles') {
+            const member = state.members.find((item) => item.github_id === body.github_id);
+            if (!member) return { status: 404, body: { error: 'not found' } };
+            member.roles = [...(body.roles as string[])];
+          } else if (body.action === 'remove') {
+            const member = state.members.find((item) => item.github_id === body.github_id);
+            if (!member) return { status: 404, body: { error: 'not found' } };
+            member.roles = [];
+          } else if (body.action === 'approve') {
+            const index = state.requests.findIndex((req) => req.request_id === body.request_id);
+            if (index < 0) return { status: 404, body: { error: 'not found' } };
+            const [req] = state.requests.splice(index, 1);
+            state.members.push({ login: req.login, github_id: req.github_id, member_id: req.member_id, roles: [...req.roles] });
+          }
+          return { body: { ok: true } };
+        },
+      }),
+    );
+    return { state, calls };
+  }
+
+  const githubPosts = (calls: Array<{ method: string; path: string; body?: unknown }>, action?: string) =>
+    calls.filter(
+      (call) =>
+        call.method === 'POST' &&
+        call.path === '/api/admin/github' &&
+        (action === undefined || (call.body as Record<string, unknown>).action === action),
+    );
+
+  it('saves roles (including draft verifier promotion) directly via action=roles, never calling promote-verifier, and reports failures', async () => {
+    const { state, calls } = mockGithubTeam([
+      { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover', 'draft_verifier'] },
+    ]);
     renderAdmin('/admin?tab=github');
+
     fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
     const form = within(await screen.findByRole('dialog'));
     expect(form.getByRole('button', { name: '保存角色' })).toBeDisabled();
     fireEvent.change(form.getByLabelText('验证算力角色'), { target: { value: 'trusted_verifier' } });
-    expect(form.getByText(/保留现有设备凭据/)).toBeInTheDocument();
-    const submit = form.getByRole('button', { name: '确认提升' });
-    fireEvent.click(submit);
-    expect(await form.findByText(/refresh the membership/)).toBeInTheDocument();
-    fireEvent.click(submit);
-    expect(await form.findByText(/Host 未确认提升结果/)).toBeInTheDocument();
-    fireEvent.click(submit);
+    expect(form.getByRole('button', { name: '保存角色' })).toBeEnabled();
+    fireEvent.click(form.getByRole('button', { name: '保存角色' }));
+
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(calls.filter((call) => call.path === path)).toHaveLength(3);
-    expect(calls.find((call) => call.path === path)?.body).toEqual({
-      github_id: 4410, member_id: 'bob', expected_roles: ['prover', 'draft_verifier'],
-    });
-    expect(calls.some((call) => call.method === 'POST' && call.path === '/api/admin/github')).toBe(false);
-    /* The Host has no GET /api/admin/github; the report is read from the overview. */
+    expect(githubPosts(calls, 'roles').map((c) => c.body)).toEqual([
+      { action: 'roles', github_id: 4410, member_id: 'bob', roles: ['prover', 'trusted_verifier'] },
+    ]);
+    expect(calls.some((call) => call.path === '/api/admin/github/promote-verifier')).toBe(false);
     expect(calls.some((call) => call.method === 'GET' && call.path === '/api/admin/github')).toBe(false);
-    expect(await screen.findByText('trusted_verifier')).toBeInTheDocument();
+    expect(state.members[0].roles).toEqual(['prover', 'trusted_verifier']);
+    expect(await screen.findByText(/已更新 bob 的角色/)).toBeInTheDocument();
   });
 
-  it('approves pending requests with confirm, searches bound members, and adjusts/removes members', async () => {
-    const github = {
-      deadline: null,
-      requests: [
-        { login: 'octocat', github_id: 583231, member_id: 'octo', roles: '["prover"]', request_id: 'req_7' },
+  it('does not report success when a roles write fails, and shows downgrade token revocation hint', async () => {
+    const { calls } = mockGithubTeam(
+      [{ login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['planner', 'verifier'] }],
+      {
+        onWrite: (body) =>
+          body.action === 'roles' ? { status: 500, body: { error: 'roles write failed' } } : undefined,
+      },
+    );
+    renderAdmin('/admin?tab=github');
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
+    const form = within(await screen.findByRole('dialog'));
+    fireEvent.change(form.getByLabelText('验证算力角色'), { target: { value: '' } });
+    expect(form.getByText(/不再匹配的令牌会被撤销/)).toBeInTheDocument();
+    fireEvent.click(form.getByRole('button', { name: '保存角色' }));
+
+    expect(await form.findByText(/roles write failed/)).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText(/已更新 bob 的角色/)).toBeNull();
+    expect(githubPosts(calls, 'roles')).toHaveLength(1);
+  });
+
+  it('approves pending requests with confirm, searches bound members, and adjusts/disables members', async () => {
+    const { state, calls } = mockGithubTeam(
+      [
+        { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] },
+        { login: 'ada-lovelace', github_id: 1815, member_id: 'ada', roles: ['admin', 'planner'] },
       ],
-      members: [
-        { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: '["prover"]' },
-        { login: 'ada-lovelace', github_id: 1815, member_id: 'ada', roles: '["admin","planner"]' },
-      ],
-      legacy: [
-        { source: 'tokens.json', member_id: 'chen', token_hint: 'pm_…c0d1', last_used_at: NOW - 3600, revoked_at: null },
-      ],
-      audit: [{ at: NOW - 5400, actor: 'ada', action: 'approve', github_id: 4410, member_id: 'bob' }],
-    };
-    const { calls } = mockHost(
-      adminBaseRoutes({
-        '/api/admin/overview': { body: sampleOverview({ github }) },
-        'POST /api/admin/github': { body: { ok: true } },
-      }),
+      {
+        requests: [
+          { login: 'octocat', github_id: 583231, member_id: 'octo', roles: ['prover'], request_id: 'req_7' },
+        ],
+      },
     );
 
     renderAdmin('/admin?tab=github');
@@ -1757,13 +1822,11 @@ describe('Tab 5: GitHub team management', () => {
     expect(await screen.findByText('@octocat')).toBeInTheDocument();
     expect(screen.getByText('octo')).toBeInTheDocument();
 
-    /* Approve binding request (via useConfirm) */
     fireEvent.click(screen.getByRole('button', { name: '批准' }));
     const approveDialog = await screen.findByRole('dialog');
     fireEvent.click(within(approveDialog).getByRole('button', { name: '批准绑定' }));
     await waitFor(() => {
-      const req = calls.find((c) => c.method === 'POST' && c.path === '/api/admin/github');
-      expect(req?.body).toEqual({
+      expect(githubPosts(calls, 'approve')[0]?.body).toEqual({
         action: 'approve',
         github_id: 583231,
         request_id: 'req_7',
@@ -1771,7 +1834,6 @@ describe('Tab 5: GitHub team management', () => {
       });
     });
 
-    /* Search bound members by login / member_id */
     const searchInput = screen.getByRole('searchbox', { name: '搜索 GitHub 团队成员' });
     fireEvent.change(searchInput, { target: { value: 'proofsmith' } });
 
@@ -1779,28 +1841,238 @@ describe('Tab 5: GitHub team management', () => {
     expect(within(membersRegion).getByText('@proofsmith')).toBeInTheDocument();
     expect(within(membersRegion).queryByText('@ada-lovelace')).not.toBeInTheDocument();
 
-    /* Adjust roles via Modal */
     fireEvent.click(within(membersRegion).getByRole('button', { name: '调整角色' }));
     const roleDialog = await screen.findByRole('dialog');
     fireEvent.change(within(roleDialog).getByLabelText('成员主角色'), { target: { value: 'planner' } });
     fireEvent.click(within(roleDialog).getByRole('button', { name: '保存角色' }));
     await waitFor(() => {
-      const roleCall = calls
-        .filter((c) => c.method === 'POST' && c.path === '/api/admin/github')
-        .find((c) => (c.body as Record<string, unknown>).action === 'roles');
-      expect(roleCall?.body).toMatchObject({ action: 'roles', github_id: 4410, roles: ['planner'] });
+      expect(githubPosts(calls, 'roles')[0]?.body).toMatchObject({
+        action: 'roles',
+        github_id: 4410,
+        roles: ['planner'],
+      });
     });
 
-    /* Remove / unbind member via useConfirm */
-    fireEvent.click(within(membersRegion).getByRole('button', { name: '解绑移除' }));
+    fireEvent.click(await within(membersRegion).findByRole('button', { name: '停用成员' }));
     const removeDialog = await screen.findByRole('dialog');
-    fireEvent.click(within(removeDialog).getByRole('button', { name: '确认移除' }));
+    expect(within(removeDialog).getByText(/注销其登录会话，清空角色/)).toBeInTheDocument();
+    fireEvent.click(within(removeDialog).getByRole('button', { name: '确认停用' }));
     await waitFor(() => {
-      const removeCall = calls
-        .filter((c) => c.method === 'POST' && c.path === '/api/admin/github')
-        .find((c) => (c.body as Record<string, unknown>).action === 'remove');
-      expect(removeCall?.body).toMatchObject({ action: 'remove', github_id: 4410 });
+      expect(githubPosts(calls, 'remove')[0]?.body).toMatchObject({ action: 'remove', github_id: 4410 });
     });
+    await waitFor(() =>
+      expect(state.members.find((m) => m.github_id === 4410)?.roles).toEqual([]),
+    );
+  });
+
+  it('R1 blocks saving roles when another admin changed roles after modal opened', async () => {
+    const { state, calls } = mockGithubTeam([
+      { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] },
+    ]);
+    renderAdmin('/admin?tab=github');
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('成员主角色'), { target: { value: 'planner' } });
+
+    state.members[0].roles = ['verifier'];
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存角色' }));
+
+    expect(await within(dialog).findByText(/已被其他管理员改为 verifier，本次未保存，请刷新后再试/)).toBeInTheDocument();
+    expect(githubPosts(calls)).toHaveLength(0);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('R1 closes the modal with a notice when the member no longer exists on pre-save read', async () => {
+    const { state, calls } = mockGithubTeam([
+      { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] },
+    ]);
+    renderAdmin('/admin?tab=github');
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('成员主角色'), { target: { value: 'planner' } });
+
+    state.members.splice(0, 1);
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存角色' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText(/成员 bob 已不存在/)).toBeInTheDocument();
+    expect(githubPosts(calls)).toHaveLength(0);
+  });
+
+  it('R1 warns on post-submit overwrite without showing the success toast', async () => {
+    const { state, calls } = mockGithubTeam(
+      [{ login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] }],
+      {
+        onWrite: (body) => {
+          if (body.action !== 'roles') return undefined;
+          state.members[0].roles = ['admin', 'verifier'];
+          return { body: { ok: true } };
+        },
+      },
+    );
+    renderAdmin('/admin?tab=github');
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('成员主角色'), { target: { value: 'planner' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存角色' }));
+
+    expect(await screen.findByText(/你提交后，该成员又被其他管理员修改/)).toBeInTheDocument();
+    expect(screen.queryByText(/已更新 bob 的角色/)).toBeNull();
+    expect(githubPosts(calls, 'roles')).toHaveLength(1);
+  });
+
+  it('R1 degrades to submit with a notice when pre-save overview read fails', async () => {
+    const { calls } = mockGithubTeam(
+      [{ login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] }],
+      {
+        onOverview: (readIndex) =>
+          readIndex > 1 ? { status: 500, body: { error: 'overview temporarily down' } } : undefined,
+      },
+    );
+    renderAdmin('/admin?tab=github');
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('成员主角色'), { target: { value: 'planner' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存角色' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText(/无法确认最新状态/)).toBeInTheDocument();
+    expect(githubPosts(calls, 'roles')).toHaveLength(1);
+  });
+
+  it('R1 aborts pre-confirm disable when member was already disabled or roles changed', async () => {
+    const { state, calls } = mockGithubTeam([
+      { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] },
+      { login: 'other-user', github_id: 4420, member_id: 'carol', roles: ['prover'] },
+    ]);
+    renderAdmin('/admin?tab=github');
+    await screen.findByText('@proofsmith');
+
+    state.members[0].roles = [];
+    fireEvent.click(screen.getAllByRole('button', { name: '停用成员' })[0]);
+    expect(await screen.findByText(/该成员已被其他管理员停用/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    state.members[1].roles = ['planner'];
+    fireEvent.click(screen.getAllByRole('button', { name: '停用成员' })[1]);
+    expect(await screen.findByText(/角色已变为 planner，本次未停用/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(githubPosts(calls, 'remove')).toHaveLength(0);
+  });
+
+  it('R2 wraps member writes in navigator.locks when present and works without it', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    try {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+      const fallback = mockGithubTeam([
+        { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] },
+      ]);
+      const first = renderAdmin('/admin?tab=github');
+      fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
+      fireEvent.change(
+        within(await screen.findByRole('dialog')).getByLabelText('成员主角色'),
+        { target: { value: 'planner' } },
+      );
+      fireEvent.click(screen.getByRole('button', { name: '保存角色' }));
+      await waitFor(() => expect(githubPosts(fallback.calls, 'roles')).toHaveLength(1));
+      first.unmount();
+
+      const request = vi.fn(async (_name: string, callback: () => Promise<unknown>) => callback());
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+      const locked = mockGithubTeam([
+        { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] },
+      ]);
+      renderAdmin('/admin?tab=github');
+      fireEvent.click(await screen.findByRole('button', { name: '调整角色' }));
+      fireEvent.change(
+        within(await screen.findByRole('dialog')).getByLabelText('成员主角色'),
+        { target: { value: 'planner' } },
+      );
+      fireEvent.click(screen.getByRole('button', { name: '保存角色' }));
+      await waitFor(() => expect(githubPosts(locked.calls, 'roles')).toHaveLength(1));
+      expect(request).toHaveBeenCalledWith('pm-github-member:4410', expect.any(Function));
+      expect(locked.state.members[0].roles).toEqual(['planner']);
+    } finally {
+      if (originalDescriptor) Object.defineProperty(navigator, 'locks', originalDescriptor);
+      else delete (navigator as unknown as Record<string, unknown>).locks;
+    }
+  });
+
+  it('R3/R5 uses unified disable/restore labels, explains consequences with active token count, and shows restore toast', async () => {
+    const { state, calls } = mockGithubTeam(
+      [
+        { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: ['prover'] },
+        { login: 'sleepy', github_id: 4420, member_id: 'gone', roles: [] },
+      ],
+      {
+        tokens: [
+          { token_id: 't1', member_id: 'bob', roles: ['prover'], active: true, source: 'dynamic' },
+          { token_id: 't2', member_id: 'bob', roles: ['prover'], active: true, source: 'dynamic' },
+          { token_id: 't3', member_id: 'bob', roles: ['prover'], active: false, revoked_at: NOW - 10, source: 'dynamic' },
+        ],
+      },
+    );
+    renderAdmin('/admin?tab=github');
+    await screen.findByText('@proofsmith');
+
+    expect(screen.queryByRole('button', { name: '解绑移除' })).toBeNull();
+    const membersRegion = screen.getByRole('region', { name: '已绑定 GitHub 成员' });
+    const disabledRow = within(membersRegion).getByText('@sleepy').closest('tr')!;
+    expect(within(disabledRow).getByRole('button', { name: '恢复成员' })).toBeEnabled();
+    expect(within(disabledRow).getByRole('button', { name: '停用成员' })).toBeDisabled();
+
+    fireEvent.click(within(disabledRow).getByRole('button', { name: '恢复成员' }));
+    const restoreDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(restoreDialog).getByLabelText('成员主角色'), { target: { value: 'prover' } });
+    fireEvent.click(within(restoreDialog).getByRole('button', { name: '保存角色' }));
+    expect(await screen.findByText('已恢复 @sleepy，对方需重新登录；旧令牌不会恢复')).toBeInTheDocument();
+    expect(state.members[1].roles).toEqual(['prover']);
+    expect(calls.some((call) => call.path === '/api/admin/github/promote-verifier')).toBe(false);
+
+    const activeRow = within(membersRegion).getByText('@proofsmith').closest('tr')!;
+    fireEvent.click(within(activeRow).getByRole('button', { name: '停用成员' }));
+    const disableDialog = await screen.findByRole('dialog');
+    expect(within(disableDialog).getByText(/注销其登录会话，清空角色/)).toBeInTheDocument();
+    expect(within(disableDialog).getByText(/其 2 个活跃令牌将被永久撤销/)).toBeInTheDocument();
+    expect(within(disableDialog).getByText(/撤销其全部成员令牌.*不可恢复/)).toBeInTheDocument();
+    expect(within(disableDialog).getByText(/释放在租节点、结束进行中的贡献会话/)).toBeInTheDocument();
+    expect(within(disableDialog).getByText(/恢复需要重新授予角色，且对方要重新登录、重新签发令牌/)).toBeInTheDocument();
+    fireEvent.click(within(disableDialog).getByRole('button', { name: '确认停用' }));
+    await waitFor(() => expect(githubPosts(calls, 'remove')).toHaveLength(1));
+  });
+
+  it('R4 blocks disabling or removing admin from the last admin, and allows it with two admins', async () => {
+    const single = mockGithubTeam([
+      { login: 'solo-admin', github_id: 1001, member_id: 'solo', roles: ['admin'] },
+      { login: 'normal-user', github_id: 1002, member_id: 'bob', roles: ['prover'] },
+    ]);
+    const first = renderAdmin('/admin?tab=github');
+    await screen.findByText('@solo-admin');
+
+    fireEvent.click(screen.getAllByRole('button', { name: '停用成员' })[0]);
+    expect(await screen.findByText('这是最后一位管理员，停用后管理台将无人可用')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getAllByRole('button', { name: '调整角色' })[0]);
+    const soloDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(soloDialog).getByLabelText('成员主角色'), { target: { value: 'prover' } });
+    fireEvent.click(within(soloDialog).getByRole('button', { name: '保存角色' }));
+    expect(await within(soloDialog).findByText('这是最后一位管理员，停用后管理台将无人可用')).toBeInTheDocument();
+    expect(githubPosts(single.calls)).toHaveLength(0);
+    first.unmount();
+
+    const pair = mockGithubTeam([
+      { login: 'admin-one', github_id: 2001, member_id: 'ada', roles: ['admin'] },
+      { login: 'admin-two', github_id: 2002, member_id: 'grace', roles: ['admin'] },
+    ]);
+    renderAdmin('/admin?tab=github');
+    await screen.findByText('@admin-one');
+    fireEvent.click(screen.getAllByRole('button', { name: '调整角色' })[0]);
+    const pairDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(pairDialog).getByLabelText('成员主角色'), { target: { value: 'prover' } });
+    fireEvent.click(within(pairDialog).getByRole('button', { name: '保存角色' }));
+    await waitFor(() => expect(githubPosts(pair.calls, 'roles')).toHaveLength(1));
+    expect(pair.state.members[0].roles).toEqual(['prover']);
   });
   it('shows a stable loading skeleton and never requests GET /api/admin/github', async () => {
     const { calls, fetchMock } = mockHost(adminBaseRoutes());
