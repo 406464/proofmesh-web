@@ -47,6 +47,9 @@ server {
   location ~ ^/account(/tokens)?/?$ {
     rewrite ^ /index.html last;
   }
+  location ~ ^/notices(/[^/]+)?/?$ {
+    rewrite ^ /index.html last;
+  }
   location ~ ^/(workbench|tasks)(/[^/]+)?/?$ {
     rewrite ^ /index.html last;
   }

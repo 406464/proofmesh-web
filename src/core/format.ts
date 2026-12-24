@@ -52,6 +52,14 @@ export function formatClock(unixSeconds: number | null | undefined, withOffset =
   });
 }
 
+/** Unix seconds → "YYYY-MM-DD HH:MM" in local time (the admin notice table's stamp). */
+export function formatDateTime(unixSeconds: number | null | undefined): string {
+  if (!isNumber(unixSeconds) || unixSeconds <= 0) return DASH;
+  const date = new Date(unixSeconds * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 /** A finished task with no open leaves does not indicate an environment failure. */
 export function formatSolvabilityTag(tag: string): string {
   return tag === 'no_open_nodes' ? '无开放节点' : tag;

@@ -17,6 +17,7 @@ const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
   '/monitor': () => import('@/pages/MonitorPage'),
   '/workbench': () => import('@/pages/WorkbenchPage'),
   '/projects': () => import('@/pages/ProjectsPage'),
+  '/notices': () => import('@/pages/NoticesPage'),
   '/patrol': () => import('@/pages/PatrolPage'),
   '/join': () => import('@/pages/JoinPage'),
   '/admin': () => import('@/pages/AdminPage'),
@@ -65,6 +66,9 @@ export function SiteHeader() {
             研究项目
           </NavLink>
         </>}
+        <NavLink to="/notices" onPointerEnter={() => prefetchRoute('/notices')} onFocus={() => prefetchRoute('/notices')}>
+          公告
+        </NavLink>
         {showPatrol ? (
           <NavLink to="/patrol" onPointerEnter={() => prefetchRoute('/patrol')} onFocus={() => prefetchRoute('/patrol')}>
             巡检

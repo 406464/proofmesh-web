@@ -2255,12 +2255,15 @@ main:focus {
   outline-offset: 0;
 }
 
-/* Site notice bars (below the header). */
+/* Site notice bars (below the header). Every notice is one single-line row:
+   level pill, ellipsised body, the 查看 link to `/notices/:id`, and a session
+   dismiss button. The full text lives on the detail page. */
 
 .notice-bars {
   position: relative;
   z-index: 1;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   width: 100%;
   max-width: 1040px;
@@ -2268,11 +2271,19 @@ main:focus {
   padding: 0 28px 8px;
 }
 
-.notice-bar {
+/* The level palette is shared by every notice surface (bar, index row, detail
+   card): each carries `data-level` and reads `--notice-ink` for its pill. */
+.notice-bar,
+.notice-detail,
+.notice-list-row {
   --notice-ink: var(--accent-text);
+}
+
+.notice-bar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
+  min-width: 0;
   padding: 6px 6px 6px 10px;
   border: 1px solid var(--notice-line, var(--line));
   border-radius: var(--radius-md);
@@ -2281,13 +2292,17 @@ main:focus {
   line-height: 1.6;
 }
 
-.notice-bar[data-level='warning'] {
+.notice-bar[data-level='warning'],
+.notice-detail[data-level='warning'],
+.notice-list-row[data-level='warning'] {
   --notice-ink: color-mix(in srgb, var(--pit) 80%, var(--text));
   --notice-bg: color-mix(in srgb, var(--pit) 12%, transparent);
   --notice-line: color-mix(in srgb, var(--pit) 32%, transparent);
 }
 
-.notice-bar[data-level='critical'] {
+.notice-bar[data-level='critical'],
+.notice-detail[data-level='critical'],
+.notice-list-row[data-level='critical'] {
   --notice-ink: color-mix(in srgb, var(--pit) 70%, var(--text));
   --notice-bg: color-mix(in srgb, var(--pit) 22%, transparent);
   --notice-line: color-mix(in srgb, var(--pit) 62%, transparent);
@@ -2295,7 +2310,6 @@ main:focus {
 
 .notice-bar-level {
   flex-shrink: 0;
-  margin-top: 2px;
   padding: 0 7px;
   border: 1px solid color-mix(in srgb, var(--notice-ink) 35%, transparent);
   border-radius: 999px;
@@ -2309,10 +2323,96 @@ main:focus {
   flex: 1;
   min-width: 0;
   margin: 0;
-  padding-top: 1px;
   color: var(--text);
-  white-space: pre-line;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notice-bar-more {
+  flex-shrink: 0;
+  color: var(--accent-text);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+  white-space: nowrap;
+  transition: text-decoration-color var(--speed) var(--ease);
+}
+
+.notice-bar-more:hover {
+  text-decoration-color: currentColor;
+}
+
+/* Site notice detail page (`/notices/:noticeId`): the same level vocabulary as
+   the bar — the pill reuses `.notice-bar-level`, the card carries `data-level`
+   for the shared `--notice-ink` palette. */
+
+.notice-detail {
+  display: grid;
+  gap: 14px;
+}
+
+.notice-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.notice-detail-body {
+  margin: 0;
+  color: var(--text);
+  font-size: 14.5px;
+  line-height: 1.8;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.notice-detail-meta {
+  margin: 0;
+  color: var(--subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+}
+
+/* Site notice index (`/notices`): newest first, each row links to the detail
+   page and reuses the level pill above. */
+
+.notice-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notice-list-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.notice-list-body {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.notice-list-time {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* Lean source. Token colours derive from theme variables, so both themes stay AA. */

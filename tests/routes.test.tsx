@@ -186,6 +186,7 @@ describe('routes', () => {
       '工作台',
       'Parity-Lab 1218',
       '研究项目',
+      '公告',
       '巡检',
       '接入',
     ]);
@@ -242,6 +243,7 @@ describe('routes', () => {
       '工作台',
       'Parity-Lab 1218',
       '研究项目',
+      '公告',
       '巡检',
       '接入',
       '管理',
@@ -273,6 +275,61 @@ describe('routes', () => {
     const region = await screen.findByRole('region', { name: '站点公告' });
     expect(region).toHaveTextContent('今晚 23:00 维护');
     await screen.findByText('2,251');
+  });
+
+  it('opens the notice detail page from the collapsed bar row', async () => {
+    host({
+      '/api/site-notices': {
+        body: {
+          notices: [
+            { id: 9, body: '今晚 23:00 维护\n预计 30 分钟', level: 'warning', public: true, created_at: 1797000000 },
+          ],
+        },
+      },
+    });
+    renderAt('/monitor');
+    const link = await screen.findByRole('link', { name: /查看公告详情/ });
+    expect(link).toHaveAttribute('href', '/notices/9');
+    fireEvent.click(link);
+    expect(await screen.findByRole('heading', { level: 1, name: '站点公告' })).toBeInTheDocument();
+    expect(location.pathname).toBe('/notices/9');
+    await waitFor(() =>
+      expect(document.getElementById('notice-detail-body')?.textContent).toBe('今晚 23:00 维护\n预计 30 分钟'),
+    );
+  });
+
+  it('lists notices newest-first on /notices and links each row to its detail page', async () => {
+    host({
+      '/api/site-notices': {
+        body: {
+          notices: [
+            { id: 1, body: '旧公告', level: 'info', public: true, created_at: 1797000000 },
+            { id: 3, body: '新公告', level: 'critical', public: true, created_at: 1797003000 },
+            { id: 2, body: '中间公告', level: 'warning', public: true, created_at: 1797001000 },
+          ],
+        },
+      },
+    });
+    renderAt('/notices');
+    const list = await screen.findByRole('list', { name: '公告列表' });
+    const rows = within(list).getAllByRole('link');
+    expect(rows.map((row) => row.querySelector('.notice-list-body')?.textContent)).toEqual([
+      '新公告',
+      '中间公告',
+      '旧公告',
+    ]);
+    expect(rows.map((row) => row.getAttribute('href'))).toEqual(['/notices/3', '/notices/2', '/notices/1']);
+    expect(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('link', { name: '公告' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('explains a missing notice instead of rendering an empty page', async () => {
+    host({ '/api/site-notices': { body: { notices: [] } } });
+    renderAt('/notices/404');
+    expect(await screen.findByText(/这条公告不存在/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '返回首页' })).toHaveAttribute('href', '/');
   });
 });
 

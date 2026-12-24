@@ -111,6 +111,11 @@ describe('bootstrap & public reads', () => {
     }
     assert.equal(typeof body.remote_verifier, 'boolean');
     assert.ok(body.model_catalog?.tiers?.S?.models?.length);
+    // Capability manifest mirrors the deployed v4.1 Host: retired surfaces stay hidden.
+    assert.ok(Array.isArray(body.capabilities), 'missing capabilities manifest');
+    assert.ok(body.capabilities.includes('projects') && body.capabilities.includes('live'));
+    assert.ok(!body.capabilities.includes('patrol'), 'patrol was retired in migration 0027');
+    assert.ok(!body.capabilities.includes('toolkit'), 'toolkit was retired in migration 0027');
   });
 
   it('serves the cluster snapshot with the fields renderLive reads', async () => {
