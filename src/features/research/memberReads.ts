@@ -134,6 +134,24 @@ export async function readProjectDetail(
 
 /* -------------------------------- work ---------------------------------- */
 
+type WorkSource = Record<string, unknown> & { delivery_id: string; version: number };
+
+// Native Hosts also expose the first source through the legacy singular fields.
+// Prefer the complete list, never count the compatibility alias twice.
+function workSources(raw: unknown, fallback: unknown, projectId: string): WorkSource[] | null {
+  if (raw != null && !Array.isArray(raw)) return null;
+  const rows = Array.isArray(raw) && raw.length ? raw : fallback == null ? [] : [fallback];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!record(row) || !text(row.delivery_id) || !integer(row.version, 1)
+      || (row.project_id !== undefined && row.project_id !== projectId)) return null;
+    const key = JSON.stringify([row.delivery_id, row.version]);
+    if (seen.has(key)) return null;
+    seen.add(key);
+  }
+  return rows as WorkSource[];
+}
+
 export type WorkSummary = {
   project_id: string;
   work_id: string;
@@ -147,8 +165,7 @@ export type WorkSummary = {
   status: string;
   claimable: boolean;
   delivery_id: string | null;
-  source_delivery_id: string | null;
-  source_version: number | null;
+  sources: WorkSource[];
   verification_status: string;
 };
 
@@ -172,7 +189,7 @@ export type WorkDetail = {
   holder_id: string | null;
   expires_at: number | string | null;
   delivery_id: string | null;
-  source: Record<string, unknown> | null;
+  sources: WorkSource[];
   events: Array<Record<string, unknown>>;
 };
 
@@ -187,9 +204,10 @@ function parseWorkSummary(value: unknown, projectId: string): WorkSummary | null
     typeof value.enabled !== 'boolean' || typeof value.claimable !== 'boolean'
     || !integer(value.work_version, 1) || !integer(value.lease_epoch, 0)
   ) return null;
-  const sourceOk = (value.source_delivery_id === null && value.source_version === null)
-    || (text(value.source_delivery_id) && integer(value.source_version, 1));
-  if (!sourceOk) return null;
+  const legacy = value.source_delivery_id === null && value.source_version === null
+    ? null : { delivery_id: value.source_delivery_id, version: value.source_version };
+  const sources = workSources(value.sources, legacy, projectId);
+  if (!sources) return null;
   if (!(value.delivery_id === null || value.delivery_id === undefined || text(value.delivery_id))) return null;
   return {
     project_id: value.project_id,
@@ -204,8 +222,7 @@ function parseWorkSummary(value: unknown, projectId: string): WorkSummary | null
     status: value.status,
     claimable: value.claimable,
     delivery_id: (value.delivery_id ?? null) as string | null,
-    source_delivery_id: value.source_delivery_id as string | null,
-    source_version: value.source_version as number | null,
+    sources,
     verification_status: value.verification_status,
   };
 }
@@ -261,7 +278,8 @@ export async function readWorkDetail(
   if (!nullableText(data.holder_id) || !nullableText(data.delivery_id)) throw bad;
   if (!(data.expires_at === null || data.expires_at === undefined
     || typeof data.expires_at === 'number' || typeof data.expires_at === 'string')) throw bad;
-  if (!(data.source === null || data.source === undefined || record(data.source))) throw bad;
+  const sources = workSources(data.sources, data.source, projectId);
+  if (!sources) throw bad;
   if (!Array.isArray(data.events) || !data.events.every(record)) throw bad;
   return {
     project_id: data.project_id,
@@ -280,7 +298,7 @@ export async function readWorkDetail(
     holder_id: (data.holder_id ?? null) as string | null,
     expires_at: (data.expires_at ?? null) as number | string | null,
     delivery_id: (data.delivery_id ?? null) as string | null,
-    source: (data.source ?? null) as Record<string, unknown> | null,
+    sources,
     events: data.events as Array<Record<string, unknown>>,
   };
 }

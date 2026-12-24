@@ -317,3 +317,105 @@ describe('public read-only project browsing (#878)', () => {
     expect(await screen.findByRole('button', { name: /重试/ })).toBeInTheDocument();
   });
 });
+
+describe('research workbench refresh and delivery provenance', () => {
+  it('keeps the original draft and bench through a bind, failed revalidation and retry, but clears on 403', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('lin') };
+    const lean = { ...bench, bench_id: 'lean', manifest: { work_kinds: { theorem: {} } } };
+    let benches: Array<typeof bench | typeof lean> = [lean];
+    let status = 200;
+    mockHost(projectsRoutes({
+      '/api/health': { body: plannerHealth },
+      'GET /api/v4/projects/sample': () => status === 200
+        ? { body: { ...publicProject, owner_id: 'lin', benches } }
+        : { status, body: { error: 'host_maintenance' } },
+      'PUT /api/v4/projects/sample/benches/parity-725': () => {
+        benches = [bench, lean];
+        return { body: bench };
+      },
+    }));
+    renderAt('/projects/sample');
+    fireEvent.click(await screen.findByText('发布实验工单'));
+    const spec = '{"statement":"theorem demo : True"}';
+    fireEvent.change(screen.getByLabelText('工单 ID'), { target: { value: 'work-25' } });
+    fireEvent.change(screen.getByLabelText('工单标题'), { target: { value: '原工单' } });
+    fireEvent.change(screen.getByLabelText(/工单规格/), { target: { value: spec } });
+    fireEvent.click(screen.getByText('绑定 parity-725 v0.1.0'));
+    await screen.findByText('暂停 parity-725');
+    expect(screen.getByLabelText('目标研究台')).toHaveValue('lean');
+    status = 503;
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByText(/项目刷新失败/);
+    expect(screen.getByText('提交工单')).toBeDisabled();
+    expect(screen.getByLabelText('工单标题')).toHaveValue('原工单');
+    status = 200;
+    fireEvent.click(screen.getByText('重新读取'));
+    await waitFor(() => expect(screen.getByText('提交工单')).toBeEnabled());
+    expect(screen.getByLabelText('工单 ID')).toHaveValue('work-25');
+    expect(screen.getByLabelText(/工单规格/)).toHaveValue(spec);
+    expect(screen.getByLabelText('目标研究台')).toHaveValue('lean');
+    status = 403;
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByText('当前身份无权访问');
+    expect(screen.queryByDisplayValue('原工单')).toBeNull();
+    status = 503;
+    fireEvent.click(screen.getByText('重新读取'));
+    await screen.findByText('项目服务暂不可用');
+    expect(screen.queryByText('规划者操作')).toBeNull();
+  });
+
+  it('preserves a valid, bounded request ID on claim, retry and reopening a long work ID', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('bob') };
+    const id = 'w'.repeat(128);
+    const path = '/api/v4/projects/sample/work/' + id;
+    let claimed = false;
+    const { calls } = mockHost(projectsRoutes({
+      '/api/health': { body: proverHealth },
+      ['GET ' + path]: () => ({ body: {
+        ...workDetail, work_id: id, status: claimed ? 'LEASED' : 'OPEN',
+        holder_id: claimed ? 'bob' : null, lease_epoch: claimed ? 7 : 0,
+      } }),
+      ['POST ' + path + '/claim']: () => {
+        claimed = true;
+        return { body: { work_version: 1, lease_epoch: 7, holder_id: 'bob' } };
+      },
+      ['POST ' + path + '/deliveries']: { status: 409, body: { error: 'retry_delivery' } },
+    }));
+    const view = renderAt('/projects/sample/work/' + id);
+    fireEvent.click(await screen.findByText('认领工单'));
+    const req = await screen.findByLabelText<HTMLInputElement>(/幂等请求 ID/);
+    const first = req.value;
+    expect(first).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+    fireEvent.change(screen.getByLabelText(/报告正文/), {
+      target: { value: JSON.stringify({ config_sha256: 'a'.repeat(64) }) },
+    });
+    fireEvent.click(screen.getByText('提交交付'));
+    await screen.findByText('retry_delivery');
+    fireEvent.click(screen.getByText('提交交付'));
+    await screen.findByText('retry_delivery');
+    expect(calls.filter(c => c.path === path + '/deliveries').map(c => c.body))
+      .toEqual([expect.objectContaining({ request_id: first }), expect.objectContaining({ request_id: first })]);
+    view.unmount();
+    renderAt('/projects/sample/work/' + id);
+    expect(await screen.findByLabelText(/幂等请求 ID/)).toHaveValue(first);
+  });
+
+  it.each([false, true])('shows every source exactly once, including legacy aliases (multi=%s)', async (multi) => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: anonymousBootstrap };
+    const source = { ...delivery, review_status: 'accepted', reviewer_id: 'lin' };
+    const second = { ...source, delivery_id: 'delivery-02', version: 3, reviewer_id: 'eve' };
+    mockHost(projectsRoutes({
+      'GET /api/v4/projects/sample/work/probe-01': {
+        body: { ...workDetail, source, ...(multi ? { sources: [source, second] } : {}) },
+      },
+    }));
+    renderAt('/projects/sample/work/probe-01');
+    const sources = within(await screen.findByRole('region', { name: '来源交付' }));
+    expect(sources.getAllByRole('link')).toHaveLength(multi ? 2 : 1);
+    expect(sources.getByRole('link', { name: 'delivery-01' })).toHaveAttribute('href', '/projects/sample/deliveries/delivery-01');
+    if (multi) {
+      expect(sources.getByRole('link', { name: 'delivery-02' })).toHaveAttribute('href', '/projects/sample/deliveries/delivery-02');
+      expect(sources.getByText(/复核者 eve/)).toBeInTheDocument();
+    }
+  });
+});

@@ -257,11 +257,19 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
   const session = useSession();
   const [refreshToken, setRefreshToken] = useState(0);
   const parityLab = isParityLabProject(projectId);
-  const query = useQuery<ProjectDetail>({
-    key: JSON.stringify(['project-detail', projectId, credentialKey(session), refreshToken]),
+  const query = useQuery<ProjectDetail | null>({
+    key: JSON.stringify(['project-detail', projectId, credentialKey(session)]),
     fetcher: (signal) => readProjectDetail(session.client, signal, projectId),
   });
   const project = query.data;
+  // Refresh in place, but discard the last good response on access loss.
+  // A later network error must never bring a denied project back on screen.
+  const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
+  const stale = Boolean(project && query.error && !denied);
+  const { mutate } = query;
+  useEffect(() => {
+    if (denied && project) mutate(null);
+  }, [denied, project, mutate]);
   const isParityNotFound = parityLab && query.error instanceof ApiError && query.error.status === 404;
   const hasParityBench = project?.benches.some((bench) => bench.bench_id === PARITY_LAB_BENCH_ID) ?? false;
 
@@ -274,6 +282,7 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
   }, [parityLab, project]);
 
   const reloadAll = () => {
+    query.refresh();
     setRefreshToken((count) => count + 1);
   };
 
@@ -294,14 +303,20 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
           onRecheck={query.refresh}
           rechecking={query.loading}
         />
-      ) : query.error ? (
+      ) : query.error && !stale ? (
         <Failure error={query.error} retry={query.refresh} busy={query.loading} />
       ) : !project ? (
         <p role="status">正在读取项目目录…</p>
       ) : (
         <div className="stack" data-gap="md">
+          {stale && query.error ? (
+            <div className="stack">
+              <p>项目刷新失败，以下为上次读取的数据。已保留草稿，请重新读取后再发布。</p>
+              <Failure error={query.error} retry={query.refresh} busy={query.loading} />
+            </div>
+          ) : null}
           {parityLab ? <ParityLabOverviewBanner /> : null}
-          {parityLab && !hasParityBench ? (
+          {parityLab && !hasParityBench && !stale ? (
             <ParityLabLauncher
               mode="missing-bench"
               ownerId={project.owner_id}
@@ -341,12 +356,12 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
               </p>
             ) : null}
           </article>
-          <ProjectBenchAndWorkControls project={project} onMutated={reloadAll} />
+          <ProjectBenchAndWorkControls project={project} onMutated={reloadAll} stale={stale} />
           {canUseMemberControls(session) ? (
             <MemberQueues projectId={project.project_id} refreshToken={refreshToken} />
           ) : null}
           <ProjectBrowser projectId={project.project_id} refreshToken={refreshToken} />
-          {parityLab ? <ProjectKnowledgePanel projectId={project.project_id} /> : null}
+          {parityLab ? <ProjectKnowledgePanel projectId={project.project_id} stale={stale} /> : null}
           {parityLab || hasParityBench ? <ParityLabCliGuide projectId={project.project_id} /> : null}
         </div>
       )}

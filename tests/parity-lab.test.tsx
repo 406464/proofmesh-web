@@ -418,3 +418,54 @@ describe('Parity-Lab 1218 workbench (#162)', () => {
     await waitFor(() => expect(screen.getAllByText('已通过').length).toBeGreaterThan(0));
   });
 });
+
+it('paginates knowledge within a search, resets cursors and reads a saved ID outside the page', async () => {
+  window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('ada') };
+  const base = '/api/v4/projects/' + PARITY_LAB_PROJECT_ID;
+  const path = base + '/knowledge';
+  const item = {
+    project_id: PARITY_LAB_PROJECT_ID, entry_id: 'note020', title: '记录', kind: 'barrier_note',
+    tags: [], metadata: {}, created_by: 'ada', created_at: 1797000100, content_preview: 'baseline',
+  };
+  const next = { ...item, entry_id: 'note021' };
+  const page = { body: { items: [item], next_after: 'note020' } };
+  const { calls } = mockHost({
+    '/api/health': { body: { ok: true, role: 'planner', roles: ['planner'], member_id: 'ada' } },
+    [base]: { body: {
+      project_id: PARITY_LAB_PROJECT_ID, title: PARITY_LAB_TITLE, owner_id: 'ada', visibility: 'public',
+      benches: [{ bench_id: PARITY_LAB_BENCH_ID, enabled: true, manifest_version: '0.1.0' }],
+    } },
+    [path + '?limit=20']: page,
+    [path + '?q=baseline&limit=20']: page,
+    [path + '?q=baseline&limit=20&after=note020']: { body: { items: [next], next_after: null } },
+    [path + '/note021']: { body: { ...next, content: 'baseline 全文' } },
+    ['POST ' + path]: { body: next },
+  });
+  renderAt('/projects/' + PARITY_LAB_PROJECT_ID);
+  const k = within(await screen.findByRole('region', { name: '项目知识库' }));
+  await k.findByText('note020');
+  fireEvent.click(k.getByText('记录知识条目'));
+  for (const [label, value] of [['条目 ID', 'note021'], ['标题', '记录'], ['正文', 'baseline 全文']]) {
+    fireEvent.change(k.getByLabelText(label), { target: { value } });
+  }
+  fireEvent.click(k.getByText('保存知识条目'));
+  fireEvent.click(await k.findByText('查看已保存条目'));
+  await k.findByText('baseline 全文');
+  fireEvent.change(k.getByLabelText('检索知识库关键词'), { target: { value: 'baseline' } });
+  fireEvent.click(k.getByText('检索'));
+  fireEvent.click(await k.findByText('下一页'));
+  await k.findByText('note021');
+  expect(k.getByText('下一页')).toBeDisabled();
+  expect(k.queryByText('baseline 全文')).toBeNull();
+  fireEvent.click(k.getByText('上一页'));
+  await k.findByText('note020');
+  fireEvent.click(k.getByText('下一页'));
+  await k.findByText('note021');
+  fireEvent.click(k.getByText('清空'));
+  await k.findByText('note020');
+  expect(k.getByText('上一页')).toBeDisabled();
+  expect(calls.filter(c => c.path.endsWith('?q=baseline&limit=20&after=note020'))).toHaveLength(2);
+  fireEvent.change(k.getByLabelText('检索知识库关键词'), { target: { value: 'note021' } });
+  fireEvent.click(k.getByText('按 ID 查看'));
+  await k.findByText('baseline 全文');
+});
