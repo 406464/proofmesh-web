@@ -1,7 +1,7 @@
 # ProofMesh Web
 
 ProofMesh 的独立浏览器前端：极简牛油果主题首页，完整覆盖集群监控、证明工作台、成员/Verifier 接入、个人中心与管理员控制台。
-React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Host 的 REST / MCP 接口（契约见 [`REPORT.md`](REPORT.md) §5）。
+React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Host 的 REST / MCP 接口，前端唯一 URL 出口是 [`src/api/endpoints.ts`](src/api/endpoints.ts)（类型见 `src/api/types.ts`，`tests/contract.test.ts` 守着这份边界）。[`REPORT.md`](REPORT.md) §5 是重构时的接口快照，不是现行清单。
 
 ## 页面与路由
 
@@ -14,9 +14,10 @@ React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Ho
 | `/projects`、`/projects/:projectId` | v4 研究项目：匿名访客与未绑定 GitHub 账号可直接只读浏览公开项目、工单与交付记录（`visibility` 徽章）；已绑定规划成员可在弹窗内新建项目并选择 `private`（默认）/ `public`；写操作仅限项目内具名成员 |
 | `/projects/:projectId/work/:workId`、`/projects/:projectId/deliveries/:deliveryId` | 公开工单详情（状态、规格、事件）与交付详情（报告原文、摘要、复核状态）；私有项目对非成员统一返回 404 |
 | `/workbench`、`/workbench/:taskId` | 证明工作台：任务目录与创建、证明树（视觉缩进封顶 4 级，兼容深度 ≥ 8 树）、节点详检与 6 项操控、合并证明、笔记与公告（Markdown/LaTeX 预览）、提案与策略、探索工单采纳、MCP 草稿验证、工具库检索 |
+| `/patrol` | 结果巡检（需 Host 开启 patrol 路由组）：按重要性排序的候选队列、摘要总览、人工复核结论与手动巡检 |
 | `/join`、`/join/form` | 接入指南：一键安装与制品校验、通过 v3 安装器和 GitHub 设备授权接入独立草稿 Verifier 节点、邀请码兑换（`#invite?code=`）、官方社群 |
-| `/auth/github/account`、`/account` | 个人中心（GitHub OAuth 落地 `#welcome` 与成员令牌双模式）：账号摘要、积分来源、并行 Agent 控制与撤销、设备撤销、旧令牌防回显绑定与邀请加入 |
-| `/admin` | 管理员控制台（`?tab=overview\|access\|config\|verifiers\|github\|goldbach`，具名管理员和 Host 管理令牌可见）：运维与维护模式、邀请/令牌治理、公告与乐观锁配置、验证节点健康与冷静期、GitHub 团队审批、Goldbach 同步目录 |
+| `/auth/github/account`、`/account`、`/account/tokens` | 个人中心（GitHub OAuth 落地 `#welcome` 与成员令牌双模式）：账号摘要、积分来源、并行 Agent 控制与撤销、设备撤销、旧令牌防回显绑定与邀请加入；`/account/tokens` 是个人访问令牌的签发与吊销页 |
+| `/admin` | 管理员控制台（`?tab=overview\|access\|config\|verifiers\|github\|goldbach\|attribution`，具名管理员和 Host 管理令牌可见）：运维与维护模式、邀请/令牌治理、公告与乐观锁配置、验证节点健康与冷静期、GitHub 团队审批、Goldbach 同步目录、节点归属更正 |
 
 旧链接自动兼容：`/live`、`/status`、`/#live…` → `/monitor`；`/tasks`、`/tasks/:taskId`、`/#workbench…` → `/workbench`；`/#invite…` → `/join#invite…`（读取邀请码后从地址栏移除 `code`）；`/#admin` → `/admin`；其余未知路径回到首页。除首页外各业务页均按 `React.lazy` 分包懒加载。
 
@@ -62,7 +63,7 @@ v4 项目：`sample` 为公开项目（匿名与未绑定会话只读可见，�
 npm run typecheck                     # tsc -b --pretty false（含 noUnusedLocals/Parameters）
 npm run build                         # tsc -b && vite build → dist/
 node scripts/check_base_bootstrap.mjs # 校验非根路径 --base 下的 bootstrap 与静态资源重写（路由/链接同样按 BASE_URL 适配）
-npm test                              # vitest：15 个测试文件，覆盖全部页面、路由、UI 原语与部署契约
+npm test                              # vitest：按 vite.config.ts 的 test.include 收集 tests/**/*.test.{ts,tsx}
 npm run test:api                      # node --test：mock 后端全量多角色 API 契约测试
 ```
 
@@ -101,7 +102,7 @@ MIT（见 `LICENSE`）。GitHub 图标来自 GitHub Octicons（MIT）。
 
 ### 同域设备安装器
 
-预发与正式部署将固定版本的客户端打包到 Web 发布目录的 `client/v3/`。预发沿用已发布 DEV 版本的 Verifier 镜像编号。菜单 4 要求同域部署 ProofMesh-Verifier 的 pm-draft-server 和 deploy/pm-draft.nginx，普通节点只处理非正式草稿。请先上线支持 GitHub Device Flow 和根安装器跳转的 Engine，再切换静态站。
+预发与正式部署将固定版本的客户端打包到 Web 发布目录的 `client/v3/`。预发沿用已发布 DEV 版本的 Verifier 镜像编号。菜单 4 的验证节点要求站点已部署 ProofMesh-Verifier 的 `pm-verifier-server`（统一验证池，草稿验证也由它承载；旧的 `pm-draft-server` 已退役）；普通节点默认只接草稿，管理员授权后才承接正式 L1。请先上线支持 GitHub Device Flow 和根安装器跳转的 Engine，再切换静态站。
 
 Web 在安装器按站点改写、清单落盘并通过客户端检查后，运行 `node scripts/hosted_checksums.mjs dist/client/v3`。`install.sh`、`install.ps1` 和 `client-bundle.json` 各生成一份同名 `.sha256`，使用最终文件的原始字节。`client.pyz.sha256` 仍由客户端生成。校验文件均为单行小写十六进制摘要，独立于上游五件套的清单。
 

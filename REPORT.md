@@ -206,6 +206,8 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 
 ## 5. 后端 API 契约（前端完整复述）
 
+> **注（2026-12-25）：本节是重构时的接口快照**（当时 47 条 REST/MCP 端点），之后新增的巡检（`/api/patrol/*`）、站点公告（`/api/notices`、`/api/site-notices`）、v4 项目与交付（`/api/v4/projects*`）、研究收尾（`/api/research/*`）、管理端节点/设置/健康事件等接口没有回填。现行清单以 `src/api/endpoints.ts` 为准，类型看 `src/api/types.ts`；下方表格只用于理解当时的拆分。
+
 ### 5.1 通用约定
 
 - **基址**：同源（`''`）；可用 `window.__PROOFMESH_CONFIG__.api_base` 或 `VITE_API_BASE` 指定绝对地址。部署前缀由 `base_path`/`VITE_BASE_URL` 处理。
@@ -213,7 +215,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 - **读**：`GET` 支持弱 ETag；带 `If-None-Match` 收到 `304` 时复用缓存体。`GET` 有 **15s 超时**（轮询不能挂住界面）。
 - **写**：`POST`，JSON；**不设超时**（审批重拆、验证草稿可能跑几分钟），失败由 UI 解锁按钮。
 - **成功**：`2xx` + JSON；部分写操作返回 `{ok:true,…}` 或验证形状 `{ok:boolean, errors?:string[]}`（`ok:false` 视为失败并展示 `errors`）。
-- **失败**：非 2xx 返回 `{"error": string}`，可选 `reload_status`。前端映射：`401` 未登录/令牌失效 → “请输入有效的访问令牌以连接 Host”；`403` 越权 → “访问被拒绝…”；`404` 未找到；`429` 登录过频；`503` + `reload_status:"pending"` → “正在重载部署配置，等待当前请求结束。”。
+- **失败**：非 2xx 返回 `{"error": string}`，可选 `reload_status`。前端 `ApiError.message` 直接取 `error` 字段（没有就用 `HTTP <status>`），`status` / `reloadStatus` 留给页面自行判断（401/403 会清缓存并回到会话检查；`unavailable` 看 503；`reloadStatus === "pending"` 表示 Host 正在重载）；`errorMessage()` 兜底显示「操作失败，请重试」。
 - **轮询**：视图数据 15s；页面隐藏时暂停，重新可见时立即刷新；主机时钟 1s。
 - **MCP**：`POST /mcp`，JSON-RPC 2.0，`method:"tools/call"`。
 
