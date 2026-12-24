@@ -607,6 +607,7 @@ describe('monitor models & dispatch tab', () => {
               workers: [
                 {
                   worker_id: 'DESKTOP-SECRET-4569e074',
+                  display_name: '主验证节点',
                   status: 'ONLINE',
                   backend: 'lean',
                   member_id: 'secret-worker-erin',
@@ -625,6 +626,7 @@ describe('monitor models & dispatch tab', () => {
                 },
                 {
                   worker_id: 'worker-secret-02',
+                  display_name: '主验证节点',
                   status: 'STALE',
                   backend: 'lean',
                   active_jobs: 0,
@@ -638,6 +640,38 @@ describe('monitor models & dispatch tab', () => {
                     memory: { total_bytes: null },
                     container: { memory_max_bytes: null },
                   },
+                },
+                {
+                  worker_id: 'worker-empty-name',
+                  display_name: '   ',
+                  status: 'STALE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 1,
+                  jobs_completed: 0,
+                  jobs_failed: 0,
+                  trusted: false,
+                },
+                {
+                  worker_id: 'zzz-alpha-id',
+                  display_name: 'Alpha Node',
+                  status: 'ONLINE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 1,
+                  jobs_completed: 1,
+                  jobs_failed: 0,
+                  trusted: false,
+                },
+                {
+                  worker_id: 'a-unset-name',
+                  status: 'STALE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 1,
+                  jobs_completed: 0,
+                  jobs_failed: 0,
+                  trusted: false,
                 },
               ],
             },
@@ -658,6 +692,17 @@ describe('monitor models & dispatch tab', () => {
     expect(screen.queryByTestId('workbench-target')).not.toBeInTheDocument();
     expect(await screen.findByText('DESKTOP-SECRET-4569e074')).toBeInTheDocument();
     expect(screen.getByText('worker-secret-02')).toBeInTheDocument();
+    expect(screen.getAllByText('主验证节点')).toHaveLength(2);
+    const verifierTable = screen.getByRole('region', { name: '验证节点状态' });
+    fireEvent.click(within(verifierTable).getByRole('button', { name: /验证节点/ }));
+    const sortedRows = within(verifierTable).getAllByRole('row').slice(1);
+    const rowIndex = (needle: string) => sortedRows.findIndex((row) => row.textContent?.includes(needle));
+    const unsetNameIndex = rowIndex('a-unset-name');
+    const displayNameIndex = rowIndex('Alpha Node');
+    const emptyNameIndex = rowIndex('worker-empty-name');
+    expect(unsetNameIndex).toBeGreaterThanOrEqual(0);
+    expect(displayNameIndex).toBeGreaterThan(unsetNameIndex);
+    expect(emptyNameIndex).toBeGreaterThan(displayNameIndex);
     expect(screen.getByText('16 核 · 32 GiB 内存')).toBeInTheDocument();
     expect(screen.queryByText('验证节点 #1')).not.toBeInTheDocument();
     expect(screen.queryByText('验证节点 #2')).not.toBeInTheDocument();

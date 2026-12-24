@@ -516,9 +516,14 @@ function VerifierHealthSection({ snapshot }: { snapshot: LiveSnapshot | null }) 
     () => [
       {
         key: 'worker_id',
-        header: '节点 ID',
-        mono: true,
-        render: (row) => row.worker_id || '—',
+        header: '验证节点',
+        sortValue: (row) => row.display_name?.trim() || row.worker_id || '—',
+        render: (row) => (
+          <div>
+            <bdi dir="auto">{row.display_name?.trim() || row.worker_id || '—'}</bdi>
+            {row.display_name?.trim() ? <span className="admin-cell-sub">节点 ID <bdi dir="ltr">{row.worker_id || '—'}</bdi></span> : null}
+          </div>
+        ),
       },
       {
         key: 'status',

@@ -811,6 +811,7 @@ export interface WorkerHardwareFields {
 /** One verifier worker. Carries the raw `worker_id`: member/admin views only. */
 export interface PoolWorker extends WorkerHardwareFields {
   worker_id: string;
+  display_name?: string | null;
   status: string;
   backend?: string;
   member_id?: string | null;
@@ -1025,6 +1026,7 @@ export interface AdminWorker {
   cooldown_until?: UnixSeconds | null;
   cooldown_reason?: string | null;
   member_id?: string | null;
+  display_name?: string | null;
   advanced_admitted?: boolean | null;
   advanced_authorized?: boolean | null;
 }
