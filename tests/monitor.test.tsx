@@ -326,11 +326,11 @@ describe('monitor page', () => {
 
   it('keeps a visited tab mounted so its child query is not restarted on return', async () => {
     const host = mockHost(
-      anonymousHost(
+      authenticatedHost(
         { body: sampleSnapshot() },
         {
           '/api/models/tiers': { body: { tiers: { S: { models: ['gpt-6.2-astra'] } }, labels: { S: '前沿' } } },
-          '/api/leaderboard': { status: 401, body: { error: 'bearer token required' } },
+          '/api/leaderboard': { body: { members: [] } },
         },
       ),
     );
@@ -971,7 +971,7 @@ describe('monitor leaderboard tab', () => {
       });
   }
 
-  it('handles 401 from /api/leaderboard gracefully without crashing or leaking secret markers', async () => {
+  it('shows aggregates without requesting or displaying a protected member board anonymously', async () => {
     const snap = sampleSnapshot();
     (snap as Record<string, unknown>).leaderboards = {
       members: [{ member: 'secret-leader-dave' }],
@@ -980,23 +980,35 @@ describe('monitor leaderboard tab', () => {
       verifiers: [{ worker_id: 'DESKTOP-SECRET-4569e074', status: 'ONLINE' }],
     };
 
-    mockHost(
-      anonymousHost(
-        { body: snap },
-        {
-          '/api/leaderboard': { status: 401, body: { error: 'bearer token required' } },
-        },
-      ),
-    );
+    const { calls } = mockHost(anonymousHost({ body: snap }));
 
     const { container } = renderMonitorIsolated('/monitor?tab=leaderboard');
     expect(await screen.findByText('当前 Host 要求登录后查看贡献者排行榜。')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '前往接入页' })).toHaveAttribute('href', '/join');
-    expect(screen.getByText('gpt-6.2-astra')).toBeInTheDocument();
+    expect(await screen.findByText('gpt-6.2-astra')).toBeInTheDocument();
     expect(screen.getByText('codex')).toBeInTheDocument();
     expect(screen.getByText('2.59 亿')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/leaderboard')).toBe(false);
 
     for (const marker of SECRET_MARKERS) expect(container.innerHTML).not.toContain(marker);
+  });
+
+  it('requests the board when the Host explicitly allows tokenless access', async () => {
+    mockHost(anonymousHost({ body: sampleSnapshot() }, {
+      '/api/runtime': { body: { github_login: true, auth_required: false } },
+      '/api/leaderboard': { body: { members: [{ member: 'tokenless-member' }] } },
+    }));
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('tokenless-member')).toBeInTheDocument();
+  });
+
+  it('still handles a protected board refusing a connected caller', async () => {
+    const { calls } = mockHost(authenticatedHost({ body: sampleSnapshot() }, {
+      '/api/leaderboard': { status: 401, body: { error: 'bearer token required' } },
+    }));
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('当前 Host 要求登录后查看贡献者排行榜。')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/leaderboard')).toBe(true);
   });
 
   it('renders canonical leaderboard members, formula and efficiency tables when authorized', async () => {

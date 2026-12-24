@@ -239,9 +239,16 @@ describe('account page', () => {
     expect(await screen.findByText('管理员已核准绑定，成员 ID：bob')).toBeInTheDocument();
   });
 
-  it('offers GitHub sign-in when session is missing (Host 403)', async () => {
+  it('offers sign-in without posting an account command when there is no GitHub session', async () => {
+    const { calls } = mockHost(anonymousBootstrap);
+    renderAt('/account');
+    expect(await screen.findByRole('link', { name: '使用 GitHub 登录' })).toHaveAttribute('href', '/auth/github/start');
+    expect(calls.some((call) => call.path === '/auth/github/account')).toBe(false);
+  });
+
+  it('offers GitHub sign-in when an established session expires (Host 403)', async () => {
     mockHost({
-      ...anonymousBootstrap,
+      ...signedInBootstrap,
       'POST /auth/github/account': { status: 403, body: { error: 'GitHub session expired' } },
     });
     renderAt('/account');
@@ -251,7 +258,7 @@ describe('account page', () => {
 
   it('explains when GitHub login is disabled (Host 404) and allows token connection', async () => {
     mockHost({
-      ...anonymousBootstrap,
+      ...signedInBootstrap,
       'POST /auth/github/account': { status: 404, body: { error: 'GitHub login is disabled' } },
     });
     renderAt('/account');

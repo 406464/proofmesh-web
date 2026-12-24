@@ -14,7 +14,7 @@ import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
 import type { GithubAccount } from '@/api/types';
 import { useQuery } from '@/core/hooks';
-import { useSession } from '@/core/session';
+import { githubBindingState, useSession } from '@/core/session';
 import { useToast } from '@/components/ui';
 import { AccountSummaryCard } from '@/features/account/AccountSummaryCard';
 import { AgentsSection } from '@/features/account/AgentsSection';
@@ -52,10 +52,10 @@ export function AccountPage() {
      do not query the cookie-only GitHub account surface; the token identity
      panels below are the truthful view. Real GitHub sessions clear the token in
      SessionProvider.applyBootstrap before this page goes ready. */
-  const githubAccountEnabled = bootstrapReady && bootstrap.github_enabled && !token;
+  const githubAccountEnabled =
+    bootstrapReady && bootstrap.github_enabled && !token && githubBindingState(bootstrap) !== 'anonymous';
   const accountQuery = useQuery<GithubAccount>({
-    key: `github-account:${authEpoch}`,
-    enabled: githubAccountEnabled,
+    key: githubAccountEnabled ? `github-account:${authEpoch}` : null,
     fetcher: (signal) => commands.githubAccount(client, signal),
   });
 
@@ -128,6 +128,8 @@ export function AccountPage() {
         </>
       );
     }
+
+    if (!githubAccountEnabled) return <GithubSignInCard />;
 
     if (account) {
       const unbound = !account.member_id && !account.pending;

@@ -25,16 +25,19 @@ interface RankedMember extends CreditMember {
 }
 
 export function LeaderboardTab({ snapshot }: { snapshot: LiveSnapshot | null }) {
-  const { client, authEpoch, bootstrap } = useSession();
+  const { client, authEpoch, bootstrap, bootstrapReady, canOpenWorkbench } = useSession();
+  const canReadBoard = bootstrapReady && canOpenWorkbench;
   const githubUnbound = githubBindingState(bootstrap) === 'unbound';
 
   const leaderboardQuery = useQuery<Leaderboard>({
-    key: `monitor-leaderboard:${authEpoch}`,
+    key: canReadBoard ? `monitor-leaderboard:${authEpoch}` : null,
     fetcher: (signal) => reads.leaderboard(client, signal),
   });
 
-  const unauthorized = leaderboardQuery.error instanceof ApiError && leaderboardQuery.error.unauthorized;
-  const leaderboardLoading = leaderboardQuery.loading && !leaderboardQuery.data;
+  const unauthorized =
+    (bootstrapReady && !canReadBoard) ||
+    (leaderboardQuery.error instanceof ApiError && leaderboardQuery.error.unauthorized);
+  const leaderboardLoading = !bootstrapReady || (canReadBoard && !leaderboardQuery.data && !leaderboardQuery.error);
 
   const tokens = useMemo(() => {
     const snap = snapshot?.tokens;

@@ -866,13 +866,9 @@ function scheduleView() {
   return generation === 0 ? { generation: 0, mode: 'normal', task_id: null, deadline: null } : { generation, mode, task_id, deadline, body, starts_at, expires_at };
 }
 
-/* The live snapshot is always the anonymous/public shape for workers (no hardware keys,
- * HW-4 red line); task tags are stripped for anonymous and verifier-only viewers. */
-function clusterSnapshot(me) {
-  const publicView = !me || isVerifierOnly(me);
-  const tasks = STATE.tasks.map((task) => taskRow(task, { publicView }));
+function mockLeaderboardMembers() {
   const members = ['ada', 'bob', 'lin', 'vera', 'chen', 'dana', 'eli', 'fay', 'gus', 'hana', 'ivan', 'jo'];
-  const memberRows = members.map((member, index) => ({
+  return members.map((member, index) => ({
     online: index < 8,
     member,
     total_score: 320 - index * 17,
@@ -886,6 +882,14 @@ function clusterSnapshot(me) {
     research_self_reported_tokens: 120000 - index * 4200,
     self_reported_tokens: 2440000 - index * 90000,
   }));
+}
+
+/* The live snapshot is always the anonymous/public shape for workers (no hardware keys,
+ * HW-4 red line); task tags are stripped for anonymous and verifier-only viewers. */
+function clusterSnapshot(me) {
+  const publicView = !me || isVerifierOnly(me);
+  const tasks = STATE.tasks.map((task) => taskRow(task, { publicView }));
+  const memberRows = mockLeaderboardMembers();
   const workers = [
     { status: 'ONLINE', worker_id: 'worker-01', member_id: 'vera', backend: 'mock', worker_version: '3.0.0', update_available: false, trusted: true, only_own: false, active_jobs: 1, max_concurrency: 4, jobs_completed: 120, jobs_failed: 3, avg_compile_ms: 940, module_count: 3, l2_module_count: 2, cached_overlays: ['Mathlib.Tactic', 'ProofMesh.Shared'], cached_overlay_count: 3 },
     { status: 'ONLINE', worker_id: 'worker-02', member_id: 'chen', backend: 'lean', worker_version: '2.14.0', update_available: true, trusted: false, only_own: true, active_jobs: 0, max_concurrency: 2, jobs_completed: 41, jobs_failed: 6, avg_compile_ms: 2100, module_count: 1, l2_module_count: 1, cached_overlays: [], cached_overlay_count: 0 },
@@ -946,8 +950,8 @@ function clusterSnapshot(me) {
     runtime: { version: MOCK_VERSION, server_time: now(), host_started_at: HOST_STARTED_AT, backend: 'mock', verify_runs_total: 128, verify_runs_passed: 121, verify_pass_rate_pct: 94.5, total_compile_seconds: 4321, total_active_minutes: 5120 },
     tokens: { self_reported_input: 1840000, self_reported_output: 604000, self_reported_exploration: 124000, self_reported_total: 2568000 },
     leaderboards: {
-      members: memberRows,
-      verifiers: workers,
+      members: publicView ? [] : memberRows,
+      verifiers: publicView ? [] : workers,
       models,
       harnesses,
       scoring_formula: 'score = 4×verified_leaves + 2×accepted_decompositions + assisted_handoffs + 0.001×research_events',
@@ -1430,7 +1434,10 @@ function getLeaderboard(ctx) {
   return send(ctx, 200, {
     tasks_total: snapshot.outcomes.tasks_total,
     tasks_merged: snapshot.outcomes.tasks_merged,
-    members: snapshot.leaderboards.members,
+    // This dedicated route is authorized by requireTasksRead, which explicitly
+    // permits anonymous reads in MOCK_TOKENLESS_WORKBENCH mode. Do not derive
+    // its rows from the public snapshot: clusterSnapshot(null) must stay scrubbed.
+    members: ctx.me ? snapshot.leaderboards.members : mockLeaderboardMembers(),
     totals: snapshot.tokens,
     scoring_formula: snapshot.leaderboards.scoring_formula,
   });
@@ -2020,9 +2027,10 @@ function getMerged(ctx) {
 function getCredits(ctx) {
   requireTasksRead(ctx);
   requireTask(ctx.params[0]);
-  const snapshot = clusterSnapshot(ctx.me);
+  // Credits are an explicit public attribution surface. Keep the public cluster
+  // snapshot's member redaction intact while returning the mock contributors here.
   return send(ctx, 200, {
-    members: snapshot.leaderboards.members.slice(0, 5),
+    members: mockLeaderboardMembers().slice(0, 5),
     attribution_markdown: '# 贡献鸣谢\n\n- ada · 17 个叶子\n- bob · 12 个叶子\n- lin · 9 个叶子',
   });
 }
