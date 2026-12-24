@@ -1,4 +1,11 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  NOTICE_LEVEL_LABEL,
+  noticeKey,
+  noticeLevel,
+  noticePath,
+} from '@/core/notices';
 import { CloseIcon } from './Modal';
 
 export interface SiteNotice {
@@ -7,27 +14,7 @@ export interface SiteNotice {
   level?: string;
 }
 
-type NoticeLevel = 'info' | 'warning' | 'critical';
-
 const DEFAULT_STORAGE_KEY = 'proofmesh_dismissed_notices';
-
-const LEVEL_LABEL: Record<NoticeLevel, string> = { info: '公告', warning: '注意', critical: '重要' };
-
-function noticeLevel(level: string | undefined): NoticeLevel {
-  switch ((level ?? '').toLowerCase()) {
-    case 'warning':
-    case 'warn':
-      return 'warning';
-    case 'critical':
-    case 'bad':
-    case 'error':
-      return 'critical';
-    default:
-      return 'info';
-  }
-}
-
-const noticeKey = (notice: SiteNotice) => (notice.id !== undefined ? `id:${notice.id}` : `body:${notice.body}`);
 
 function readDismissed(storageKey: string): string[] {
   try {
@@ -47,7 +34,8 @@ function writeDismissed(storageKey: string, keys: string[]) {
   }
 }
 
-/** Slim site-wide notice bars; each can be hidden for the rest of the browser session. */
+/** Slim single-line site-wide notice bars; each links to its `/notices/:id` page
+ *  and can be hidden for the rest of the browser session. */
 export function SiteNoticeBar({ notices, storageKey = DEFAULT_STORAGE_KEY }: { notices: SiteNotice[]; storageKey?: string }) {
   const [dismissed, setDismissed] = useState<string[]>(() => readDismissed(storageKey));
   const visible = notices.filter((notice) => notice.body.trim() && !dismissed.includes(noticeKey(notice)));
@@ -64,10 +52,15 @@ export function SiteNoticeBar({ notices, storageKey = DEFAULT_STORAGE_KEY }: { n
       {visible.map((notice) => {
         const key = noticeKey(notice);
         const level = noticeLevel(notice.level);
+        const label = NOTICE_LEVEL_LABEL[level];
+        const excerpt = notice.body.replace(/\s+/g, ' ').trim().slice(0, 40);
         return (
           <div key={key} className="notice-bar" data-level={level}>
-            <span className="notice-bar-level">{LEVEL_LABEL[level]}</span>
+            <span className="notice-bar-level">{label}</span>
             <p className="notice-bar-body">{notice.body}</p>
+            <Link className="notice-bar-more" to={noticePath(notice)} aria-label={`查看公告详情：${excerpt}`}>
+              查看
+            </Link>
             <button type="button" className="notice-bar-close" aria-label="暂时隐藏此公告" onClick={() => dismiss(key)}>
               <CloseIcon />
             </button>

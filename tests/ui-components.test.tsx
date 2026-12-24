@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useRef, useState } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   Badge,
@@ -15,6 +16,7 @@ import {
   useToast,
   type ConfirmOptions,
   type DataColumn,
+  type SiteNotice,
 } from '../src/components/ui';
 
 afterEach(() => {
@@ -514,12 +516,20 @@ describe('SiteNoticeBar', () => {
     { body: '验证节点异常', level: 'critical' },
   ];
 
+  function renderBar(list: SiteNotice[] = notices) {
+    return render(
+      <MemoryRouter>
+        <SiteNoticeBar notices={list} />
+      </MemoryRouter>,
+    );
+  }
+
   beforeEach(() => {
     sessionStorage.clear();
   });
 
   it('renders levelled notices as plain text in a labelled region', () => {
-    const { container } = render(<SiteNoticeBar notices={notices} />);
+    const { container } = renderBar();
     const region = screen.getByRole('region', { name: '站点公告' });
     const bars = region.querySelectorAll('.notice-bar');
     expect(Array.from(bars).map((bar) => bar.getAttribute('data-level'))).toEqual(['warning', 'info', 'critical']);
@@ -529,22 +539,27 @@ describe('SiteNoticeBar', () => {
   });
 
   it('maps legacy level names', () => {
-    render(
-      <SiteNoticeBar
-        notices={[
-          { id: 1, body: 'a', level: 'warn' },
-          { id: 2, body: 'b', level: 'bad' },
-          { id: 3, body: 'c', level: 'error' },
-          { id: 4, body: 'd' },
-        ]}
-      />,
-    );
+    renderBar([
+      { id: 1, body: 'a', level: 'warn' },
+      { id: 2, body: 'b', level: 'bad' },
+      { id: 3, body: 'c', level: 'error' },
+      { id: 4, body: 'd' },
+    ]);
     const levels = Array.from(document.querySelectorAll('.notice-bar')).map((bar) => bar.getAttribute('data-level'));
     expect(levels).toEqual(['warning', 'critical', 'critical', 'info']);
   });
 
+  it('links each collapsed row to its notice detail page', () => {
+    renderBar();
+    const links = screen.getAllByRole('link', { name: /查看公告详情/ });
+    expect(links).toHaveLength(3);
+    expect(links[0]).toHaveAttribute('href', '/notices/7');
+    expect(links[1]).toHaveAttribute('href', '/notices/n2');
+    expect(links[2]).toHaveAttribute('href', `/notices/${encodeURIComponent('body-验证节点异常')}`);
+  });
+
   it('hides a dismissed notice for the session', () => {
-    const { unmount } = render(<SiteNoticeBar notices={notices} />);
+    const { unmount } = renderBar();
     const buttons = screen.getAllByRole('button', { name: '暂时隐藏此公告' });
     expect(buttons).toHaveLength(3);
     fireEvent.click(buttons[0]);
@@ -552,16 +567,16 @@ describe('SiteNoticeBar', () => {
     expect(JSON.parse(sessionStorage.getItem('proofmesh_dismissed_notices') ?? '[]')).toEqual(['id:7']);
     unmount();
 
-    render(<SiteNoticeBar notices={notices} />);
+    renderBar();
     expect(screen.queryByText(/今晚 23:00 维护/)).toBeNull();
     expect(screen.getAllByRole('button', { name: '暂时隐藏此公告' })).toHaveLength(2);
   });
 
   it('renders nothing when every notice is hidden or empty', () => {
     sessionStorage.setItem('proofmesh_dismissed_notices', JSON.stringify(['id:7']));
-    const { container } = render(<SiteNoticeBar notices={[{ id: 7, body: 'x' }, { id: 8, body: '   ' }]} />);
+    const { container } = renderBar([{ id: 7, body: 'x' }, { id: 8, body: '   ' }]);
     expect(container).toBeEmptyDOMElement();
-    const { container: none } = render(<SiteNoticeBar notices={[]} />);
+    const { container: none } = renderBar([]);
     expect(none).toBeEmptyDOMElement();
   });
 
@@ -572,7 +587,7 @@ describe('SiteNoticeBar', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('denied');
     });
-    render(<SiteNoticeBar notices={notices} />);
+    renderBar();
     fireEvent.click(screen.getAllByRole('button', { name: '暂时隐藏此公告' })[1]);
     expect(screen.queryByText('<b>新版本</b> 已上线')).toBeNull();
     expect(screen.getAllByRole('button', { name: '暂时隐藏此公告' })).toHaveLength(2);

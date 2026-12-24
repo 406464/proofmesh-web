@@ -2,6 +2,8 @@
  *
  *   /                       landing page (lightweight eager entry)
  *   /monitor                cluster monitor (?tab=overview|tasks|models|leaderboard)
+ *   /notices                site notice index (newest first, linked from the nav)
+ *   /notices/:noticeId      site notice detail (linked from the nav index and the bar)
  *   /workbench              proof workbench directory
  *   /workbench/:taskId      proof workbench task detail
  *   /projects               research project entry (#725 1B)
@@ -54,6 +56,12 @@ const ProjectWorkbenchPage = lazy(() =>
 );
 const PatrolPage = lazy(() =>
   import('@/pages/PatrolPage').then((module) => ({ default: module.PatrolPage })),
+);
+const NoticePage = lazy(() =>
+  import('@/pages/NoticePage').then((module) => ({ default: module.NoticePage })),
+);
+const NoticesPage = lazy(() =>
+  import('@/pages/NoticesPage').then((module) => ({ default: module.NoticesPage })),
 );
 const JoinPage = lazy(() =>
   import('@/pages/JoinPage').then((module) => ({ default: module.JoinPage })),
@@ -199,6 +207,8 @@ export default function App() {
         <Route element={<SessionLayout />}>
           <Route index element={<Home />} />
           <Route path="monitor" element={<MonitorPage />} />
+          <Route path="notices" element={<NoticesPage />} />
+          <Route path="notices/:noticeId" element={<NoticePage />} />
         <Route path="workbench" element={<WorkbenchPage />} />
         <Route path="workbench/:taskId" element={<WorkbenchPage />} />
         <Route path="projects" element={<ProjectsPage />} />

@@ -10,6 +10,7 @@ React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Ho
 | `/` | 极简首页：项目说明、按系统切换的一键安装命令、QQ 社群、在线参与人数 |
 | `/welcome` | 公开新手指南，含角色、接入步骤、常见问题与文档。顶栏帮助在新标签页打开，首次提示可关闭。 |
 | `/monitor` | 集群监控（`?tab=overview\|tasks\|models\|leaderboard`）：集群总览、任务进度、模型分级与派发队列、排行榜与动态（公开态仅展示聚合脱敏数据） |
+| `/notices`、`/notices/:noticeId` | 站点公告：顶栏「公告」进入列表（按发布时间倒序，级别、摘要、时间），点行进详情（级别、正文、发布时间与生效/截止时间）；顶部公告栏同样单行折叠并可点「查看」直达详情 |
 | `/projects`、`/projects/:projectId` | v4 研究项目：匿名访客与未绑定 GitHub 账号可直接只读浏览公开项目、工单与交付记录（`visibility` 徽章）；已绑定规划成员可在弹窗内新建项目并选择 `private`（默认）/ `public`；写操作仅限项目内具名成员 |
 | `/projects/:projectId/work/:workId`、`/projects/:projectId/deliveries/:deliveryId` | 公开工单详情（状态、规格、事件）与交付详情（报告原文、摘要、复核状态）；私有项目对非成员统一返回 404 |
 | `/workbench`、`/workbench/:taskId` | 证明工作台：任务目录与创建、证明树（视觉缩进封顶 4 级，兼容深度 ≥ 8 树）、节点详检与 6 项操控、合并证明、笔记与公告（Markdown/LaTeX 预览）、提案与策略、探索工单采纳、MCP 草稿验证、工具库检索 |
