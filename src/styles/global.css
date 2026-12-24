@@ -629,6 +629,16 @@ main:focus {
   transition: border-color var(--speed) var(--ease);
 }
 
+.member-project-card h2,
+.member-project-card p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.member-project-card code {
+  overflow-wrap: anywhere;
+}
+
 /* Dark cards: one step brighter than the ground, with a crisp top edge so the
    foreground panels do not dissolve into the near-black page. */
 :root[data-theme='dark'] .card {
@@ -1071,6 +1081,17 @@ main:focus {
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* The runtime panel puts a version string beside duration metrics. Keep the
+   version in its own roomy column at desktop widths. */
+.runtime-stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 124px), 1fr));
+}
+
+.runtime-stats .stat:first-child .stat-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .stat-text {
@@ -2110,12 +2131,14 @@ main:focus {
 }
 
 .modal-title {
+  min-width: 0;
   margin: 0;
   color: var(--text);
   font-size: 17px;
   font-weight: 600;
   line-height: 1.45;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
 
 .modal-close {

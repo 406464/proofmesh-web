@@ -243,6 +243,8 @@
 }
 
 .account-work-chip {
+  min-width: 0;
+  max-width: 100%;
   padding: 2px 9px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -251,6 +253,7 @@
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 /* Parallel Prover controls & Agents table. */

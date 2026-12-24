@@ -475,6 +475,12 @@
   min-width: 0;
 }
 
+.activity-main .mono-text {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .activity-meta {
   display: inline-flex;
   flex-wrap: wrap;
