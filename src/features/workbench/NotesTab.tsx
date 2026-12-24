@@ -1,10 +1,11 @@
 /* Sub-tab 3: Task notes & planner broadcasts timeline + composer. */
 
+import { useBeforeUnload, useBlocker } from 'react-router-dom';
 import { useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult } from '@/api/endpoints';
 import type { TaskDetail, TaskNote } from '@/api/types';
-import { Badge, useToast } from '@/components/ui';
+import { Badge, Modal, useToast } from '@/components/ui';
 import { MarkdownBody, MarkdownEditor } from '@/components/MarkdownPreview';
 import type { QueryResult } from '@/core/hooks';
 import { useSession } from '@/core/session';
@@ -22,6 +23,27 @@ export interface NotesTabProps {
   onNotePosted: () => void;
 }
 
+// The note stays mounted across tabs. Only leaving this task discards it.
+function UnsavedNoteGuard() {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    currentLocation.pathname !== nextLocation.pathname);
+  useBeforeUnload((event) => {
+    event.preventDefault();
+    event.returnValue = '';
+  });
+  if (blocker.state !== 'blocked') return null;
+  return (
+    <Modal open size="sm" title="笔记尚未发布" onClose={blocker.reset} footer={
+      <>
+        <button className="button" onClick={blocker.reset}>留在任务</button>
+        <button className="button button-danger" onClick={blocker.proceed}>丢弃并离开</button>
+      </>
+    }>
+      <p>离开任务将丢弃未发布的笔记。</p>
+    </Modal>
+  );
+}
+
 export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProps) {
   const { client, connected, isPlanner, isAdmin, roles, rolesReady } = useSession();
   const toast = useToast();
@@ -37,6 +59,8 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
   const [editorRevision, setEditorRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
+
+  const dirty = Boolean(content || nodeId || kind !== 'proof_idea');
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -71,6 +95,7 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
       setContent('');
       setEditorRevision((value) => value + 1);
       setNodeId('');
+      setKind('proof_idea');
       toast.show('笔记已发布', { tone: 'success' });
       onNotePosted();
     } catch (caught) {
@@ -82,6 +107,7 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
 
   return (
     <div className="split" data-ratio="wide-start">
+      {dirty && <UnsavedNoteGuard />}
       <section className="card stack" aria-label="笔记与公告时间线">
         <div className="section-head">
           <h2>{data ? `时间线（${data.length}）` : '时间线'}</h2>

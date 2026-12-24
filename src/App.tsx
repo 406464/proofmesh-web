@@ -19,13 +19,14 @@
  * /#invite…, /#admin) redirect seamlessly to their canonical routes.
  */
 
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useState } from 'react';
 import {
-  BrowserRouter,
+  createBrowserRouter,
+  createRoutesFromElements,
+  RouterProvider,
   Navigate,
   Outlet,
   Route,
-  Routes,
   useLocation,
   useNavigate,
   useParams,
@@ -198,11 +199,9 @@ function SessionLayout() {
   );
 }
 
-export default function App() {
-  relocateBareAuthCallback();
-  return (
-    <BrowserRouter basename={basePath() || '/'} useTransitions={false}>
-      <Routes>
+function createAppRouter() {
+  return createBrowserRouter(createRoutesFromElements(
+      <>
         <Route path="welcome" element={<Suspense fallback={<PageFallback />}><WelcomePage /></Suspense>} />
         <Route element={<SessionLayout />}>
           <Route index element={<Home />} />
@@ -228,7 +227,17 @@ export default function App() {
           <Route path="status" element={<Navigate to="/monitor" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
-      </Routes>
-    </BrowserRouter>
-  );
+      </>
+  ), { basename: basePath() || '/' });
+}
+
+export default function App() {
+  const [router, setRouter] = useState<ReturnType<typeof createAppRouter> | null>(null);
+  useLayoutEffect(() => {
+    relocateBareAuthCallback();
+    const current = createAppRouter();
+    setRouter(current);
+    return () => current.dispose();
+  }, []);
+  return router && <RouterProvider router={router} useTransitions={false} />;
 }

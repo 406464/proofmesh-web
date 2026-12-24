@@ -17,7 +17,7 @@ import type { PatrolCandidate, PatrolDigest } from '@/api/types';
 import { Badge, useToast } from '@/components/ui';
 import { HealthRecoveryCard } from '@/components/HealthRecoveryCard';
 import { useQuery } from '@/core/hooks';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { githubBindingState, useSession } from '@/core/session';
 import { ReviewModal } from '@/features/patrol/ReviewModal';
 import {
@@ -51,10 +51,11 @@ export function clearPatrolCache() {
 }
 
 export function PatrolPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const session = useSession();
   const toast = useToast();
-  const [reviewFilter, setReviewFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const reviewFilter = searchParams.get('review') ?? '';
+  const statusFilter = searchParams.get('status') ?? '';
   const [reviewTarget, setReviewTarget] = useState<PatrolCandidate | null>(null);
   const [running, setRunning] = useState(false);
   // #99 review round 2: the Host answers 403 to verifier-only credentials on
@@ -72,6 +73,15 @@ export function PatrolPage() {
   useEffect(() => {
     document.title = '成果巡检 · ProofMesh';
   }, []);
+
+  const setFilters = (review: string, status: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (review) next.set('review', review);
+    else next.delete('review');
+    if (status) next.set('status', status);
+    else next.delete('status');
+    setSearchParams(next, { replace: true });
+  };
 
   const candidatesKey = canRead
     ? `patrol-candidates:${session.authEpoch}:${reviewFilter}:${statusFilter}`
@@ -225,6 +235,9 @@ export function PatrolPage() {
             当前 Host 未启用成果巡检路由组。在 Host 配置的路由列表中启用
             <code> patrol</code> 后重新加载本页面。
           </p>
+          <button type="button" className="button button-small" onClick={candidatesQuery.refresh} disabled={candidatesQuery.loading}>
+            重试读取队列
+          </button>
         </div>
       ) : (
         <>
@@ -240,7 +253,7 @@ export function PatrolPage() {
               <select
                 className="select"
                 value={reviewFilter}
-                onChange={(event) => setReviewFilter(event.target.value)}
+                onChange={(event) => setFilters(event.target.value, statusFilter)}
               >
                 <option value="">全部</option>
                 {DIGEST_ORDER.map((state) => (
@@ -255,7 +268,7 @@ export function PatrolPage() {
               <select
                 className="select"
                 value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value)}
+                onChange={(event) => setFilters(reviewFilter, event.target.value)}
               >
                 <option value="">全部</option>
                 {Object.keys(PATROL_STATUS_META).map((status) => (
@@ -268,9 +281,20 @@ export function PatrolPage() {
           </div>
 
           {candidatesQuery.error && !unavailable ? (
-            <p className="notice" role="alert">
+            <div className="notice" role="alert">
               队列加载失败：{errorMessage(candidatesQuery.error)}
-            </p>
+              <button type="button" className="button button-small" onClick={candidatesQuery.refresh} disabled={candidatesQuery.loading}>
+                {candidatesQuery.loading ? '重试中…' : '重试读取队列'}
+              </button>
+            </div>
+          ) : null}
+          {digestQuery.error && !unavailable ? (
+            <div className="notice" role="alert">
+              摘要加载失败：{errorMessage(digestQuery.error)}
+              <button type="button" className="button button-small" onClick={digestQuery.refresh} disabled={digestQuery.loading}>
+                {digestQuery.loading ? '重试中…' : '重试读取摘要'}
+              </button>
+            </div>
           ) : null}
 
           {candidatesPending ? (
@@ -285,7 +309,14 @@ export function PatrolPage() {
             !candidatesQuery.error &&
             !unavailable ? (
             <div className="card patrol-empty" role="status">
-              <p>暂无巡检候选。运行一次巡检或稍后再来。</p>
+              {reviewFilter || statusFilter ? (
+                <>
+                  <p>当前筛选条件下没有匹配的巡检候选。</p>
+                  <button type="button" className="button button-small" onClick={() => setFilters('', '')}>清空筛选</button>
+                </>
+              ) : (
+                <p>暂无巡检候选。{session.isPlanner ? '可以运行一次巡检或稍后再来。' : '稍后再来查看。'}</p>
+              )}
             </div>
           ) : (
             <ul className="patrol-list">
@@ -294,6 +325,7 @@ export function PatrolPage() {
                   key={`${candidate.task_id}:${candidate.node_id}`}
                   candidate={candidate}
                   canReview={session.isPlanner}
+                  returnTo={`/patrol?${searchParams.toString()}`}
                   onReview={() => setReviewTarget(candidate)}
                 />
               ))}
@@ -348,10 +380,12 @@ function PatrolDigestPanel({ digest }: { digest: PatrolDigest }) {
 function PatrolRow({
   candidate,
   canReview,
+  returnTo,
   onReview,
 }: {
   candidate: PatrolCandidate;
   canReview: boolean;
+  returnTo: string;
   onReview: () => void;
 }) {
   const status = patrolStatusInfo(candidate.status_class);
@@ -378,6 +412,9 @@ function PatrolRow({
         <span>首见 {formatPatrolTime(candidate.first_seen_at)}</span>
         <span>最近 {formatPatrolTime(candidate.last_seen_at)}</span>
         {candidate.depends_on.length > 0 ? <span>依赖 {candidate.depends_on.length} 项</span> : null}
+        <Link className="button button-small button-quiet" to={`/workbench/${encodeURIComponent(candidate.task_id)}?tab=tree${candidate.node_id ? `&node=${encodeURIComponent(candidate.node_id)}` : ''}&from=${encodeURIComponent(returnTo)}`}>
+          在工作台查看
+        </Link>
         {canReview ? (
           <button type="button" className="button button-small button-quiet" onClick={onReview}>
             记录审阅
