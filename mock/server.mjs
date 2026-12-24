@@ -1062,7 +1062,7 @@ function adminOverview(me) {
         { queue: 'agent', holder: 'lin', expires_at: now() + 600 },
       ],
     },
-    github: STATE.github,
+    github: { ...STATE.github, member_search: true, members: STATE.github.members.slice(0, 1000) },
   };
 }
 
@@ -2738,6 +2738,20 @@ function postGithub(ctx) {
   const body = ctx.body;
   const actor = me.member_id || 'admin';
   const action = body.action;
+  if (action === 'search') {
+    const { query, offset, github_id } = body;
+    if (typeof query !== 'string' || !Number.isSafeInteger(offset) || offset < 0) fail(400, 'invalid member search');
+    const needle = query.trim().toLowerCase();
+    const matches = STATE.github.members.filter((member) =>
+      (github_id === undefined || github_id === member.github_id) &&
+      [member.member_id, '@' + member.login, '#' + member.github_id].some((value) => value.toLowerCase().includes(needle)),
+    ).sort((a, b) => a.github_id - b.github_id);
+    return send(ctx, 200, {
+      members: matches.slice(offset, offset + 20),
+      total: matches.length,
+      admin_count: STATE.github.members.filter((member) => JSON.parse(member.roles).includes('admin')).length,
+    });
+  }
   if (action === 'approve' || action === 'reject') {
     const index = STATE.github.requests.findIndex((req) => req.github_id === body.github_id && String(req.request_id) === String(body.request_id));
     if (index < 0) fail(404, 'not found');

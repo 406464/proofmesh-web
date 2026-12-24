@@ -1042,7 +1042,14 @@ export interface GithubRequest extends GithubBinding {
   request_id?: string | number;
 }
 
+export interface GithubMemberPage {
+  members: GithubBinding[];
+  total: number;
+  admin_count: number;
+}
+
 export interface GithubReport {
+  member_search?: boolean;
   deadline?: UnixSeconds | null;
   requests: GithubRequest[];
   members: GithubBinding[];
