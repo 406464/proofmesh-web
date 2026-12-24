@@ -319,6 +319,57 @@ describe('public read-only project browsing (#878)', () => {
 });
 
 describe('research workbench refresh and delivery provenance', () => {
+  it('isolates work and knowledge drafts when a cookie changes member during a project outage', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('lin') };
+    const id = 'parity-lab-1218';
+    const path = '/api/v4/projects/' + id;
+    let member = 'lin';
+    let healthFailed = false;
+    let unavailable = false;
+    const { calls } = mockHost({
+      '/api/health': () => healthFailed
+        ? { status: 503, body: { error: 'health unavailable' } }
+        : { body: { ...plannerHealth, member_id: member } },
+      [path]: () => unavailable
+        ? { status: 503, body: { error: 'project unavailable' } }
+        : { body: { ...privateProject, project_id: id, benches: [bench] } },
+      [path + '/knowledge?limit=20']: { body: { items: [], next_after: null } },
+    });
+    renderAt('/projects/' + id);
+    fireEvent.click(await screen.findByText('发布实验工单'));
+    fireEvent.click(screen.getByText('记录知识条目'));
+    const drafts = [
+      ['工单 ID', 'lin-work'], ['工单标题', 'Lin 的草稿'], [/工单规格/, '{"statement":"private"}'],
+      ['条目 ID', 'lin-note'], ['标题', 'Lin 的条目'], ['正文', 'Lin 的正文'],
+    ] as const;
+    for (const [label, value] of drafts) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+    healthFailed = true;
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByText('身份校验失败');
+    expect(screen.getByLabelText('正文')).not.toBeVisible();
+    expect(screen.getByText('提交工单')).toBeDisabled();
+    expect(screen.getByText('保存知识条目')).toBeDisabled();
+    healthFailed = false;
+    fireEvent.click(screen.getByText('重试校验'));
+    await waitFor(() => expect(screen.getByText('提交工单')).toBeEnabled());
+    for (const [label, value] of drafts) expect(screen.getByLabelText(label)).toHaveValue(value);
+
+    member = 'mei';
+    unavailable = true;
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByText('项目服务暂不可用');
+    for (const [, value] of drafts) expect(screen.queryByDisplayValue(value)).toBeNull();
+    unavailable = false;
+    fireEvent.click(screen.getByText('重新读取'));
+    fireEvent.click(await screen.findByText('发布实验工单'));
+    fireEvent.click(screen.getByText('记录知识条目'));
+    for (const [label, value] of drafts) expect(screen.getByLabelText(label)).not.toHaveValue(value);
+    fireEvent.click(screen.getByText('提交工单'));
+    fireEvent.click(screen.getByText('保存知识条目'));
+    expect(calls.filter(({ method }) => method === 'POST')).toEqual([]);
+  });
+
   it('keeps the original draft and bench through a bind, failed revalidation and retry, but clears on 403', async () => {
     window.__PROOFMESH_CONFIG__ = { bootstrap: boundBootstrap('lin') };
     const lean = { ...bench, bench_id: 'lean', manifest: { work_kinds: { theorem: {} } } };

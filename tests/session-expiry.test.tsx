@@ -414,6 +414,30 @@ describe('session expiry clears credentials and loaded admin state', () => {
     expect(screen.queryByRole('tab', { name: '邀请与令牌' })).toBeNull();
   });
 
+  it('ignores an old 401 after health confirms a different member under the same GitHub bootstrap', async () => {
+    window.__PROOFMESH_CONFIG__ = { bootstrap: {
+      github_enabled: true, github_username: 'lin', github_bound: true, installer_origin: null,
+    } };
+    let member = 'lin';
+    let release!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname;
+      if (path === '/api/protected') return delayed;
+      if (path === '/api/health') return Response.json({ ok: true, role: 'planner', member_id: member });
+      return Response.json({}, { status: 404 });
+    }));
+    render(<SessionProvider><Probe /></SessionProvider>);
+    const probe = () => JSON.parse(screen.getByTestId('probe').textContent!);
+    await waitFor(() => expect(probe().memberId).toBe('lin'));
+    fireEvent.click(screen.getByRole('button', { name: 'probe-protected' }));
+    member = 'mei';
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(probe().memberId).toBe('mei'));
+    await act(async () => { release(Response.json({ error: 'expired' }, { status: 401 })); });
+    expect(probe()).toMatchObject({ connected: true, memberId: 'mei', githubBound: true });
+  });
+
   it('keeps the newly signed-in account when an older delayed protected 401 arrives', async () => {
     writeStoredToken('token-a');
     let resolveOldProtected!: (response: Response) => void;

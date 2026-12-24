@@ -449,6 +449,10 @@ it('paginates knowledge within a search, resets cursors and reads a saved ID out
     fireEvent.change(k.getByLabelText(label), { target: { value } });
   }
   fireEvent.click(k.getByText('保存知识条目'));
+  for (const label of ['条目 ID', '标题', '正文', /类型（kind）/, /标签（逗号/]) {
+    expect(k.getByLabelText(label)).toBeDisabled();
+  }
+  expect(k.getByText('收起表单')).toBeDisabled();
   fireEvent.click(await k.findByText('查看已保存条目'));
   await k.findByText('baseline 全文');
   fireEvent.change(k.getByLabelText('检索知识库关键词'), { target: { value: 'baseline' } });

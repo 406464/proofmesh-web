@@ -926,6 +926,7 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
             <button
               type="button"
               className="button button-small button-primary"
+              disabled={saving}
               onClick={() => {
                 setCreateOpen((open) => !open);
                 setSaveError(null);
@@ -1006,6 +1007,7 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
               <input
                 id="knowledge-id"
                 className="input"
+                disabled={saving}
                 value={entryId}
                 onChange={(event) => setEntryId(event.target.value)}
                 placeholder="例如 barrier-note-001"
@@ -1017,6 +1019,7 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
               <input
                 id="knowledge-kind"
                 className="input"
+                disabled={saving}
                 value={kind}
                 onChange={(event) => setKind(event.target.value)}
                 required
@@ -1027,6 +1030,7 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
               <input
                 id="knowledge-title"
                 className="input"
+                disabled={saving}
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 required
@@ -1037,6 +1041,7 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
               <input
                 id="knowledge-tags"
                 className="input"
+                disabled={saving}
                 value={tagsText}
                 onChange={(event) => setTagsText(event.target.value)}
               />
@@ -1047,6 +1052,7 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
             <textarea
               id="knowledge-content"
               className="input"
+              disabled={saving}
               rows={4}
               value={content}
               onChange={(event) => setContent(event.target.value)}

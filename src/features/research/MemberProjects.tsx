@@ -46,11 +46,12 @@ function canCreateProject(session: SessionValue): boolean {
   return canUseMemberControls(session) && session.isPlanner;
 }
 
-/** Remounts reads only on credential changes, never when /api/health fills in a member id. */
+/** Scope reads and in-memory drafts to the verified member as well as the credential. */
 function credentialKey(session: SessionValue): string {
   return JSON.stringify([
     session.authEpoch,
     session.connected,
+    session.memberId,
     session.bootstrap.github_bound,
     session.bootstrap.github_username,
   ]);
@@ -262,6 +263,20 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
     fetcher: (signal) => readProjectDetail(session.client, signal, projectId),
   });
   const project = query.data;
+  const identityUnverified = session.connected && (session.healthLoading || session.healthError !== null);
+  // Keep drafts mounted during a same-member retry. Only a tab return needs
+  // to conceal them while health is pending, not every foreground poll.
+  const [returning, setReturning] = useState(false);
+  useEffect(() => {
+    if (!session.connected) return;
+    const onVisible = () => { if (!document.hidden) setReturning(true); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [session.connected]);
+  useEffect(() => {
+    if (!session.healthLoading) setReturning(false);
+  }, [session.healthLoading, returning]);
+  const conceal = Boolean(session.healthError) || (returning && session.healthLoading);
   // Refresh in place, but discard the last good response on access loss.
   // A later network error must never bring a denied project back on screen.
   const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
@@ -296,6 +311,7 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
         </div>
       </div>
       <ProjectAccessNotice />
+      {session.healthError ? <HealthRecoveryCard /> : null}
       {isParityNotFound ? (
         <ParityLabLauncher
           mode="not-created"
@@ -308,7 +324,7 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
       ) : !project ? (
         <p role="status">正在读取项目目录…</p>
       ) : (
-        <div className="stack" data-gap="md">
+        <div className="stack" data-gap="md" style={conceal ? { visibility: 'hidden' } : undefined}>
           {stale && query.error ? (
             <div className="stack">
               <p>项目刷新失败，以下为上次读取的数据。已保留草稿，请重新读取后再发布。</p>
@@ -356,12 +372,12 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
               </p>
             ) : null}
           </article>
-          <ProjectBenchAndWorkControls project={project} onMutated={reloadAll} stale={stale} />
+          <ProjectBenchAndWorkControls project={project} onMutated={reloadAll} stale={stale || identityUnverified} />
           {canUseMemberControls(session) ? (
             <MemberQueues projectId={project.project_id} refreshToken={refreshToken} />
           ) : null}
           <ProjectBrowser projectId={project.project_id} refreshToken={refreshToken} />
-          {parityLab ? <ProjectKnowledgePanel projectId={project.project_id} stale={stale} /> : null}
+          {parityLab ? <ProjectKnowledgePanel projectId={project.project_id} stale={stale || identityUnverified} /> : null}
           {parityLab || hasParityBench ? <ParityLabCliGuide projectId={project.project_id} /> : null}
         </div>
       )}
