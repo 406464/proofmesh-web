@@ -84,6 +84,7 @@ import type {
   SubmitProjectDeliveryBody,
   SubmitProjectDeliveryResult,
   TaskCredits,
+  NodeDetail,
   TaskDetail,
   TaskListItem,
   TaskNotesResponse,
@@ -218,8 +219,9 @@ export const paths = {
   taskNotes: (taskId: string) => `${paths.task(taskId)}/notes`,
   taskExplorations: (taskId: string, params: { work_id?: string | number; since_id?: number; limit?: number } = {}) =>
     withQuery(`${paths.task(taskId)}/explorations`, params),
+  taskNode: (taskId: string, nodeId: string) => `${paths.task(taskId)}/nodes/${enc(nodeId)}`,
   taskNodeAction: (taskId: string, nodeId: string, action: NodeAction) =>
-    `${paths.task(taskId)}/nodes/${enc(nodeId)}/${action}`,
+    `${paths.taskNode(taskId, nodeId)}/${action}`,
   taskProposalReview: (taskId: string, proposalId: string) =>
     `${paths.task(taskId)}/proposals/${enc(proposalId)}/review`,
   taskProposals: (taskId: string, status?: string) =>
@@ -322,6 +324,8 @@ export const reads = {
     api.get<CloseoutDeliveryListResponse>(paths.researchCloseoutDeliveries(params), { signal }),
   task: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 1 }), { signal }),
+  taskNode: (api: Reader, taskId: string, nodeId: string, signal?: Signal) =>
+    api.get<NodeDetail>(paths.taskNode(taskId, nodeId), { signal, noCache: true }),
   taskSummary: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 0 }), { signal }),
   taskMerged: (api: Reader, taskId: string, signal?: Signal) =>

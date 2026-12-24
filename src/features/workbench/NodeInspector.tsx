@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import { errorMessage } from '@/api/client';
-import { commands } from '@/api/endpoints';
+import { useQuery } from '@/core/hooks';
+import { commands, reads } from '@/api/endpoints';
 import type { CountCounterexample, Solvability } from '@/api/types';
 import { CopyButton } from '@/components/CopyButton';
 import { MarkdownBody } from '@/components/MarkdownPreview';
@@ -20,7 +21,7 @@ import {
   checkLabel,
   counterexampleDispositionMeta,
   difficultyLabel,
-  extractVerifiedProof,
+  downloadLeanFile,
   formatLeaseRemaining,
   nodeStatusMeta,
   pauseCategoryLabel,
@@ -35,6 +36,7 @@ const HYPOTHESIS_LABELS: Record<string, string> = {
 
 export interface NodeInspectorProps {
   taskId: string;
+  taskUpdatedAt: number;
   item: FlatTreeNode | null;
   solvability?: Solvability | null;
   solvabilityTags?: string[] | null;
@@ -48,6 +50,7 @@ export interface NodeInspectorProps {
 
 export function NodeInspector({
   taskId,
+  taskUpdatedAt,
   item,
   solvability,
   solvabilityTags,
@@ -58,11 +61,27 @@ export function NodeInspector({
   onOpenDraft,
   onMutated,
 }: NodeInspectorProps) {
-  const { client } = useSession();
+  const { client, authEpoch } = useSession();
+  const selected = item?.node;
+  const detail = useQuery({
+    key: selected ? JSON.stringify([authEpoch, taskId, taskUpdatedAt, selected.node_id, selected.version, selected.status]) : null,
+    fetcher: async (signal) => {
+      const current = await reads.taskNode(client, taskId, selected!.node_id, signal);
+      if (current.task_id !== taskId || current.node_id !== selected!.node_id ||
+          current.version !== selected!.version || !Number.isInteger(current.version) ||
+          typeof current.planner_guidance !== 'string' ||
+          !Array.isArray(current.imports) || !current.imports.every((name) => typeof name === 'string') ||
+          (current.verified_body != null && typeof current.verified_body !== 'string') ||
+          (current.verified_helpers != null && typeof current.verified_helpers !== 'string')) {
+        throw new Error('节点详情不完整或版本已变化，请刷新任务。');
+      }
+      return current;
+    },
+  });
   const confirm = useConfirm();
   const toast = useToast();
 
-  const [guidanceOpen, setGuidanceOpen] = useState(false);
+  const [editing, setEditing] = useState<typeof detail.data>(null);
   const [routingOpen, setRoutingOpen] = useState(false);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [replanOpen, setReplanOpen] = useState(false);
@@ -77,9 +96,16 @@ export function NodeInspector({
     );
   }
 
-  const { node, depth, overflowDepth } = item;
+  const { depth, overflowDepth } = item;
+  const current = detail.error ? null : detail.data;
+  const node = current ? { ...item.node, pause_reason: current.pause_reason, pause_category: current.pause_category } : item.node;
   const status = nodeStatusMeta(node.status);
-  const verifiedProof = extractVerifiedProof(node);
+  const verified = node.status === 'VERIFIED' && current?.status === 'VERIFIED' ? current : null;
+  const fragment = verified?.verified_body ? [
+    verified.imports.map((name) => `import ${name}`).join('\n'),
+    verified.verified_helpers,
+    verified.verified_body,
+  ].filter(Boolean).join('\n\n') : null;
   const tags = solvability?.tags?.length ? solvability.tags : solvabilityTags ?? [];
   const canReplanStatus = ['OPEN', 'LEASED', 'NEEDS_REPLAN', 'DECOMPOSED'].includes(node.status);
   const nowMs = Date.now();
@@ -152,7 +178,7 @@ export function NodeInspector({
         {node.dispatch_paused ? (
           <div className="wb-callout wb-callout-warn" role="status">
             <strong>派发已暂停 · {pauseCategoryLabel(node.pause_category)}</strong>
-            <p>{node.pause_reason || '未填写暂停原因'}</p>
+            <p>{node.pause_reason || (current ? '未填写暂停原因' : '暂停原因尚未读取')}</p>
           </div>
         ) : null}
 
@@ -251,8 +277,13 @@ export function NodeInspector({
             <h4>权威数学指引</h4>
             <Badge tone="flesh">Planner 权威</Badge>
           </div>
-          {node.planner_guidance ? (
-            <MarkdownBody source={node.planner_guidance} className="wb-guidance-box" />
+          {detail.error ? (
+            <div role="alert">
+              节点详情读取失败。{errorMessage(detail.error)}
+              <button type="button" className="button button-small" onClick={onMutated}>重试读取</button>
+            </div>
+          ) : !current ? <p className="hint">正在读取节点详情…</p> : current.planner_guidance ? (
+            <MarkdownBody source={current.planner_guidance} className="wb-guidance-box" />
           ) : (
             <p className="hint">暂无 Planner 数学指引。</p>
           )}
@@ -265,8 +296,8 @@ export function NodeInspector({
               <h4>Planner 管理操作</h4>
             </div>
             <div className="cluster">
-              <button type="button" className="button button-small" onClick={() => setGuidanceOpen(true)}>
-                {node.planner_guidance ? '编辑/清除指引' : '设置数学指引'}
+              <button type="button" className="button button-small" disabled={!current || detail.loading} onClick={() => setEditing(current)}>
+                {!current ? '编辑数学指引' : current.planner_guidance ? '编辑/清除指引' : '设置数学指引'}
               </button>
               <button type="button" className="button button-small" onClick={() => setRoutingOpen(true)}>
                 调整路由档位
@@ -300,12 +331,15 @@ export function NodeInspector({
           <LeanCode code={node.statement || ''} title={`${node.node_id} · 冻结命题`} maxHeight={260} />
         </section>
 
-        {/* Verified proof code if attached */}
-        {verifiedProof ? (
+        {verified && (fragment ? (
           <section className="wb-section" aria-label="已验证证明代码">
-            <LeanCode code={verifiedProof} title={`${node.node_id} · 已验证证明`} maxHeight={280} />
+            <LeanCode code={fragment} title="已验证证明片段" maxHeight={280} />
+            <p className="hint">按顺序导出已保存的导入、辅助引理和证明体。片段依赖任务上下文，不能代替合并证明。</p>
+            <button type="button" className="button button-small" onClick={() => downloadLeanFile(`${node.node_id}.lean`, fragment)}>
+              下载证明片段 (.lean)
+            </button>
           </section>
-        ) : null}
+        ) : <p className="hint">此节点未保存证明体。</p>)}
 
         {/* Hypothesis changes */}
         {node.hypothesis_changes?.length ? (
@@ -402,11 +436,11 @@ export function NodeInspector({
 
       {/* Action modals */}
       <GuidanceModal
-        open={guidanceOpen}
+        open={editing?.node_id === node.node_id && editing.task_id === taskId}
         taskId={taskId}
-        node={node}
-        onClose={() => setGuidanceOpen(false)}
-        onSaved={onMutated}
+        node={editing}
+        onClose={() => setEditing(null)}
+        onSaved={detail.refresh}
       />
       <RoutingModal
         open={routingOpen}

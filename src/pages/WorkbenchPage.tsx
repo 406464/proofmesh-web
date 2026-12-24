@@ -388,6 +388,8 @@ export function WorkbenchPage() {
                   <Suspense fallback={<TabFallback label="正在加载工作台页签…" />}>
                     {activeTab === 'tree' ? (
                       <ProofTreeTab
+                        key={session.authEpoch}
+                        taskUpdatedAt={taskQuery.updatedAt}
                         task={task}
                         selectedNodeId={selectedNodeId}
                         onSelectNode={setSelectedNodeId}

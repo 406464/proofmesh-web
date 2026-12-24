@@ -7,22 +7,10 @@ import { CopyButton } from '@/components/CopyButton';
 import { Badge, LeanCode, useToast } from '@/components/ui';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
-import { taskStatusMeta } from './utils';
+import { downloadLeanFile, taskStatusMeta } from './utils';
 
 export interface MergedProofTabProps {
   task: TaskDetail;
-}
-
-function downloadLeanFile(filename: string, source: string): void {
-  const blob = new Blob([source], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 }
 
 export function MergedProofTab({ task }: MergedProofTabProps) {
