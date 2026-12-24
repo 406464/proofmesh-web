@@ -43,9 +43,18 @@ export function QuickStartSection({ channel, bundleQuery, v3, canInstallVerifier
   const baseId = useId();
 
   const [selected, setSelected] = useState(['prover']);
+  const [autoUpgrade, setAutoUpgrade] = useState(false);
   const { scripts: origin, dev, external } = channel;
 
-  const command = bootstrapReady && origin ? installCommand(platform, origin) : null;
+  const canAutoUpgrade = canInstallVerifier && !dev;
+  const autoUpgradeEnabled = canAutoUpgrade && autoUpgrade;
+  const command = bootstrapReady && origin
+    ? installCommand(platform, origin, autoUpgradeEnabled ? { autoUpgrade: 'enable' } : undefined)
+    : null;
+  const promptAutoUpgrade = autoUpgradeEnabled && selected.includes('verifier');
+  const promptCommand = bootstrapReady && origin
+    ? installCommand(platform, origin, promptAutoUpgrade ? { autoUpgrade: 'enable' } : undefined)
+    : null;
   const current = PLATFORMS.find((item) => item.id === platform) ?? PLATFORMS[0];
   const bundle = extractBundleInfo(bundleQuery.data);
   const authorization = bootstrap.github_enabled
@@ -54,9 +63,12 @@ export function QuickStartSection({ channel, bundleQuery, v3, canInstallVerifier
   const manifestStatus = bundleQuery.error instanceof ApiError ? bundleQuery.error.status : null;
   const prompt = [
     `请帮我接入 ProofMesh，身份为 ${selected.join('+')}，使用 Host 返回的成员 ID。`,
-    `使用安装命令 ${command}。`,
+    `使用安装命令 ${promptCommand}。`,
     `由我本人${authorization}。Planner 需要管理员授权。`,
     selected.includes('verifier') ? '请先确认站点已启用独立草稿服务，检查 Docker 和 Compose v2（至少 2.17）。安装后核对 Lean 内存预算至少为 8 GiB，并确认草稿自检通过。' : '',
+    promptAutoUpgrade
+      ? '我已确认开启 Verifier 自动更新（受限 Watchtower 挂载 /var/run/docker.sock，仅每小时轮询更新本验证节点并配合 780s 排空）。'
+      : '',
     selected.some((role) => role !== 'verifier') ? '按安装器输出配置 MCP，保留现有服务。' : '仅选 Verifier 无需 MCP。',
     '请勿读取或输出令牌。验证连接后汇报结果，暂不领取任务。',
   ].join('');
@@ -151,10 +163,44 @@ export function QuickStartSection({ channel, bundleQuery, v3, canInstallVerifier
         </div>
       </div>
 
+      {canAutoUpgrade && (
+        <div className="auto-upgrade-box">
+          <label className="role-option" data-checked={autoUpgradeEnabled}>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-checked={autoUpgradeEnabled}
+              checked={autoUpgradeEnabled}
+              onChange={(event) => setAutoUpgrade(event.target.checked)}
+            />
+            <span className="role-option-body">
+              <span className="role-option-name">开启验证节点自动更新（可选 · Watchtower）</span>
+              <span className="role-option-desc">
+                默认使用固定版本手动升级。勾选后安装命令将附加{' '}
+                <code className="code-inline">{platform === 'windows' ? '-AutoUpgrade' : '--auto-upgrade'}</code>
+                ，跟踪官方稳定浮动标签 <code className="code-inline">participant-v3</code>。
+              </span>
+            </span>
+          </label>
+          {autoUpgradeEnabled && (
+            <p className="verifier-callout auto-upgrade-notice" role="note">
+              开启自动更新将额外启动受限的 Watchtower 容器并挂载{' '}
+              <code className="code-inline">/var/run/docker.sock</code>
+              （具备等同宿主机 root 级别的 Docker 容器管理权限）；仅按每小时轮询更新当前 Verifier 容器并配合{' '}
+              <strong>780s</strong> 优雅排空。随时可将启用参数{' '}
+              <code className="code-inline">{platform === 'windows' ? '-AutoUpgrade' : '--auto-upgrade'}</code>{' '}
+              替换为关闭参数{' '}
+              <code className="code-inline">{platform === 'windows' ? '-NoAutoUpgrade' : '--no-auto-upgrade'}</code>{' '}
+              关闭并切回固定版本（二者互斥，仅省略参数会保持已开启状态）。
+            </p>
+          )}
+        </div>
+      )}
+
       <p className="hint" style={{ marginTop: 14 }}>
         {current.hint}安装器会先校验客户端制品的 SHA-256。校验通过后，请{authorization}。
         {bootstrap.github_enabled && '安装器会自动保存凭据，无需复制个人令牌。'}
-        {platform === 'windows'
+        {platform === 'windows' && !autoUpgradeEnabled
           ? ' 若 PowerShell 拦截管道执行，可改用 & ([scriptblock]::Create((irm <脚本地址>)))。'
           : ''}
       </p>
