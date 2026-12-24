@@ -633,18 +633,19 @@ describe('itemized multi-role contract acceptance (#1)', () => {
     assert.equal((await post('/api/admin/github', { action: 'approve', github_id: 583231, request_id: 'req_7' }, 'dev-admin')).status, 200);
     assert.equal((await post('/api/admin/github', { action: 'start_migration' }, 'dev-admin')).status, 200);
     const overviewAfter = (await get('/api/admin/overview', 'dev-admin')).body;
-    const roles = ['prover', 'draft_verifier'];
-    await post('/api/admin/github', { action: 'roles', github_id: 583231, roles }, 'dev-admin');
-    const promote = { github_id: 583231, member_id: 'octo', expected_roles: roles };
+    // Host does not mount /api/admin/github/promote-verifier (route_matrix 404); mock matches it.
     const path = '/api/admin/github/promote-verifier';
-    assert.equal((await post(path, promote, 'dev-prover')).status, 403);
-    assert.deepEqual((await post(path, promote, 'dev-admin')).body, { promoted_devices: 0 });
-    assert.equal((await post(path, promote, 'dev-admin')).status, 409);
+    assert.equal((await post(path, { github_id: 583231 }, 'dev-prover')).status, 404);
+    assert.equal((await post(path, { github_id: 583231 }, 'dev-admin')).status, 404);
+
+    const roles = ['prover', 'trusted_verifier'];
+    assert.equal((await post('/api/admin/github', { action: 'roles', github_id: 583231, roles }, 'dev-prover')).status, 403);
+    await post('/api/admin/github', { action: 'roles', github_id: 583231, roles }, 'dev-admin');
     // Real Hosts expose no GET /api/admin/github; the report comes from the admin overview.
     assert.equal((await get('/api/admin/github', 'dev-admin')).status, 404);
     const report = (await get('/api/admin/overview', 'dev-admin')).body.github;
-    const promoted = report.members.find((item) => item.github_id === 583231);
-    assert.deepEqual(JSON.parse(promoted.roles), ['prover', 'trusted_verifier']);
+    const updated = report.members.find((item) => item.github_id === 583231);
+    assert.deepEqual(JSON.parse(updated.roles), ['prover', 'trusted_verifier']);
     assert.ok(overviewAfter.github.deadline > Math.floor(Date.now() / 1000));
     assert.ok(overviewAfter.github.members.some((item) => item.github_id === 583231));
   });

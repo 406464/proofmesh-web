@@ -1048,9 +1048,9 @@ export interface GithubReport {
   audit: Array<{ at: UnixSeconds; actor: string; action: string; github_id: number; member_id: string }>;
 }
 
-/** `POST /api/admin/github` — approve/reject a binding request, unbind, etc. */
+/** `POST /api/admin/github` — approve/reject binding requests, roles, remove, or start_migration. */
 export interface GithubAdminBody {
-  action: 'approve' | 'reject' | 'unbind' | 'set_roles' | string;
+  action: 'approve' | 'reject' | 'roles' | 'remove' | 'start_migration';
   github_id?: number;
   member_id?: string;
   roles?: string[];
