@@ -122,6 +122,24 @@ describe('join page — quick start & artifacts', () => {
     expect(await screen.findByText('当前 Host 未托管制品清单')).toBeInTheDocument();
     expect(screen.queryByText('v2.15.0')).not.toBeInTheDocument();
   });
+
+  it('distinguishes a transient client bundle failure from an unhosted manifest and retries it', async () => {
+    let attempts = 0;
+    mockHost(defaultHost({
+      '/client-bundle.json': () => {
+        attempts += 1;
+        return attempts === 1
+          ? { status: 503, body: { error: 'manifest store unavailable' } }
+          : { body: BUNDLE_MANIFEST };
+      },
+    }));
+
+    renderJoin('/join/form');
+    expect(await screen.findByText('制品清单暂不可用')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('v2.15.0')).toBeInTheDocument();
+    expect(attempts).toBe(2);
+  });
 });
 
 describe('join page — Verifier node onboarding', () => {
