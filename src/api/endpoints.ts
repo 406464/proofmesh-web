@@ -9,6 +9,7 @@
 import { apiBase } from './config';
 import type { LiveSnapshot } from './live';
 import type {
+  AdminNodeDetail,
   AdminOverview,
   AdminSettingsResponse,
   AdoptCandidateResult,
@@ -23,6 +24,8 @@ import type {
   ClaimProjectWorkResult,
   ClientBundleManifest,
   CommandResult,
+  ContributorCorrectionBody,
+  ContributorCorrectionResult,
   CooldownBody,
   CreateInviteBody,
   CreateInviteResult,
@@ -240,6 +243,8 @@ export const paths = {
 
   /* admin console */
   adminOverview: () => '/api/admin/overview',
+  adminNode: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}`,
+  adminNodeContributor: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}/contributor`,
   adminMaintenance: () => '/api/admin/maintenance',
   adminReload: () => '/api/admin/reload',
   adminInvites: () => '/api/admin/invites',
@@ -352,6 +357,8 @@ export const reads = {
 
   /* admin console */
   adminOverview: (api: Reader, signal?: Signal) => api.get<AdminOverview>(paths.adminOverview(), { signal }),
+  adminNode: (api: Reader, nodeId: string, signal?: Signal) =>
+    api.get<AdminNodeDetail>(paths.adminNode(nodeId), { signal, noCache: true }),
   invites: (api: Reader, signal?: Signal) => api.get<InviteRecord[]>(paths.adminInvites(), { signal }),
   tokens: (api: Reader, signal?: Signal) => api.get<TokenRecord[]>(paths.adminTokens(), { signal }),
   adminSettings: (api: Reader, signal?: Signal) => api.get<AdminSettingsResponse>(paths.adminSettings(), { signal }),
@@ -429,6 +436,8 @@ export const commands = {
 
   /* admin console */
   setMaintenance: (api: Writer, enabled: boolean) => api.post<MaintenanceState>(paths.adminMaintenance(), { enabled }),
+  correctContributor: (api: Writer, nodeId: string, body: ContributorCorrectionBody) =>
+    api.post<ContributorCorrectionResult>(paths.adminNodeContributor(nodeId), body),
   reloadConfiguration: (api: Writer) => api.post<CommandResult>(paths.adminReload(), {}),
   createInvite: (api: Writer, body: CreateInviteBody) => api.post<CreateInviteResult>(paths.adminInvites(), body),
   revokeInvite: (api: Writer, inviteId: string) => api.post<CommandResult>(paths.adminInviteRevoke(inviteId), {}),

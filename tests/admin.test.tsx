@@ -332,6 +332,140 @@ describe('AdminPage access gate', () => {
   });
 });
 
+describe('Admin node attribution', () => {
+  const tab = '/admin?tab=attribution';
+  const path = '/api/admin/nodes/p375%3Aleaf';
+  const post = `POST ${path}/contributor`;
+  const node = {
+    node_id: 'p375:leaf', task_id: 'p375', status: 'VERIFIED', difficulty: 'hard',
+    contributor: 'Proxy:cli', canonical_member: 'Proxy', history: [],
+  };
+
+  async function lookup() {
+    const field = await screen.findByLabelText('节点 ID');
+    fireEvent.change(field, { target: { value: ' p375:leaf ' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
+    await screen.findByText('当前归属');
+  }
+
+  function fill() {
+    fireEvent.change(screen.getByLabelText('新贡献者'), { target: { value: ' Alice:claude ' } });
+    fireEvent.change(screen.getByLabelText('更正原因（必填）'), { target: { value: ' 原样代交 ' } });
+  }
+
+  it('guards the tab before issuing any admin read', async () => {
+    const { calls } = mockHost(adminBaseRoutes({
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } },
+    }));
+    renderAdmin(tab);
+    expect(await screen.findByText('403 · 权限不足')).toBeInTheDocument();
+    expect(screen.queryByLabelText('节点 ID')).not.toBeInTheDocument();
+    expect(calls.some((c) => c.path.startsWith('/api/admin/'))).toBe(false);
+  });
+
+  it('previews, cancels, then confirms an exact comparison and reloads the node and audit', async () => {
+    let saved = false;
+    const updated = { ...node, contributor: 'Alice:claude', canonical_member: 'Alice' };
+    const audit = {
+      id: 42, actor: 'ops', at: NOW, old_contributor: node.contributor, new_contributor: updated.contributor,
+      reason: '原样代交',
+    };
+    const { calls } = mockHost(adminBaseRoutes({
+      [path]: () => ({ body: saved ? { ...updated, history: [audit] } : node }),
+      [post]: () => {
+        saved = true;
+        return { body: { ...updated, changed: true, audit_id: 42, old_contributor: node.contributor, new_contributor: updated.contributor } };
+      },
+    }));
+    renderAdmin();
+    fireEvent.click(await screen.findByRole('tab', { name: '归属更正' }));
+    await lookup();
+    for (const text of ['p375', 'VERIFIED', 'hard', 'Proxy:cli', 'Proxy', '暂无归属变更记录']) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+    const submit = screen.getByRole('button', { name: '提交更正' });
+    expect(submit).toBeDisabled();
+    fill();
+    expect(screen.getByText('排行榜成员将显示为 Alice')).toBeInTheDocument();
+    fireEvent.click(submit);
+    const dialog = within(screen.getByRole('dialog', { name: '确认更正节点归属' }));
+    for (const text of ['p375:leaf', 'Proxy:cli → Alice:claude', 'Proxy → Alice', '原样代交']) {
+      expect(dialog.getByText(text)).toBeInTheDocument();
+    }
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+    expect(saved).toBe(false);
+    fireEvent.click(submit);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认更正' }));
+    expect(await screen.findByText(/归属已更正为 Alice:claude，审计 ID 为 42/)).toBeInTheDocument();
+    expect(await screen.findByText('ops')).toBeInTheDocument();
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+    expect(screen.getByText('原样代交')).toBeInTheDocument();
+    expect(screen.getByLabelText('新贡献者')).toHaveValue('');
+    expect(calls.filter((c) => c.path === path)).toHaveLength(2);
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([{
+      method: 'POST', path: `${path}/contributor`,
+      body: { contributor: 'Alice:claude', reason: '原样代交', expected_contributor: 'Proxy:cli' },
+    }]);
+  });
+
+  it('blocks unavailable statuses and discards stale details on a new or missing ID', async () => {
+    const { calls } = mockHost(adminBaseRoutes({ [path]: { body: { ...node, status: 'LEASED' } } }));
+    renderAdmin(tab);
+    await lookup();
+    expect(screen.getByText(/仅 VERIFIED 和 DECOMPOSED/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '提交更正' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('节点 ID'), { target: { value: 'gone' } });
+    expect(screen.queryByText('Proxy:cli')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
+    expect(await screen.findByText(/未找到节点/)).toBeInTheDocument();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('validates member, harness and reason before showing a confirmation', async () => {
+    mockHost(adminBaseRoutes({ [path]: { body: node } }));
+    renderAdmin(tab);
+    await lookup();
+    const submit = screen.getByRole('button', { name: '提交更正' });
+    const change = (field: string, value: string) => fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    change('更正原因（必填）', '代交');
+    for (const name of [' ', 'Proxy:cli', 'a b', 'a:', ':x', 'a:b:c', 'a'.repeat(33), 'a:' + 'x'.repeat(65)]) {
+      change('新贡献者', name);
+      expect(submit).toBeDisabled();
+    }
+    change('新贡献者', 'Alice');
+    expect(submit).toBeEnabled();
+    for (const reason of ['   ', '字'.repeat(1001)]) {
+      change('更正原因（必填）', reason);
+      expect(submit).toBeDisabled();
+    }
+  });
+
+  it('compares null on a decomposed parent and requires a new confirmation after a conflict', async () => {
+    let changed = false;
+    const { calls } = mockHost(adminBaseRoutes({
+      [path]: () => ({ body: {
+        ...node, status: 'DECOMPOSED', contributor: changed ? 'Bob:tool' : null, canonical_member: changed ? 'Bob' : null,
+      } }),
+      [post]: () => {
+        changed = true;
+        return { status: 409, body: { error: 'contributor_changed' } };
+      },
+    }));
+    renderAdmin(tab);
+    await lookup();
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: '提交更正' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认更正' }));
+    expect(await screen.findByText(/本次未写入/)).toBeInTheDocument();
+    expect(await screen.findByText('Bob:tool')).toBeInTheDocument();
+    expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ expected_contributor: null });
+    expect(screen.getByLabelText('更正原因（必填）')).toHaveValue(' 原样代交 ');
+    fireEvent.click(screen.getByRole('button', { name: '提交更正' }));
+    expect(within(screen.getByRole('dialog')).getByText('Bob → Alice')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  });
+});
+
 describe('Tab 1: Overview & operations', () => {
   it('uses the same reported capacity fields as the monitor', async () => {
     const overview = sampleOverview();

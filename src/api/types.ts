@@ -1060,6 +1060,42 @@ export interface GithubAdminBody {
   [key: string]: unknown;
 }
 
+export interface NodeAttribution {
+  node_id: string;
+  task_id: string;
+  status: NodeStatus;
+  difficulty: string;
+  contributor: string | null;
+  canonical_member: string | null;
+}
+
+export interface ContributorChange {
+  id: number;
+  actor: string;
+  old_contributor: string | null;
+  new_contributor: string;
+  reason: string;
+  at: UnixSeconds;
+}
+
+export interface AdminNodeDetail extends NodeAttribution {
+  history: ContributorChange[];
+}
+
+export interface ContributorCorrectionBody {
+  contributor: string;
+  reason: string;
+  /** Always compare the exact value displayed at confirmation, including null. */
+  expected_contributor: string | null;
+}
+
+export interface ContributorCorrectionResult extends NodeAttribution {
+  old_contributor: string | null;
+  new_contributor: string;
+  changed: boolean;
+  audit_id: number | null;
+}
+
 /** `GET /api/admin/overview` */
 export interface AdminOverview {
   config: AdminConfig;
