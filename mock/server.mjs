@@ -2015,9 +2015,10 @@ function getMerged(ctx) {
 function getCredits(ctx) {
   requireTasksRead(ctx);
   requireTask(ctx.params[0]);
-  const snapshot = clusterSnapshot(ctx.me);
+  // Credits are an explicit public attribution surface. Keep the public cluster
+  // snapshot's member redaction intact while returning the mock contributors here.
   return send(ctx, 200, {
-    members: snapshot.leaderboards.members.slice(0, 5),
+    members: mockLeaderboardMembers().slice(0, 5),
     attribution_markdown: '# 贡献鸣谢\n\n- ada · 17 个叶子\n- bob · 12 个叶子\n- lin · 9 个叶子',
   });
 }

@@ -107,6 +107,23 @@ describe('bootstrap & public reads', () => {
     assert.deepEqual(publicBody.leaderboards.members, []);
     assert.deepEqual(publicBody.leaderboards.verifiers, []);
 
+    const explicitPublicSnapshot = await fetch(`${tokenlessBase}/api/cluster/live?public=1&omit=tasks_summary`);
+    assert.equal(explicitPublicSnapshot.status, 200);
+    const explicitPublicBody = await explicitPublicSnapshot.json();
+    assert.deepEqual(explicitPublicBody.leaderboards.members, []);
+    assert.deepEqual(explicitPublicBody.leaderboards.verifiers, []);
+
+    const anonymousCreditsResponse = await fetch(`${tokenlessBase}/api/tasks/L-task-001/credits`);
+    assert.equal(anonymousCreditsResponse.status, 200);
+    const anonymousCredits = await anonymousCreditsResponse.json();
+    assert.equal(anonymousCredits.members.length, 5);
+    const authenticatedCreditsResponse = await fetch(`${tokenlessBase}/api/tasks/L-task-001/credits`, {
+      headers: { Authorization: 'Bearer dev-prover' },
+    });
+    assert.equal(authenticatedCreditsResponse.status, 200);
+    const authenticatedCredits = await authenticatedCreditsResponse.json();
+    assert.deepEqual(anonymousCredits, authenticatedCredits);
+
     const anonymousBoard = await fetch(`${tokenlessBase}/api/leaderboard`);
     assert.equal(anonymousBoard.status, 200);
     const anonymousBody = await anonymousBoard.json();
@@ -347,6 +364,7 @@ describe('workbench reads', () => {
     assert.ok(merged.body.merged_source.includes('theorem') || merged.body.merged_source.includes('lemma'));
     const credits = await get('/api/tasks/L-task-001/credits');
     assert.ok(credits.body.attribution_markdown);
+    assert.ok(credits.body.members.length > 0, 'public task credits retain mock acknowledgement members');
     const runs = await get('/api/tasks/L-task-001/verifications');
     assert.ok(Array.isArray(runs.body) && runs.body[0].duration_ms >= 0);
     const queue = await get('/api/dispatch/queue?model_id=gpt-6.2-astra&ready_only=true');
