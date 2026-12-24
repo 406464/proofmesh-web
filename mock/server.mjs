@@ -66,6 +66,16 @@ const MOCK_ACCOUNT_CREDITS = process.env.MOCK_ACCOUNT_CREDITS !== '0';
 const MOCK_TOOLKIT = process.env.MOCK_TOOLKIT !== '0';
 const MOCK_MAINTENANCE = process.env.MOCK_MAINTENANCE === '1';
 const MOCK_PLANNER_CAN_CREATE_TASKS = process.env.MOCK_PLANNER_CAN_CREATE_TASKS !== '0';
+/* Capability manifest of the deployed v4.1 Host (`/api/web/bootstrap.capabilities`).
+ * `patrol` and `toolkit` were retired in Cutover-4C Slice 1 (migration 0027); the
+ * console hides those surfaces only when the manifest says so, so the mock has to
+ * publish it as well. The retired /api/patrol/* and /api/toolkit/* fixtures stay
+ * served for the contract tests and for older clients that ignore the manifest. */
+const MOCK_CAPABILITIES = [
+  'admin-control', 'agents', 'health', 'live', 'mcp', 'metrics', 'notices', 'planner',
+  'projects', 'reflux-congestion', 'runtime', 'sync-health', 'task-breaker', 'tasks',
+  'tiers', 'verifiers',
+];
 
 const STARTED = Math.floor(Date.now() / 1000);
 const HOST_STARTED_AT = STARTED - 5 * 3600 - 17 * 60;
@@ -1267,6 +1277,8 @@ function getBootstrap(ctx) {
     metacognition: true,
     admin_credential_configured: MOCK_ADMIN_CREDENTIAL_CONFIGURED,
     version: MOCK_VERSION,
+    capabilities: MOCK_CAPABILITIES,
+    project_api: 'v4',
     model_catalog: { tiers: MODEL_TIERS.tiers, sources: MODEL_TIERS.sources, labels: MODEL_TIERS.labels, descriptions: MODEL_TIERS.descriptions },
     client_adapters: null,
   });
