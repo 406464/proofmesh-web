@@ -1458,7 +1458,9 @@ describe('Tab 4: Verifiers & health events', () => {
               ...sampleOverview().live,
               workers: [
                 ...sampleOverview().live.workers.map((worker) => worker.worker_id === 'worker-01' ? { ...worker, display_name: '旧名称' } : worker),
-                { worker_id: 'worker-admin-only', display_name: '同名验证节点', status: 'ONLINE', member_id: 'only-admin' },
+                { worker_id: 'worker-admin-only', display_name: 'Same Node', status: 'ONLINE', member_id: 'only-admin' },
+                { worker_id: 'worker-empty-name', display_name: '', status: 'ONLINE', member_id: 'empty-name' },
+                { worker_id: 'zzz-alpha-id', display_name: 'Alpha Node', status: 'ONLINE', member_id: 'alpha' },
               ],
             },
           }),
@@ -1488,7 +1490,7 @@ describe('Tab 4: Verifiers & health events', () => {
               },
               {
                 worker_id: 'worker-02',
-                display_name: '同名验证节点',
+                display_name: 'Same Node',
                 status: 'ONLINE',
                 backend: 'lean',
                 member_id: 'chen',
@@ -1525,11 +1527,22 @@ describe('Tab 4: Verifiers & health events', () => {
 
     const workersTable = await screen.findByRole('region', { name: '已登记验证节点' });
     expect(await within(workersTable).findByText('16C · 64 GiB')).toBeInTheDocument();
-    expect(within(workersTable).getAllByText('同名验证节点')).toHaveLength(2);
+    expect(within(workersTable).getAllByText('Same Node')).toHaveLength(2);
     expect(within(workersTable).getByText('vera')).toBeInTheDocument();
     expect(within(workersTable).queryByText('旧名称')).not.toBeInTheDocument();
     expect(within(workersTable).getByText('worker-admin-only')).toBeInTheDocument();
     expect(within(workersTable).getByText('worker-01')).toBeInTheDocument();
+    fireEvent.click(within(workersTable).getByRole('button', { name: /节点名称/ }));
+    const sortedWorkerRows = within(workersTable).getAllByRole('row').slice(1);
+    const rowIndex = (needle: string) => sortedWorkerRows.findIndex((row) => row.textContent?.includes(needle));
+    const alphaNameIndex = rowIndex('Alpha Node');
+    const duplicateNameIndex = rowIndex('Same Node');
+    const unsetNameIndex = rowIndex('worker-01');
+    const emptyNameIndex = rowIndex('worker-empty-name');
+    expect(alphaNameIndex).toBeGreaterThanOrEqual(0);
+    expect(duplicateNameIndex).toBeGreaterThan(alphaNameIndex);
+    expect(unsetNameIndex).toBeGreaterThan(duplicateNameIndex);
+    expect(emptyNameIndex).toBeGreaterThan(unsetNameIndex);
     expect(within(workersTable).getByText('可接正式 L1')).toBeVisible();
     expect(within(workersTable).getByText('有效回执 12 · 环境故障 2')).toBeVisible();
     expect(within(workersTable).getByText('蜜罐通过 3')).toBeVisible();

@@ -269,7 +269,7 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
       key: 'worker_id',
       header: '节点名称',
       mono: true,
-      sortValue: (row) => row.worker_id,
+      sortValue: (row) => row.display_name?.trim() || row.worker_id || '—',
       render: (row) => {
         const online = row.status === 'ONLINE';
         const cooling = isCooling(row);
