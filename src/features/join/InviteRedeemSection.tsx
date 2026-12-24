@@ -102,6 +102,10 @@ export function InviteRedeemSection() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (redeemed) {
+      setSubmitError('请先复制并保存当前个人令牌，再开始新的兑换。');
+      return;
+    }
     setFieldError('');
     setSubmitError('');
 
@@ -328,7 +332,7 @@ export function InviteRedeemSection() {
         ) : null}
 
         <div className="actions">
-          <button type="submit" className="button button-primary button-small" disabled={busy}>
+          <button type="submit" className="button button-primary button-small" disabled={busy || redeemed !== null}>
             {busy ? '正在兑换…' : '兑换个人令牌'}
           </button>
         </div>
@@ -371,6 +375,15 @@ export function InviteRedeemSection() {
             <span className="hint">
               连接后将在当前浏览器保存临时令牌，可直接查看完整监控、工作台与个人状态。
             </span>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              className="button button-small button-quiet"
+              onClick={() => setRedeemed(null)}
+            >
+              我已复制并保存，准备新的兑换
+            </button>
           </div>
         </div>
       ) : null}

@@ -5,9 +5,10 @@ const VERIFIER_GUIDE = 'https://github.com/ProofMesh-org/proofmesh-client#独立
 interface VerifierEnrollProps {
   canInstall: boolean;
   dev?: boolean;
+  githubEnabled: boolean;
 }
 
-export function VerifierEnrollSection({ canInstall, dev = false }: VerifierEnrollProps) {
+export function VerifierEnrollSection({ canInstall, dev = false, githubEnabled }: VerifierEnrollProps) {
   const baseId = useId();
   return (
     <section id="verifier" className="card join-section" aria-labelledby={`${baseId}-title`}>
@@ -38,7 +39,7 @@ export function VerifierEnrollSection({ canInstall, dev = false }: VerifierEnrol
             {canInstall
               ? '运行上方的一键安装命令，在终端选择 4（Verifier），也可同时选择其他身份。'
               : '确认支持后，请使用目标站点的 v3 安装器接入。'}
-            完成 GitHub 设备授权后，安装器会复用或申请个人 <code className="code-inline">draft_verifier</code> 凭据，
+            {githubEnabled ? '完成 GitHub 设备授权后' : '按安装器提示完成凭据配置后'}，安装器会复用或申请个人 <code className="code-inline">draft_verifier</code> 凭据，
             自动启动参与者容器并等待 Lean 自检。无需手动复制或粘贴令牌。
           </p>
         </li>
