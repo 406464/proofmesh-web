@@ -20,6 +20,21 @@ const historyColumns: DataColumn<ContributorChange>[] = [
   { key: 'reason', header: '原因', render: (row) => <div className="admin-cell-wrap">{row.reason}</div> },
 ];
 
+/** 404 needs splitting: a missing node (Host `error: node_not_found`) is not
+ * the same as a route an older Host or a misconfigured proxy never served. */
+function nodeLookupError(error: unknown): string {
+  if (error instanceof ApiError && error.status === 404) {
+    const body = error.body;
+    const code = typeof body === 'object' && body !== null
+      ? (body as { error?: unknown }).error
+      : undefined;
+    return code === 'node_not_found'
+      ? '未找到节点，请核对完整节点 ID。'
+      : '节点查询接口不可用或未上线（404），请确认 Host 版本与反向代理配置。';
+  }
+  return `读取节点失败，请重新查询。 ${errorMessage(error)}`;
+}
+
 function previewMember(value: string): string | null {
   const parts = value.split(':');
   if (parts.length > 2 || !MEMBER_ID_PATTERN.test(parts[0])) return null;
@@ -133,11 +148,7 @@ export function AttributionTab() {
         {notice ? <p className="admin-callout" role="status">{notice}</p> : null}
         {error ? <p className="field-error" role="alert">{error}</p> : null}
         {query.error ? (
-          <p className="field-error" role="alert">
-            {query.error instanceof ApiError && query.error.status === 404
-              ? '未找到节点，请核对完整节点 ID。'
-              : `读取节点失败，请重新查询。 ${errorMessage(query.error)}`}
-          </p>
+          <p className="field-error" role="alert">{nodeLookupError(query.error)}</p>
         ) : null}
       </section>
 
