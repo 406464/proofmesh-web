@@ -1001,9 +1001,9 @@ export interface GithubReport {
   audit: Array<{ at: UnixSeconds; actor: string; action: string; github_id: number; member_id: string }>;
 }
 
-/** `POST /api/admin/github` — role changes and member removal (plus `search` for the member picker). */
+/** `POST /api/admin/github` — role changes and member removal. */
 export interface GithubAdminBody {
-  action: 'roles' | 'remove' | 'search';
+  action: 'roles' | 'remove';
   github_id?: number;
   member_id?: string;
   roles?: string[];

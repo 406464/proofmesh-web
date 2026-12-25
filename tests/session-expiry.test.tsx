@@ -411,7 +411,7 @@ describe('session expiry clears credentials and loaded admin state', () => {
       expect(screen.getByText('请使用管理员身份登录')).toBeInTheDocument(),
     );
     expect(screen.queryByRole('tab', { name: '总览与运维' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: '邀请与令牌' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '成员令牌' })).toBeNull();
   });
 
   it('ignores an old 401 after health confirms a different member under the same GitHub bootstrap', async () => {

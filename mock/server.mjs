@@ -18,7 +18,6 @@
  *   dev-planner   member lin   roles planner
  *   dev-prover    member bob   roles prover
  *   dev-verifier  member vera  roles verifier
- *   Tokens minted by POST /api/invites/redeem authenticate too, until revoked.
  * Cookie session: `pm_github_mock=1` = GitHub account `proofsmith` (bound to member bob).
  * v4 projects: `sample` is public (anonymous/unbound read-only); `hidden` is private to lin.
  *
@@ -549,20 +548,8 @@ function seedNotices() {
   ];
 }
 
-function inviteRecord(fields) {
-  return { code_hint: 'pmi_…', roles: [fields.role], max_uses: 1, uses_count: 0, expires_at: null, created_by: 'ada', created_at: STARTED - 86400, revoked_at: null, note: '', active: true, ...fields };
-}
-
-function seedInvites() {
-  return [
-    { code: 'pmi_mockalpha01', record: inviteRecord({ invite_id: 'inv_alpha01', code_hint: 'pmi_…ha01', role: 'prover', max_uses: 20, uses_count: 2, expires_at: STARTED + 86400, note: '第一批成员' }) },
-    { code: 'pmi_mockbeta02', record: inviteRecord({ invite_id: 'inv_beta02', code_hint: 'pmi_…ta02', role: 'planner', max_uses: 1, uses_count: 0, expires_at: STARTED + 3600, note: '高级链接' }) },
-    { code: 'pmi_mockgamma03', record: inviteRecord({ invite_id: 'inv_gamma03', code_hint: 'pmi_…ma03', role: 'prover', max_uses: 5, uses_count: 5, expires_at: STARTED + 7200, note: '已用完', active: false }) },
-  ];
-}
-
 function tokenRecord(fields) {
-  return { token_hint: 'pm_…', invite_id: null, created_at: STARTED - 86400, revoked_at: null, last_used_at: null, active: true, source: 'dynamic', ...fields };
+  return { token_hint: 'pm_…', created_at: STARTED - 86400, revoked_at: null, last_used_at: null, active: true, source: 'dynamic', ...fields };
 }
 
 function seedTokens() {
@@ -574,7 +561,7 @@ function seedTokens() {
 }
 
 /* Personal access tokens (`pmt_`) are member-scoped and separate from the
- * invite/redeemed member tokens above. `POST /api/me/tokens` mints one for the
+ * member tokens above. `POST /api/me/tokens` mints one for the
  * caller, `GET /api/me/tokens` lists only the caller's own rows and
  * `POST /api/me/tokens/{id}/revoke` revokes only the caller's own row. */
 function patRecord(fields) {
@@ -644,7 +631,6 @@ const STATE = {
   nextNoticeId: 7,
   nextNoteId: 1,
   nextRunId: 902,
-  nextInvite: 4,
   nextToken: 4,
   nextHealthEventId: 4,
   nextTaskSerial: 1,
@@ -660,7 +646,6 @@ const STATE = {
   goldbach: { enabled: true, focus_limit: 3, mode: 'auto', task_ids: ['L-task-001', 'L-task-006'] },
   gateway: { account: 'proofmesh-gateway', mode: 'auto', submit_format: 'source' },
   notices: seedNotices(),
-  invites: seedInvites(),
   tokens: seedTokens(),
   issuedTokens: new Map(), // bearer secret → token_id
   pats: seedPats(),
@@ -678,17 +663,12 @@ const STATE = {
   agents: seedAgents(),
   explorations: EXPLORATIONS,
   github: {
-    deadline: null,
-    requests: [{ login: 'octocat', github_id: 583231, member_id: 'octo', roles: '["prover"]', request_id: 'req_7' }],
+    /* 旧邀请码/待审批绑定/迁移字段已随 issue #235 退役，不再返回。 */
     members: [
       { login: 'proofsmith', github_id: 4410, member_id: 'bob', roles: '["prover"]' },
       { login: 'ada-lovelace', github_id: 1815, member_id: 'ada', roles: '["admin","planner"]' },
     ],
-    legacy: [
-      { source: 'tokens.json', member_id: 'chen', token_hint: 'pm_…c0d1', last_used_at: STARTED - 3600, revoked_at: null },
-      { source: 'static', member_id: null, token_hint: 'host…zz', last_used_at: STARTED - 7200, revoked_at: null },
-    ],
-    audit: [{ at: STARTED - 5400, actor: 'ada', action: 'approve', github_id: 4410, member_id: 'bob' }],
+    audit: [{ at: STARTED - 5400, actor: 'ada', action: 'roles', github_id: 4410, member_id: 'bob' }],
   },
   account: {
     login: 'proofsmith',
@@ -1512,7 +1492,6 @@ function getRuntime(ctx) {
       site_notices: '/api/site-notices',
       notices: '/api/notices',
       toolkit_search: '/api/toolkit/search',
-      invites_redeem: '/api/invites/redeem',
       me_agents: '/api/me/agents',
       verifiers: '/api/verifiers',
       admin_overview: '/api/admin/overview',
@@ -3264,86 +3243,18 @@ function postAgentsRevoke(ctx) {
   return send(ctx, 200, agentsSnapshot(me.member_id, true));
 }
 
-/* ------------------------------- invites -------------------------------- */
-
-function consumeInvite(code, requestedRoles) {
-  const entry = STATE.invites.find((item) => item.code === code);
-  const record = entry?.record;
-  if (!record || record.revoked_at || !record.active || record.uses_count >= record.max_uses || (record.expires_at != null && record.expires_at <= now())) {
-    fail(403, 'invite is invalid, expired or used up');
-  }
-  // Host resolve_redeemed_roles: the invitation selects scope, not an exact role list.
-  const requested = requestedRoles ?? [record.role];
-  if (!requested.length) fail(400, 'select at least one role');
-  const allowed = record.role === 'planner'
-    ? ['planner', 'prover', 'verifier']
-    : ['prover', 'verifier', 'draft_verifier'];
-  if (requested.some((role) => !allowed.includes(role))) fail(403, 'invite does not grant the requested roles');
-  const roles = [];
-  if (requested.includes('planner')) roles.push('planner');
-  else if (requested.includes('prover')) roles.push('prover');
-  if (requested.includes('verifier') || requested.includes('draft_verifier')) roles.push('draft_verifier');
-  const role = roles[0];
-  record.uses_count += 1;
-  if (record.uses_count >= record.max_uses) record.active = false;
-  return { record, role, roles: roles.sort() };
-}
-
-function validateMemberId(value) {
-  if (typeof value !== 'string' || !MEMBER_ID_RE.test(value)) fail(400, 'member_id must be 1–32 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit');
-  return value;
-}
-
-function postRedeem(ctx) {
-  const t = Date.now();
-  STATE.redeemAttempts = STATE.redeemAttempts.filter((at) => t - at < 60_000);
-  if (STATE.redeemAttempts.length >= 20) fail(429, 'too many invite attempts; try again later');
-  STATE.redeemAttempts.push(t);
-  const body = ctx.body;
-  rejectUnknown(body, ['code', 'member_id', 'roles']);
-  const code = reqString(body, 'code', { max: 256, allowEmpty: true }).trim();
-  if (!code) fail(400, 'a non-empty invite code is required');
-  const memberId = validateMemberId(body.member_id);
-  if (RESERVED_MEMBERS.includes(memberId)) fail(409, `member_id ${memberId} is reserved`);
-  const requested = optStringList(body, 'roles');
-  if (requested && requested.some((role) => !MEMBER_ROLES.has(role))) fail(400, 'unknown role');
-  const { record, role, roles } = consumeInvite(code, requested);
-  const serial = STATE.nextToken++;
-  const tokenId = `tok_mock${String(serial).padStart(3, '0')}`;
-  const token = `pm_mock_${memberId}_${String(serial).padStart(3, '0')}`;
-  const tokenRow = tokenRecord({ token_id: tokenId, token_hint: `pm_…${token.slice(-4)}`, member_id: memberId, role, roles, invite_id: record.invite_id, created_at: now() });
-  STATE.tokens.push(tokenRow);
-  STATE.issuedTokens.set(token, tokenId);
-  return send(ctx, 201, {
-    ok: true,
-    token,
-    token_id: tokenId,
-    token_hint: tokenRow.token_hint,
-    member_id: memberId,
-    role,
-    roles,
-    invite_id: record.invite_id,
-    trusted_verifier: roles.includes('trusted_verifier'),
-    notice: 'This token is shown only once. Save it in PROOFMESH_TOKEN.',
-  });
-}
-
-/* -------------------------------- account ------------------------------- */
-
 function postAccount(ctx) {
   const body = ctx.body;
   /* Host `GitHubAccountService::account_read` answers 403 `GitHub session
      expired` for an absent/invalid/expired Web session (`pm-service/src/account/mod.rs`),
      not 401. `mock_logout` is the mock's signed-out simulation. */
   if (body.mock_logout) fail(403, 'GitHub session expired');
-  rejectUnknown(body, ['member_id', 'roles', 'revoke_device', 'mock_logout']);
+  rejectUnknown(body, ['revoke_device', 'mock_logout']);
   if (body.revoke_device !== undefined) {
     const deviceId = Number(body.revoke_device);
     if (!Number.isInteger(deviceId)) fail(400, 'revoke_device must be a device id');
     if (!STATE.account.devices.some((device) => device.id === deviceId)) fail(404, 'not found');
     STATE.account.devices = STATE.account.devices.filter((device) => device.id !== deviceId);
-  } else if (body.member_id !== undefined) {
-    STATE.account.member_id = validateMemberId(body.member_id);
   }
   /* The mock always simulates an active GitHub session; send {mock_logout:true} to
      exercise the signed-out state. */
@@ -3461,53 +3372,6 @@ function postReload(ctx) {
     error: 'reload_not_supported',
     message: 'pm-host does not support hot configuration reload; restart the service to apply environment changes',
   });
-}
-
-function getInvites(ctx) {
-  requireAdmin(ctx);
-  return send(ctx, 200, STATE.invites.map((entry) => entry.record));
-}
-
-function postInvite(ctx) {
-  const me = requireAdmin(ctx);
-  const body = ctx.body;
-  rejectUnknown(body, ['role', 'roles', 'max_uses', 'expires_hours', 'note']);
-  const role = optString(body, 'role', { max: 32 }) ?? 'prover';
-  const requested = optStringList(body, 'roles') ?? [role];
-  if (!['prover', 'planner'].includes(role) || requested.length !== 1 || requested[0] !== role) fail(400, 'invites require a single prover or planner role');
-  const maxUses = optInt(body, 'max_uses', { min: 1, max: 1000 }) ?? 1;
-  let expiresHours = 48;
-  if ('expires_hours' in body) {
-    if (body.expires_hours === null) expiresHours = null;
-    else if (typeof body.expires_hours !== 'number' || !Number.isFinite(body.expires_hours) || body.expires_hours < 0.01 || body.expires_hours > 720) fail(400, 'expires_hours must be between 0.01 and 720');
-    else expiresHours = body.expires_hours;
-  }
-  const note = optString(body, 'note', { max: 240 }) ?? '';
-  if (Buffer.byteLength(note) > 240) fail(400, 'invalid note (maximum 240 bytes)');
-  const serial = STATE.nextInvite++;
-  const code = `pmi_mock${String(serial).padStart(4, '0')}`;
-  const record = inviteRecord({
-    invite_id: `inv_mock${String(serial).padStart(4, '0')}`,
-    code_hint: `pmi_…${code.slice(-4)}`,
-    role,
-    roles: [role],
-    max_uses: maxUses,
-    expires_at: expiresHours === null ? null : now() + Math.round(expiresHours * 3600),
-    created_by: me.member_id,
-    created_at: now(),
-    note,
-  });
-  STATE.invites.unshift({ code, record });
-  return send(ctx, 201, { ...record, code, url: `/join#invite?code=${code}&scope=${role}` });
-}
-
-function postInviteRevoke(ctx) {
-  requireAdmin(ctx);
-  const entry = STATE.invites.find((item) => item.record.invite_id === ctx.params[0]);
-  if (!entry) fail(404, 'not found');
-  if (!entry.record.revoked_at) entry.record.revoked_at = now();
-  entry.record.active = false;
-  return send(ctx, 200, entry.record);
 }
 
 function staticTokenRecords() {
