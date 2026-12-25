@@ -9,6 +9,8 @@
 
 页面使用各自的游标，不推算总数。切换成员或项目时清除两组列表。请求失败或响应不符合当前项目及筛选条件时，保留另一组列表和当前组的重试入口。只读列表不加载交付全文，不会占用租约、触发复核或改变证据等级。
 
+现行 v4 页面同时支持公开项目的匿名/未绑定只读浏览（工单列表/详情 `/projects/:projectId/work/:workId`、交付列表/详情 `/projects/:projectId/deliveries/:deliveryId`、知识库 `/knowledge`），以及项目成员的写操作（新建项目 `POST /api/v4/projects`、绑定研究台 `PUT .../benches/{bench}`、创建/认领/提交工单、复核交付、发布知识条目）。完整前端路径以 [`src/api/endpoints.ts`](../src/api/endpoints.ts) 为准；Host 侧完整接口与权限规则见主仓 [`docs/PROJECT_WORKBENCHES.md`](https://github.com/ProofMesh-org/ProofMesh/blob/dev/docs/PROJECT_WORKBENCHES.md)。
+
 在 PM `f13864d9` 的独立 Host 和临时 PG16 上，用合成项目核对了两组各 5 条记录的首尾页。对应的 [Host 读取契约](https://github.com/ProofMesh-org/ProofMesh/blob/f13864d9d80b9fbdab8df9fac69ab17137ae102e/docs/PROJECT_WORKBENCHES.md) 与 [Web #133](https://github.com/ProofMesh-org/proofmesh-web/issues/133) 记录范围。
 
 仍部署 #725 旧目录的站点可显式设置 `window.__PROOFMESH_CONFIG__.project_api = 'legacy'`。以下旧目录、关注与 closeout 说明只适用于该模式。v4 请求失败不会切换至旧接口。
@@ -110,4 +112,4 @@
 - `npx vitest run tests/project-workbench.test.tsx`（覆盖成员/作者撤回/Planner/`disputed` 裁定与乐观并发字段/游标翻页/暂停归档及禁用绑定只读/verifier/未登录/closeout 与探索降级/任务降级/未知项目等）
 - `npm test`、`npm run test:api`、`npm run build`
 - 隔离 PG16 + 真实 Host 联调：`tests/live-host.e2.test.tsx`（设 `E2_LIVE_API_BASE` 后运行），
-  旧记录见 `docs/E2_JOINT_VERIFICATION.md`；待 Engine `#833` E1 账本重合入后需补跑新回执。
+  旧记录见 [`E2_JOINT_VERIFICATION.md`](E2_JOINT_VERIFICATION.md)（历史 `#725` E2 联调归档）。
