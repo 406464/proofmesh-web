@@ -409,7 +409,10 @@ describe('Admin node attribution', () => {
   });
 
   it('blocks unavailable statuses and discards stale details on a new or missing ID', async () => {
-    const { calls } = mockHost(adminBaseRoutes({ [path]: { body: { ...node, status: 'LEASED' } } }));
+    const { calls } = mockHost(adminBaseRoutes({
+      [path]: { body: { ...node, status: 'LEASED' } },
+      '/api/admin/nodes/gone': { status: 404, body: { error: 'node_not_found' } },
+    }));
     renderAdmin(tab);
     await lookup();
     expect(screen.getByText(/仅 VERIFIED 和 DECOMPOSED/)).toBeInTheDocument();
@@ -419,6 +422,17 @@ describe('Admin node attribution', () => {
     fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
     expect(await screen.findByText(/未找到节点/)).toBeInTheDocument();
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('distinguishes a missing node from an unavailable route on 404', async () => {
+    mockHost(adminBaseRoutes({}));
+    renderAdmin(tab);
+    const field = await screen.findByLabelText('节点 ID');
+    fireEvent.change(field, { target: { value: 'p375:leaf' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
+    expect(await screen.findByText(/接口不可用或未上线（404）/)).toBeInTheDocument();
+    expect(screen.queryByText(/未找到节点/)).not.toBeInTheDocument();
+    expect(screen.queryByText('当前归属')).not.toBeInTheDocument();
   });
 
   it('validates member, harness and reason before showing a confirmation', async () => {
