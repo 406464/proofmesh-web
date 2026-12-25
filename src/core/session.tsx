@@ -399,6 +399,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   /** Key of the latest settled health probe, used to hide a previous
    *  credential's health payload/error during the first render after a switch. */
   const healthResolvedKeyRef = useRef<string | null>(null);
+  const confirmedMember = useRef<{ key: string; id: string | null } | null>(null);
   const {
     data: health,
     loading: healthLoading,
@@ -416,6 +417,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const resolved = await reads.health(client, signal, HEALTH_TIMEOUT_MS);
         if (!signal.aborted) healthResolvedKeyRef.current = requestKey;
         if (!signal.aborted && epoch === healthEpochRef.current) {
+          // A different tab can change the session cookie without changing authEpoch.
+          // Retire old requests before a late 401 can sign the new member out.
+          const id = resolved.member_id ?? null;
+          if (confirmedMember.current?.key === requestKey && confirmedMember.current.id !== id) {
+            client.invalidate();
+          }
+          confirmedMember.current = { key: requestKey, id };
           admin403InFlightRef.current = false;
           setHealthInvalidated(false);
           if (!isHealthAdmin(resolved)) {

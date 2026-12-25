@@ -23,9 +23,9 @@ function WorkRow({ work }: { work: ClaimableWork }) {
       <strong><Link state={state} to={`/projects/${encodeURIComponent(work.project_id)}/work/${encodeURIComponent(work.work_id)}`}>{work.title}</Link></strong>
       <p>{work.bench_id} · {work.kind} · 清单 {work.manifest_version}</p>
       <p>版本 {work.work_version} · 租约轮次 {work.lease_epoch}</p>
-      {work.source_delivery_id && (
-        <p>来源交付 <code>{work.source_delivery_id}</code> · 版本 {work.source_version}</p>
-      )}
+      {work.sources.length === 1 ? (
+        <p>来源交付 <code>{work.sources[0].delivery_id}</code> · 版本 {work.sources[0].version}</p>
+      ) : work.sources.length > 1 ? <p>来源交付 {work.sources.length} 份，详见工单详情</p> : null}
       <Identifier label="工作" id={work.work_id} />
     </li>
   );
