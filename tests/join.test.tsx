@@ -72,6 +72,17 @@ afterEach(() => {
 });
 
 describe('join page — quick start & artifacts', () => {
+  it('keeps the join heading and Verifier guidance consistent when GitHub login is disabled (#205-21)', async () => {
+    mockHost(defaultHost());
+    renderJoin('/join/form');
+    expect(await screen.findByText('v2.15.0')).toBeInTheDocument();
+    expect(document.querySelector('.join-page .page-head .section-intro')).toHaveTextContent(
+      '按安装器提示完成凭据配置',
+    );
+    const verifier = screen.getByRole('region', { name: '独立 Verifier 节点' });
+    expect(verifier).toHaveTextContent('按安装器提示完成凭据配置后');
+    expect(verifier).not.toHaveTextContent('GitHub 设备授权');
+  });
   it('renders platform commands, copies them, and displays dynamic client-bundle manifest', async () => {
     mockHost(defaultHost());
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -121,6 +132,24 @@ describe('join page — quick start & artifacts', () => {
     renderJoin('/join/form');
     expect(await screen.findByText('当前 Host 未托管制品清单')).toBeInTheDocument();
     expect(screen.queryByText('v2.15.0')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes a transient client bundle failure from an unhosted manifest and retries it', async () => {
+    let attempts = 0;
+    mockHost(defaultHost({
+      '/client-bundle.json': () => {
+        attempts += 1;
+        return attempts === 1
+          ? { status: 503, body: { error: 'manifest store unavailable' } }
+          : { body: BUNDLE_MANIFEST };
+      },
+    }));
+
+    renderJoin('/join/form');
+    expect(await screen.findByText('制品清单暂不可用')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('v2.15.0')).toBeInTheDocument();
+    expect(attempts).toBe(2);
   });
 });
 
@@ -401,6 +430,44 @@ describe('join page — invite redemption', () => {
       const healthCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/api/health'));
       expect((healthCall?.[1]?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${mintedToken}`);
     });
+  });
+
+  it('protects the currently displayed one-time token until the member confirms it is saved', async () => {
+    let redemptions = 0;
+    const { calls } = mockHost(defaultHost({
+      'POST /api/invites/redeem': () => {
+        redemptions += 1;
+        return {
+          status: 201,
+          body: {
+            ok: true,
+            token: `pm_mock_once_${redemptions}`,
+            token_id: `tok_${redemptions}`,
+            member_id: 'zoe',
+            role: 'prover',
+            roles: ['prover'],
+          },
+        };
+      },
+    }));
+
+    renderJoin('/join#invite?code=pmi_mockalpha01');
+    await waitFor(() => expect(screen.getByLabelText('邀请码')).toHaveValue('pmi_mockalpha01'));
+    fireEvent.change(screen.getByLabelText('成员 ID（member_id）'), { target: { value: 'zoe' } });
+    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
+    expect(await screen.findByLabelText('一次性个人令牌')).toHaveTextContent('pm_mock_once_1');
+
+    expect(screen.getByRole('button', { name: '兑换个人令牌' })).toBeDisabled();
+    fireEvent.submit(screen.getByLabelText('邀请码').closest('form')!);
+    expect(redemptions).toBe(1);
+    expect(screen.getByLabelText('一次性个人令牌')).toHaveTextContent('pm_mock_once_1');
+
+    fireEvent.click(screen.getByRole('button', { name: '我已复制并保存，准备新的兑换' }));
+    expect(screen.queryByLabelText('一次性个人令牌')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('邀请码'), { target: { value: 'pmi_mockalpha01' } });
+    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
+    expect(await screen.findByLabelText('一次性个人令牌')).toHaveTextContent('pm_mock_once_2');
+    expect(calls.filter((call) => call.method === 'POST' && call.path === '/api/invites/redeem')).toHaveLength(2);
   });
 
   it('parses #invite?code=...&scope=planner and #invite?code=...&scope=prover', async () => {

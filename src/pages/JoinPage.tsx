@@ -37,7 +37,9 @@ export function JoinPage() {
         <div>
           <h1>接入指南</h1>
           <p className="section-intro">
-            运行安装命令，选择角色，在 GitHub 输入终端显示的一次性设备码。
+            {bootstrap.github_enabled
+              ? '运行安装命令，选择角色，在 GitHub 输入终端显示的一次性设备码。'
+              : '运行安装命令，选择角色，并按安装器提示完成凭据配置。'}
           </p>
         </div>
         <nav className="join-nav-pills" aria-label="接入分区导航">
@@ -49,7 +51,11 @@ export function JoinPage() {
       </div>
 
       <QuickStartSection channel={channel} bundleQuery={bundle} v3={v3} canInstallVerifier={canInstallVerifier} />
-      <VerifierEnrollSection canInstall={canInstallVerifier} dev={channel.dev} />
+      <VerifierEnrollSection
+        canInstall={canInstallVerifier}
+        dev={channel.dev}
+        githubEnabled={bootstrap.github_enabled}
+      />
       {!bootstrap.github_device_pat && <InviteRedeemSection />}
       <CommunityHelpSection />
     </div>

@@ -331,6 +331,24 @@ describe('routes', () => {
     expect(await screen.findByText(/这条公告不存在/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '返回首页' })).toHaveAttribute('href', '/');
   });
+
+  it('shows a retryable read error on a notice detail page instead of claiming the notice is missing', async () => {
+    let attempts = 0;
+    host({
+      '/api/site-notices': () => {
+        attempts += 1;
+        return attempts <= 2
+          ? { status: 503, body: { error: 'notice store unavailable' } }
+          : { body: { notices: [{ id: 9, body: '维护窗口已恢复', level: 'warning', public: true }] } };
+      },
+    });
+    renderAt('/notices/9');
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法读取公告：notice store unavailable');
+    expect(screen.queryByText(/这条公告不存在/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('维护窗口已恢复')).toBeInTheDocument();
+    expect(attempts).toBeGreaterThanOrEqual(3);
+  });
 });
 
 describe('resolveLegacyHash', () => {

@@ -9,6 +9,7 @@
 
 import { useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { errorMessage } from '@/api/client';
 import { formatDateTime } from '@/core/format';
 import {
   NOTICE_LEVEL_LABEL,
@@ -20,7 +21,7 @@ import {
 
 export function NoticePage() {
   const { noticeId = '' } = useParams<{ noticeId: string }>();
-  const { notices, loading } = useSiteNoticesFeed();
+  const { notices, loading, error, refresh } = useSiteNoticesFeed();
   const notice = notices.find((item) => noticeDetailId(item) === noticeId);
   const level: NoticeLevel = notice ? noticeLevel(notice.level) : 'info';
 
@@ -34,9 +35,21 @@ export function NoticePage() {
         <div className="page-head">
           <h1>站点公告</h1>
         </div>
-        <section className="card" role="status">
+        <section className="card" role={error ? 'alert' : 'status'}>
           {loading && notices.length === 0 ? (
             <p className="hint">正在读取公告…</p>
+          ) : error ? (
+            <>
+              <p>暂时无法读取公告：{errorMessage(error)}</p>
+              <div className="actions">
+                <button type="button" className="button button-small" onClick={refresh}>
+                  重试
+                </button>
+                <Link className="button button-small button-quiet" to="/">
+                  返回首页
+                </Link>
+              </div>
+            </>
           ) : (
             <>
               <p>这条公告不存在，可能已被撤回或已过期。</p>
