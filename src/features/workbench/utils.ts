@@ -276,6 +276,7 @@ function deriveTaskNodeCounts(task: TaskSummaryInput): {
   const nodes = task.nodes ?? [];
   const activeParents = new Set<string>();
   for (const node of nodes) {
+    if (node.has_active_shared_children) activeParents.add(node.node_id);
     if (node.status !== 'PRUNED' && node.parent_node_id && node.parent_node_id !== node.node_id) {
       activeParents.add(node.parent_node_id);
     }
@@ -346,14 +347,16 @@ export function taskProgress(
   return { verified, total, pct };
 }
 
-/** Optional extra proof fields some Hosts attach to verified nodes. */
-export function extractVerifiedProof(node: NodeRow): string | null {
-  const extra = node as unknown as Record<string, unknown>;
-  for (const key of ['verified_proof', 'proof_body', 'proof', 'glue_proof']) {
-    const val = extra[key];
-    if (typeof val === 'string' && val.trim()) return val;
-  }
-  return null;
+export function downloadLeanFile(filename: string, source: string): void {
+  const blob = new Blob([source], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 export function hasFailureHistory(node: NodeRow): boolean {

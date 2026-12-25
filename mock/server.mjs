@@ -2010,6 +2010,19 @@ function createTask(ctx, { catalogue }) {
   return send(ctx, 201, taskOverview(task, me));
 }
 
+function getNodeDetail(ctx) {
+  requireTasksRead(ctx);
+  const [task_id, node_id] = ctx.params;
+  const node = requireNode(requireTask(task_id), node_id);
+  return send(ctx, 200, {
+    task_id, node_id, status: node.status, version: node.version, imports: node.imports ?? [],
+    planner_guidance: node.planner_guidance ?? '', pause_reason: node.pause_reason ?? '',
+    pause_category: node.pause_category ?? '',
+    verified_body: node.status === 'VERIFIED' ? node.verified_body ?? null : null,
+    verified_helpers: node.status === 'VERIFIED' ? node.verified_helpers ?? null : null,
+  });
+}
+
 function getTaskOverview(ctx) {
   const me = requireTasksRead(ctx);
   const task = taskOverview(requireTask(ctx.params[0]), me);
@@ -2129,7 +2142,9 @@ function postNodeAction(ctx) {
   const node = requireNode(task, nodeId);
   const body = ctx.body;
   if (action === 'guidance') {
-    rejectUnknown(body, ['guidance']);
+    rejectUnknown(body, ['guidance', 'expected']);
+    if (body.expected && (body.expected.version !== node.version ||
+        body.expected.planner_guidance !== (node.planner_guidance ?? ''))) fail(409, 'node guidance changed');
     const guidance = reqString(body, 'guidance', { max: 4096, allowEmpty: true });
     node.planner_guidance = guidance.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
     return send(ctx, 200, { node_id: node.node_id, planner_guidance: node.planner_guidance });
@@ -3393,6 +3408,7 @@ const ROUTES = [
   ['GET', /^\/api\/tasks\/([^/]+)\/notes$/, getNotes],
   ['POST', /^\/api\/tasks\/([^/]+)\/notes$/, postNote],
   ['GET', /^\/api\/tasks\/([^/]+)\/explorations$/, getExplorations],
+  ['GET', /^\/api\/tasks\/([^/]+)\/nodes\/([^/]+)$/, getNodeDetail],
   ['POST', /^\/api\/tasks\/([^/]+)\/nodes\/([^/]+)\/(guidance|routing|release|replan|review-count-counterexample)$/, postNodeAction],
   ['POST', /^\/api\/tasks\/([^/]+)\/proposals\/([^/]+)\/review$/, postProposalReview],
   ['POST', /^\/api\/tasks\/([^/]+)\/policy$/, postPolicy],

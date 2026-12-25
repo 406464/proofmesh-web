@@ -36,6 +36,7 @@ const NODE_FILTERS: Array<{ id: NodeFilter; label: string }> = [
 
 export interface ProofTreeTabProps {
   task: TaskDetail;
+  taskUpdatedAt: number;
   selectedNodeId: string | null;
   onSelectNode: (nodeId: string) => void;
   canManage: boolean;
@@ -47,6 +48,7 @@ export interface ProofTreeTabProps {
 
 export function ProofTreeTab({
   task,
+  taskUpdatedAt,
   selectedNodeId,
   onSelectNode,
   canManage,
@@ -293,6 +295,8 @@ export function ProofTreeTab({
         </section>
 
         <NodeInspector
+          key={selectedItem?.node.node_id}
+          taskUpdatedAt={taskUpdatedAt}
           taskId={task.task_id}
           item={selectedItem}
           solvability={task.solvability}

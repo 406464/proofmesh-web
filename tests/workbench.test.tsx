@@ -254,6 +254,10 @@ function authRoutes(
     'GET /api/health': { body: healthMap[role] },
     'GET /api/tasks': { body: SAMPLE_TASKS },
     'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: makeDeepTaskDetail() },
+    ...Object.fromEntries(makeDeepTaskDetail().nodes!.map(node => [
+      `GET /api/tasks/L-deep-tree-069/nodes/${node.node_id}`,
+      { body: { imports: [], ...node, task_id: 'L-deep-tree-069', planner_guidance: node.planner_guidance ?? '' } },
+    ])),
     ...extra,
   };
 }
@@ -599,6 +603,20 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(2);
   });
 
+  it('does not let an unread or malformed detail replace guidance with an empty editor', async () => {
+    writeStoredToken('tok-admin');
+    const { calls } = mockHost(authRoutes('admin', {
+      'GET /api/tasks/L-deep-tree-069/nodes/deep-0': {
+        body: { task_id: 'L-deep-tree-069', node_id: 'deep-0', version: 1, imports: [] },
+      },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    expect(await screen.findByText(/节点详情读取失败/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '编辑数学指引' })).toBeDisabled();
+    expect(screen.queryByText('暂无 Planner 数学指引。')).not.toBeInTheDocument();
+    expect(calls.some(call => call.path.endsWith('/guidance'))).toBe(false);
+  });
+
   it('executes guidance, routing, MCP set_node_dispatch, release lease, replan, and counterexample review for Admin/Planner', async () => {
     writeStoredToken('tok-admin');
     const { calls } = mockHost(
@@ -639,16 +657,16 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     /* Select deep-2-side */
     fireEvent.click(await screen.findByText('deep-2-side', { selector: '.wb-node-id' }, { timeout: 5000 }));
     const inspector = screen.getByLabelText('节点详检 deep-2-side');
-    expect(within(inspector).getByText('保留 hWindow 假设后重新拆分。')).toBeInTheDocument();
+    expect(await within(inspector).findByText('保留 hWindow 假设后重新拆分。')).toBeInTheDocument();
     expect(within(inspector).getByText('非权威参考')).toBeInTheDocument();
     expect(within(inspector).getByText('GOAL_MISMATCH')).toBeInTheDocument();
 
     /* 1. Guidance update */
-    fireEvent.click(within(inspector).getByRole('button', { name: '编辑/清除指引' }));
+    fireEvent.click(await within(inspector).findByRole('button', { name: '编辑/清除指引' }));
     let dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('tab', { name: '预览' }));
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
-    fireEvent.click(within(inspector).getByRole('button', { name: '编辑/清除指引' }));
+    fireEvent.click(await within(inspector).findByRole('button', { name: '编辑/清除指引' }));
     dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByLabelText(/权威数学指引/)).toHaveFocus();
     fireEvent.change(within(dialog).getByLabelText(/权威数学指引/), { target: { value: '新指引' } });
@@ -658,7 +676,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
         expect.objectContaining({
           method: 'POST',
           path: '/api/tasks/L-deep-tree-069/nodes/deep-2-side/guidance',
-          body: { guidance: '新指引' },
+          body: { guidance: '新指引', expected: { version: 3, planner_guidance: '保留 hWindow 假设后重新拆分。' } },
         }),
       ),
     );
@@ -750,7 +768,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     /* 7. Clear guidance and resume already-paused node deep-4-side */
     fireEvent.click(screen.getByText('deep-0', { selector: '.wb-node-id' }));
     const rootInspector = screen.getByLabelText('节点详检 deep-0');
-    fireEvent.click(within(rootInspector).getByRole('button', { name: '编辑/清除指引' }));
+    fireEvent.click(await within(rootInspector).findByRole('button', { name: '编辑/清除指引' }));
     dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '清除指引' }));
     await waitFor(() =>
@@ -758,7 +776,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
         expect.objectContaining({
           method: 'POST',
           path: '/api/tasks/L-deep-tree-069/nodes/deep-0/guidance',
-          body: { guidance: '' },
+          body: { guidance: '', expected: { version: 1, planner_guidance: '先按 n mod 6 分类讨论。' } },
         }),
       ),
     );

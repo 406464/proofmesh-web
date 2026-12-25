@@ -446,6 +446,8 @@ export function WorkbenchPage() {
                   <ErrorBoundary key={`${editorKey}:${activeTab}`} label="任务工作台内容">
                     {activeTab === 'tree' && (
                       <ProofTreeTab
+                        key={session.authEpoch}
+                        taskUpdatedAt={taskQuery.updatedAt}
                         task={task}
                         selectedNodeId={selectedNodeId}
                         onSelectNode={selectNode}

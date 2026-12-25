@@ -457,7 +457,21 @@ export type ModelTier = 'S' | 'A' | 'B' | 'C' | string;
 
 export type DispatchPauseCategory = 'MANUAL' | 'HARD_WALL' | 'DUPLICATE_LEMMA' | 'COMPUTE_WALL' | 'MISSING_IMPORT' | string;
 
+export interface NodeDetail {
+  task_id: string;
+  node_id: string;
+  version: number;
+  status: NodeStatus;
+  planner_guidance: string;
+  pause_reason: string;
+  pause_category: string;
+  imports: string[];
+  verified_body: string | null;
+  verified_helpers: string | null;
+}
+
 export interface NodeRow {
+  has_active_shared_children?: boolean;
   node_id: string;
   parent_node_id: string | null;
   status: NodeStatus;
@@ -677,7 +691,7 @@ export type NodeAction = 'replan' | 'guidance' | 'release' | 'routing' | 'review
 /** Bodies of `POST /api/tasks/{id}/nodes/{nid}/{action}`. */
 export interface NodeActionBodies {
   replan: { reason?: string };
-  guidance: { guidance: string };
+  guidance: { guidance: string; expected: Pick<NodeDetail, 'version' | 'planner_guidance'> };
   release: { reason?: string };
   /** `''`/null clears a field. */
   routing: { difficulty?: 'hard' | 'normal' | 'chore' | ''; min_tier?: ModelTier | '' | null; preferred_tier?: ModelTier | '' | null };
