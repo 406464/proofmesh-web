@@ -4,6 +4,36 @@
  * It boots `mock/server.mjs` on an ephemeral port and asserts the response shapes
  * the React console reads. When the real Engine API changes, this test is the
  * quickest way to see which fields the frontend still depends on.
+ *
+ * Host contract note (verified against ProofMesh Host @bac0247, Rust-only):
+ *
+ * The mock still serves some routes that the current Host router does NOT mount
+ * (or mounts only behind optional capability groups). Those fixtures are kept for
+ * mock-regression coverage of legacy UI branches; they are NOT evidence of Host
+ * compatibility:
+ *   - retired 404 `route_retired`: POST /api/invites/redeem, GET|POST
+ *     /api/github/join (rust/crates/pm-router/src/registration.rs; route_matrix.rs).
+ *   - retired/unmounted 404 `route_not_taken_over`: GET /api/toolkit/search,
+ *     /api/patrol/*, POST /api/admin/verifiers/cooldown, GET
+ *     /api/admin/verifiers/health-events (route_matrix.rs:791-798).
+ *   - never mounted by the Rust router: GET /api/tasks/{id}/merged,
+ *     /verifications, /explorations; POST /api/tasks/{id}/notes (only GET is
+ *     registered); node /replan and /review-count-counterexample; POST
+ *     /api/admin/explorations/.../adopt; /api/admin/invites*; /api/admin/reload
+ *     (registration.rs; routes/planner.rs; routes/projects.rs); /api/research/*
+ *     (no Rust route; v4 projects replaced it); /api/github/join.
+ *   - capability-gated: admin-control, agents, projects, planner and mcp are
+ *     opt-in RouteGroups (pm-router/src/lib.rs RouteGroup constants) and the
+ *     sample deploy uses `PROOFMESH_CAPABILITIES=core`; the mock always mounts
+ *     them and advertises the full capability list.
+ *   - GET /api/admin/github is 404; the GitHub report comes from
+ *     /api/admin/overview.
+ *
+ * Related web product defects (documented, not mocked as compatible, and NOT
+ * given failing tests here): the console still calls several unmounted/retired
+ * endpoints listed above, and #205 draft retention is handled on a separate
+ * branch. A green run of this file is mock regression evidence only, not proof
+ * that the Host serves a route.
  */
 import { createHash } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
@@ -525,8 +555,11 @@ describe('mcp + github flows', () => {
     const account = await post('/auth/github/account', {}, null);
     assert.equal(account.status, 200);
     for (const key of ['login', 'github_id', 'work', 'devices', 'roles']) assert.ok(key in account.body);
+    // Host: an absent/invalid/expired Web session answers 403 `GitHub session expired`
+    // (pm-service/src/account/mod.rs::account_read), not 401.
     const signedOut = await post('/auth/github/account', { mock_logout: true }, null);
-    assert.equal(signedOut.status, 401);
+    assert.equal(signedOut.status, 403);
+    assert.equal(signedOut.body.error, 'GitHub session expired');
     const session = await get('/auth/github/session', null);
     assert.deepEqual(session.body, { login: null, bound: false });
   });
@@ -544,12 +577,15 @@ describe('itemized multi-role contract acceptance (#1)', () => {
     assert.equal((await get('/api/leaderboard', null)).status, 401);
     assert.equal((await get('/api/verifiers', null)).status, 401);
 
-    // verifier role boundary (allowed on worker/health/live/verifiers, 403 on task/leaderboard/mcp/admin)
+    // verifier role boundary, Host @bac0247 (rust/crates/pm-service/src/auth/mod.rs::AuthContext::authorize):
+    // allowed on health/verifiers/live, denied 403 on tasks/runtime/mcp/admin, and
+    // ALLOWED on leaderboard + dispatch queue (only authenticated, never verifier-denied).
     assert.equal((await get('/api/health', 'dev-verifier')).status, 200);
     assert.equal((await get('/api/verifiers', 'dev-verifier')).status, 200);
     assert.equal((await get('/api/tasks', 'dev-verifier')).status, 403);
-    assert.equal((await get('/api/leaderboard', 'dev-verifier')).status, 403);
-    assert.equal((await get('/api/dispatch/queue', 'dev-verifier')).status, 403);
+    assert.equal((await get('/api/runtime', 'dev-verifier')).status, 403);
+    assert.equal((await get('/api/leaderboard', 'dev-verifier')).status, 200);
+    assert.equal((await get('/api/dispatch/queue', 'dev-verifier')).status, 200);
     assert.equal((await get('/api/me/agents', 'dev-verifier')).status, 403);
     assert.equal((await get('/api/admin/overview', 'dev-verifier')).status, 403);
     const verifierMcp = await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'verify_draft', arguments: {} } }, 'dev-verifier');
@@ -791,7 +827,7 @@ function client(origin) {
     if (token) headers.Authorization = `Bearer ${token}`;
     if (cookie) headers.Cookie = cookie;
     const init = { method, headers, redirect: 'manual' };
-    if (method === 'POST') {
+    if (method === 'POST' || method === 'PUT') {
       headers['Content-Type'] = contentType;
       init.body = raw ?? JSON.stringify(body ?? {});
     }
@@ -843,7 +879,12 @@ describe('v2 · auth & role matrix', () => {
       ['GET', '/api/tasks/L-task-003/notes', null, members],
       ['GET', '/api/tasks/L-task-003/explorations?limit=5', null, members],
       ['GET', '/api/toolkit/search?query=prime', null, members],
-      ['GET', '/api/dispatch/queue', null, members],
+      // Host @bac0247: ReadRoute::Leaderboard/DispatchQueue are authenticated-only,
+      // NOT verifier-only denied (pm-service/src/auth/mod.rs::authorize; pm-router
+      // routes/live.rs leaderboard, routes/dispatch.rs queue).
+      ['GET', '/api/leaderboard', null, all200],
+      ['GET', '/api/dispatch/queue', null, all200],
+      ['GET', '/api/runtime', null, { anon: 200, verifier: 403, prover: 200, planner: 200, admin: 200 }],
       ['GET', '/api/me/agents', null, members],
       ['GET', '/api/tasks/L-task-003/merged', null, plannerOnly],
       ['GET', '/api/admin/goldbach', null, adminOnly],
@@ -1817,5 +1858,600 @@ describe('public project browsing and visibility (#969 / #878)', () => {
     });
     assert.equal(cookieOnly.status, 403);
     assert.equal(cookieOnly.body.error, 'planner role required');
+  });
+});
+
+
+/* ========================================================================== */
+/*   Host-truth permission matrix + new active-route parity (Host @bac0247)   */
+/* ========================================================================== */
+
+describe('Host-truth permission matrix (Host @bac0247)', () => {
+  /* Source of truth:
+   * - rust/crates/pm-service/src/auth/mod.rs::AuthContext::authorize denies
+   *   verifier-only on Tasks, ProjectsRead, Runtime, SyncHealth,
+   *   RefluxCongestion and TaskBreaker; it does NOT deny Leaderboard or
+   *   DispatchQueue (those only require an authenticated credential).
+   * - rust/crates/pm-router/src/routes/live.rs (leaderboard), dispatch.rs
+   *   (queue), runtime.rs (runtime), health.rs (health).
+   * - rust/crates/pm-router/src/routes/account.rs: GET/POST /api/me/tokens use
+   *   authorize_member (ReadRoute::Tasks, named member); POST
+   *   /api/me/tokens/{id}/revoke uses authorize_token_owner (ReadRoute::Health);
+   *   /api/admin/nodes/* use authorize_admin (ReadRoute::Notices + host admin).
+   * Mock dev tokens are all named members (ada/lin/bob/vera), so the Host
+   * "named member required" checks pass for every authenticated dev role.
+   */
+  let api;
+  before(async () => {
+    api = await freshClient();
+  });
+
+  it('matches the Host role matrix for health, runtime, leaderboard, dispatch queue, tasks, admin and tokens', async () => {
+    const matrix = [
+      ['GET', '/api/health', { anon: 401, verifier: 200, prover: 200, planner: 200, admin: 200 }],
+      ['GET', '/api/runtime', { anon: 200, verifier: 403, prover: 200, planner: 200, admin: 200 }],
+      ['GET', '/api/leaderboard', { anon: 401, verifier: 200, prover: 200, planner: 200, admin: 200 }],
+      ['GET', '/api/dispatch/queue', { anon: 401, verifier: 200, prover: 200, planner: 200, admin: 200 }],
+      ['GET', '/api/tasks', { anon: 401, verifier: 403, prover: 200, planner: 200, admin: 200 }],
+      ['GET', '/api/admin/overview', { anon: 401, verifier: 403, prover: 403, planner: 403, admin: 200 }],
+      ['GET', '/api/admin/nodes/deep-5-side', { anon: 401, verifier: 403, prover: 403, planner: 403, admin: 200 }],
+      ['GET', '/api/me/tokens', { anon: 401, verifier: 403, prover: 200, planner: 200, admin: 200 }],
+    ];
+    for (const [method, path, expected] of matrix) {
+      for (const [role, status] of Object.entries(expected)) {
+        const reply = await api.call(method, path, { token: ROLE_TOKENS[role] });
+        assert.equal(reply.status, status, `${role} ${method} ${path} → ${reply.status} ${JSON.stringify(reply.body)}`);
+        if (status >= 400) assert.equal(typeof reply.body.error, 'string', `${method} ${path} must answer a Host-like {error}`);
+      }
+    }
+  });
+
+  it('keeps the anonymous/verifier split explicit (runtime 403, leaderboard + queue 200)', async () => {
+    const anonRuntime = await api.get('/api/runtime', null);
+    assert.equal(anonRuntime.status, 200);
+    assert.equal(anonRuntime.body.public_dashboard, true);
+    const verifierRuntime = await api.get('/api/runtime', 'dev-verifier');
+    assert.equal(verifierRuntime.status, 403);
+    assert.equal(verifierRuntime.body.error, 'verifier role restricted to worker endpoints');
+
+    for (const path of ['/api/leaderboard', '/api/dispatch/queue']) {
+      const anon = await api.get(path, null);
+      assert.equal(anon.status, 401, `${path} anonymous`);
+      assert.equal(anon.body.error, 'bearer token required', `${path} anonymous error`);
+      const verifier = await api.get(path, 'dev-verifier');
+      assert.equal(verifier.status, 200, `${path} verifier-only allowed`);
+    }
+    assert.ok(Array.isArray((await api.get('/api/leaderboard', 'dev-verifier')).body.members));
+    assert.ok(Array.isArray((await api.get('/api/dispatch/queue', 'dev-verifier')).body.queue));
+  });
+});
+
+describe('v2 · personal access tokens (/api/me/tokens*)', () => {
+  let api;
+  before(async () => {
+    api = await freshClient();
+  });
+
+  it('lists only the caller PATs and issues a 201 PAT that authenticates and revokes statefully', async () => {
+    const listed = await api.get('/api/me/tokens', 'dev-prover');
+    assert.equal(listed.status, 200);
+    assert.ok(listed.body.every((pat) => pat.member_id === 'bob'));
+    assert.ok(listed.body.some((pat) => pat.token_id === 'pat_demo0001' && pat.active === true));
+    assert.ok(listed.body.some((pat) => pat.token_id === 'pat_demo0002' && pat.active === false));
+    assert.equal((await api.post('/api/me/tokens', { label: 'x' }, null)).status, 401);
+    assert.equal((await api.post('/api/me/tokens', { label: 'x' }, 'dev-verifier')).status, 403);
+
+    const created = await api.post('/api/me/tokens', {
+      label: 'contract pat', roles: ['prover'], expires_hours: 24,
+    }, 'dev-prover');
+    assert.equal(created.status, 201);
+    for (const key of ['token_id', 'token_hint', 'label', 'member_id', 'role', 'roles',
+      'created_at', 'expires_at', 'revoked_at', 'last_used_at', 'active', 'token', 'notice']) {
+      assert.ok(key in created.body, `PAT create missing ${key}`);
+    }
+    assert.ok(created.body.token_id.startsWith('pat_'));
+    assert.ok(created.body.token.startsWith('pmt_'));
+    assert.equal(created.body.label, 'contract pat');
+    assert.equal(created.body.member_id, 'bob');
+    assert.equal(created.body.role, 'prover');
+    assert.deepEqual(created.body.roles, ['prover']);
+    assert.equal(created.body.active, true);
+    assert.ok(created.body.expires_at > Math.floor(Date.now() / 1000));
+    assert.ok(created.body.token_hint.startsWith('pmt_') && created.body.token_hint.includes('…'));
+    assert.ok(created.body.notice.includes('PROOFMESH_TOKEN'));
+
+    const health = await api.get('/api/health', created.body.token);
+    assert.equal(health.status, 200);
+    assert.equal(health.body.member_id, 'bob');
+    assert.deepEqual(health.body.roles, ['prover']);
+
+    const afterCreate = (await api.get('/api/me/tokens', 'dev-prover')).body.find((pat) => pat.token_id === created.body.token_id);
+    assert.ok(afterCreate && afterCreate.label === 'contract pat');
+    assert.equal('token' in afterCreate, false, 'plaintext secret is never listed');
+    assert.equal('notice' in afterCreate, false);
+
+    // A PAT cannot mint another PAT; another member cannot revoke it (404, no leak).
+    const nested = await api.post('/api/me/tokens', { label: 'nested' }, created.body.token);
+    assert.equal(nested.status, 403);
+    assert.equal(nested.body.error, 'personal access token cannot mint another token');
+    assert.equal((await api.post(`/api/me/tokens/${created.body.token_id}/revoke`, {}, 'dev-planner')).status, 404);
+
+    const revoked = await api.post(`/api/me/tokens/${created.body.token_id}/revoke`, {}, 'dev-prover');
+    assert.equal(revoked.status, 200);
+    assert.equal(revoked.body.active, false);
+    assert.ok(revoked.body.revoked_at > 0);
+    assert.equal((await api.get('/api/health', created.body.token)).status, 401, 'revoked PAT stops authenticating');
+    assert.equal((await api.get('/api/me/tokens', 'dev-prover')).body
+      .find((pat) => pat.token_id === created.body.token_id).active, false);
+    const again = await api.post(`/api/me/tokens/${created.body.token_id}/revoke`, {}, 'dev-prover');
+    assert.equal(again.status, 200);
+    assert.equal(again.body.revoked_at, revoked.body.revoked_at);
+  });
+
+  it('validates PAT bodies and role ceilings like the Host', async () => {
+    const bad = [
+      [{ label: 'x', extra: 1 }, 400],
+      [{ label: 5 }, 400],
+      [{ label: 'x', expires_hours: 0 }, 400],
+      [{ label: 'x', expires_hours: 8761 }, 400],
+      [{ label: 'x', roles: ['bogus'] }, 400],
+      [{ label: 'x', roles: [] }, 400],
+      [{ label: 'x', roles: ['prover', 'planner'] }, 400],
+      [{ label: 'x', roles: ['verifier', 'draft_verifier'] }, 400],
+      [{ label: 'x', roles: ['planner'] }, 403],
+      [{ label: 'x', roles: ['admin'] }, 403],
+      [{ label: 'x'.repeat(129) }, 400],
+      [{ label: 'leak pmi_abcdefghijklmnopqrstuvwx' }, 400],
+    ];
+    for (const [body, status] of bad) {
+      const reply = await api.post('/api/me/tokens', body, 'dev-prover');
+      assert.equal(reply.status, status, `${JSON.stringify(body)} → ${reply.status} ${JSON.stringify(reply.body)}`);
+    }
+    const defaulted = await api.post('/api/me/tokens', {}, 'dev-planner');
+    assert.equal(defaulted.status, 201);
+    assert.equal(defaulted.body.role, 'planner');
+    assert.deepEqual(defaulted.body.roles, ['planner']);
+    assert.equal((await api.post(`/api/me/tokens/${defaulted.body.token_id}/revoke`, {}, 'dev-planner')).status, 200);
+  });
+});
+
+describe('v2 · admin node attribution (/api/admin/nodes*)', () => {
+  let api;
+  before(async () => {
+    api = await freshClient();
+  });
+
+  it('reads a node attribution with audit history for admins only', async () => {
+    const detail = await api.get('/api/admin/nodes/deep-5-side', 'dev-admin');
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.node_id, 'deep-5-side');
+    assert.equal(detail.body.task_id, 'L-deep-tree-069');
+    assert.equal(detail.body.status, 'VERIFIED');
+    assert.equal(detail.body.contributor, 'chen');
+    assert.equal(detail.body.canonical_member, 'chen');
+    assert.deepEqual(detail.body.history, []);
+    assert.equal((await api.get('/api/admin/nodes/deep-5-side', null)).status, 401);
+    assert.equal((await api.get('/api/admin/nodes/deep-5-side', 'dev-planner')).status, 403);
+    assert.equal((await api.get('/api/admin/nodes/deep-5-side', 'dev-prover')).status, 403);
+    const missing = await api.get('/api/admin/nodes/nope', 'dev-admin');
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.error, 'node_not_found');
+  });
+
+  it('corrects contributor attribution statefully with CAS, audit rows and Host validation', async () => {
+    const open = await api.post('/api/admin/nodes/deep-8/contributor', { contributor: 'Alice', reason: 'x' }, 'dev-admin');
+    assert.equal(open.status, 409);
+    assert.equal(open.body.error, 'node_not_attributable');
+
+    const stale = await api.post('/api/admin/nodes/deep-5-side/contributor', {
+      contributor: 'Alice', reason: 'x', expected_contributor: 'bob',
+    }, 'dev-admin');
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error, 'contributor_changed');
+
+    const invalid = [
+      [{ contributor: 'a b', reason: 'x' }, 'invalid_contributor'],
+      [{ contributor: ':cli', reason: 'x' }, 'invalid_contributor'],
+      [{ contributor: 'a:b:c', reason: 'x' }, 'invalid_contributor'],
+      [{ contributor: 'Alice', reason: '   ' }, 'invalid_reason'],
+      [{ contributor: 'Alice', reason: 'x'.repeat(1001) }, 'invalid_reason'],
+      [{ contributor: 'Alice', reason: 'leak pmi_abcdefghijklmnopqrstuvwx' }, 'submitted data contains a ProofMesh credential'],
+      [{ contributor: 'Alice', reason: 'x', unexpected: true }, null],
+    ];
+    for (const [body, error] of invalid) {
+      const reply = await api.post('/api/admin/nodes/deep-5-side/contributor', body, 'dev-admin');
+      assert.equal(reply.status, 400, JSON.stringify(body));
+      if (error) assert.equal(reply.body.error, error, JSON.stringify(body));
+    }
+    assert.equal((await api.post('/api/admin/nodes/deep-5-side/contributor',
+      { contributor: 'Alice', reason: 'x' }, 'dev-prover')).status, 403);
+    assert.equal((await api.post('/api/admin/nodes/deep-5-side/contributor',
+      { contributor: 'Alice', reason: 'x' }, null)).status, 401);
+    assert.equal((await api.post('/api/admin/nodes/nope/contributor',
+      { contributor: 'Alice', reason: 'x' }, 'dev-admin')).status, 404);
+
+    const corrected = await api.post('/api/admin/nodes/deep-5-side/contributor', {
+      contributor: 'Alice:claude', reason: '原样代交', expected_contributor: 'chen',
+    }, 'dev-admin');
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.body.changed, true);
+    assert.equal(corrected.body.old_contributor, 'chen');
+    assert.equal(corrected.body.new_contributor, 'Alice:claude');
+    assert.equal(corrected.body.contributor, 'Alice:claude');
+    assert.equal(corrected.body.canonical_member, 'Alice');
+    assert.ok(Number.isInteger(corrected.body.audit_id) && corrected.body.audit_id >= 1);
+
+    const after = await api.get('/api/admin/nodes/deep-5-side', 'dev-admin');
+    assert.equal(after.body.contributor, 'Alice:claude');
+    assert.equal(after.body.history.length, 1);
+    assert.deepEqual(Object.keys(after.body.history[0]).sort(),
+      ['actor', 'at', 'id', 'new_contributor', 'old_contributor', 'reason']);
+    assert.equal(after.body.history[0].actor, 'ada');
+    assert.equal(after.body.history[0].old_contributor, 'chen');
+    assert.equal(after.body.history[0].new_contributor, 'Alice:claude');
+    assert.equal(after.body.history[0].reason, '原样代交');
+    assert.equal(after.body.history[0].id, corrected.body.audit_id);
+
+    const noop = await api.post('/api/admin/nodes/deep-5-side/contributor', {
+      contributor: ' Alice:claude ', reason: 'same', expected_contributor: 'Alice:claude',
+    }, 'dev-admin');
+    assert.equal(noop.status, 200);
+    assert.equal(noop.body.changed, false);
+    assert.equal(noop.body.audit_id, null);
+    assert.equal(noop.body.old_contributor, 'Alice:claude');
+    assert.equal(noop.body.new_contributor, 'Alice:claude');
+
+    const second = await api.post('/api/admin/nodes/deep-5-side/contributor', {
+      contributor: 'Bob:tool', reason: '再次更正', expected_contributor: 'Alice:claude',
+    }, 'dev-admin');
+    assert.equal(second.status, 200);
+    assert.equal(second.body.changed, true);
+    assert.ok(second.body.audit_id > corrected.body.audit_id);
+    const history = (await api.get('/api/admin/nodes/deep-5-side', 'dev-admin')).body.history;
+    assert.deepEqual(history.map((row) => row.id), [second.body.audit_id, corrected.body.audit_id]);
+
+    // Explicit null compares against a NULL contributor (decomposed deep-0 has none).
+    const decomposed = await api.post('/api/admin/nodes/deep-0/contributor', {
+      contributor: 'Proxy:cli', reason: '原样代交', expected_contributor: null,
+    }, 'dev-admin');
+    assert.equal(decomposed.status, 200);
+    assert.equal(decomposed.body.changed, true);
+    assert.equal(decomposed.body.old_contributor, null);
+    assert.equal(decomposed.body.canonical_member, 'Proxy');
+  });
+});
+
+describe('v2 · v4 project writes (/api/v4/projects/{p}/...)', () => {
+  const manifest = {
+    schema_version: 1,
+    bench_id: 'parity-725',
+    version: '0.3.0',
+    display_name: 'Parity 725',
+    work_kinds: { hypothesis_probe: { label: '假设探针' } },
+    delivery_kinds: { probe_report: { capabilities: ['numerical_probe'] } },
+  };
+  let api;
+  before(async () => {
+    api = await freshClient();
+  });
+
+  it('binds, pauses, rebinds and rejects stale revisions, invalid manifests and owner mismatch', async () => {
+    const created = await api.post('/api/v4/projects', {
+      project_id: 'flow', title: 'Flow project', members: ['bob'], visibility: 'private',
+    }, 'dev-planner');
+    assert.equal(created.status, 200);
+    assert.equal(created.body.owner_id, 'lin');
+
+    const bindBody = { expected_revision: 0, enabled: true, manifest };
+    assert.equal((await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: null, body: bindBody })).status, 401);
+    assert.equal((await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: 'dev-verifier', body: bindBody })).status, 403);
+    assert.equal((await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: 'dev-prover', body: bindBody })).status, 403);
+
+    const bound = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: 'dev-planner', body: bindBody });
+    assert.equal(bound.status, 200);
+    assert.deepEqual(bound.body, {
+      project_id: 'flow', bench_id: 'parity-725', revision: 1, enabled: true, manifest_version: '0.3.0',
+    });
+    const benchList = (await api.get('/api/v4/projects/flow', 'dev-prover')).body.benches;
+    assert.equal(benchList.length, 1);
+    assert.equal(benchList[0].manifest_version, '0.3.0');
+
+    // A toggle without a manifest needs expected_revision > 0 (Host `Binding`
+    // validate), while a valid manifest at a stale revision hits 409.
+    const noManifestToggle = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: 'dev-planner', body: { expected_revision: 0, enabled: true } });
+    assert.equal(noManifestToggle.status, 400);
+    assert.equal(noManifestToggle.body.error, 'invalid_project_request');
+    const stale = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: 'dev-planner', body: { expected_revision: 0, enabled: true, manifest } });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error, 'binding_revision_changed');
+
+    const paused = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: 'dev-planner', body: { expected_revision: 1, enabled: false } });
+    assert.equal(paused.status, 200);
+    assert.equal(paused.body.revision, 2);
+    assert.equal(paused.body.enabled, false);
+    assert.equal(paused.body.manifest_version, '0.3.0');
+
+    const invalidManifest = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725', {
+      token: 'dev-planner',
+      body: { expected_revision: 2, enabled: true, manifest: { ...manifest, schema_version: 2 } },
+    });
+    assert.equal(invalidManifest.status, 400);
+    assert.equal(invalidManifest.body.error, 'invalid_project_request');
+    const badCapabilities = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725', {
+      token: 'dev-planner',
+      body: {
+        expected_revision: 2, enabled: true,
+        manifest: { ...manifest, delivery_kinds: { probe_report: { capabilities: 'nope' } } },
+      },
+    });
+    assert.equal(badCapabilities.status, 400);
+    assert.equal(badCapabilities.body.error, 'invalid_project_request');
+    const noManifestInitial = await api.call('PUT', '/api/v4/projects/flow/benches/other-bench', {
+      token: 'dev-planner', body: { expected_revision: 0, enabled: true },
+    });
+    assert.equal(noManifestInitial.status, 400);
+
+    const immutable = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725', {
+      token: 'dev-planner',
+      body: { expected_revision: 2, enabled: true, manifest: { ...manifest, display_name: 'Changed' } },
+    });
+    assert.equal(immutable.status, 409);
+    assert.equal(immutable.body.error, 'manifest_version_immutable');
+
+    const rebound = await api.call('PUT', '/api/v4/projects/flow/benches/parity-725',
+      { token: 'dev-planner', body: { expected_revision: 2, enabled: true } });
+    assert.equal(rebound.status, 200);
+    assert.deepEqual(rebound.body, {
+      project_id: 'flow', bench_id: 'parity-725', revision: 3, enabled: true, manifest_version: '0.3.0',
+    });
+
+    // Planner member that is not the owner gets 403 project_owner_required.
+    const owned = await api.post('/api/v4/projects', {
+      project_id: 'owner-lab', title: 'Owner lab', members: ['lin'], visibility: 'private',
+    }, 'dev-admin');
+    assert.equal(owned.status, 200);
+    assert.equal(owned.body.owner_id, 'ada');
+    const notOwner = await api.call('PUT', '/api/v4/projects/owner-lab/benches/parity-725', {
+      token: 'dev-planner', body: { expected_revision: 0, enabled: true, manifest },
+    });
+    assert.equal(notOwner.status, 403);
+    assert.equal(notOwner.body.error, 'project_owner_required');
+  });
+
+  it('runs the claim → submit → review lifecycle with version/epoch/state transitions', async () => {
+    const created = await api.post('/api/v4/projects', {
+      project_id: 'life', title: 'Lifecycle', members: ['bob'], visibility: 'private',
+    }, 'dev-planner');
+    assert.equal(created.status, 200);
+    const bound = await api.call('PUT', '/api/v4/projects/life/benches/parity-725', {
+      token: 'dev-planner', body: { expected_revision: 0, enabled: true, manifest },
+    });
+    assert.equal(bound.status, 200);
+
+    const workBody = {
+      work_id: 'w1', bench_id: 'parity-725', manifest_version: '0.3.0',
+      kind: 'hypothesis_probe', title: 'Probe one', spec: { samples: [16, 32] },
+    };
+    assert.equal((await api.post('/api/v4/projects/life/work', workBody, null)).status, 401);
+    assert.equal((await api.post('/api/v4/projects/life/work', workBody, 'dev-verifier')).status, 403);
+    assert.equal((await api.post('/api/v4/projects/life/work', workBody, 'dev-prover')).status, 403);
+    const workCreated = await api.post('/api/v4/projects/life/work', workBody, 'dev-planner');
+    assert.equal(workCreated.status, 200);
+    assert.deepEqual(workCreated.body, {
+      project_id: 'life', bench_id: 'parity-725', work_id: 'w1', manifest_version: '0.3.0',
+      source: null, sources: [],
+    });
+    assert.equal((await api.post('/api/v4/projects/life/work', workBody, 'dev-planner')).status, 200, 'create replay');
+    const conflictWork = await api.post('/api/v4/projects/life/work', { ...workBody, title: 'Different' }, 'dev-planner');
+    assert.equal(conflictWork.status, 409);
+    assert.equal(conflictWork.body.error, 'work_id_conflict');
+    const unsupported = await api.post('/api/v4/projects/life/work',
+      { ...workBody, work_id: 'w-bad', kind: 'theorem' }, 'dev-planner');
+    assert.equal(unsupported.status, 409);
+    assert.equal(unsupported.body.error, 'unsupported_work_kind');
+    assert.equal((await api.post('/api/v4/projects/life/work', { ...workBody, work_id: 'w-missing', bench_id: 'nope' }, 'dev-planner')).status, 404);
+    assert.equal((await api.post('/api/v4/projects/life/work', { work_id: 'w-invalid', bench_id: 'parity-725', manifest_version: '0.3.0', kind: 'hypothesis_probe', title: '', spec: {} }, 'dev-planner')).status, 400);
+    assert.equal((await api.post('/api/v4/projects/life/work', { work_id: 'w-no-title' }, 'dev-planner')).status, 400);
+
+    const detailBefore = (await api.get('/api/v4/projects/life/work/w1', 'dev-prover')).body;
+    assert.equal(detailBefore.status, 'OPEN');
+    assert.equal(detailBefore.work_version, 1);
+    assert.equal(detailBefore.lease_epoch, 0);
+    assert.equal(detailBefore.events.at(-1).event_kind, 'work.created');
+    assert.equal((await api.get('/api/v4/projects/life/work', 'dev-prover')).body
+      .items.find((row) => row.work_id === 'w1').claimable, true);
+
+    // Claim: verifier-only 403; anonymous 401; prover member 200; stale epoch 409.
+    assert.equal((await api.post('/api/v4/projects/life/work/w1/claim', { work_version: 1, expected_epoch: 0 }, 'dev-verifier')).status, 403);
+    assert.equal((await api.post('/api/v4/projects/life/work/w1/claim', { work_version: 1, expected_epoch: 0 }, null)).status, 401);
+    assert.equal((await api.post('/api/v4/projects/life/work/w1/claim', { work_version: 1, expected_epoch: 1 }, 'dev-prover')).status, 409);
+    const claimed = await api.post('/api/v4/projects/life/work/w1/claim', { work_version: 1, expected_epoch: 0 }, 'dev-prover');
+    assert.equal(claimed.status, 200);
+    assert.equal(claimed.body.holder_id, 'bob');
+    assert.equal(claimed.body.work_version, 1);
+    assert.equal(claimed.body.lease_epoch, 1);
+    assert.equal(typeof claimed.body.expires_at, 'string');
+    const detailLeased = (await api.get('/api/v4/projects/life/work/w1', 'dev-prover')).body;
+    assert.equal(detailLeased.status, 'LEASED');
+    assert.equal(detailLeased.holder_id, 'bob');
+    assert.equal(detailLeased.lease_epoch, 1);
+    const again = await api.post('/api/v4/projects/life/work/w1/claim', { work_version: 1, expected_epoch: 0 }, 'dev-prover');
+    assert.equal(again.status, 409);
+    assert.equal(again.body.error, 'work_not_claimable');
+
+    const content = '# report\n\nprobe ok\n';
+    const contentSha = createHash('sha256').update(content).digest('hex');
+    const submitBody = {
+      work_version: 1, lease_epoch: 1, request_id: 'req-1', kind: 'probe_report',
+      input_fingerprint: `sha256:${'c'.repeat(64)}`, config_sha256: 'c'.repeat(64),
+      evidence_level: 'numerical', content,
+    };
+    // Non-holder cannot submit; body validation matches the Host struct.
+    const notHolder = await api.post('/api/v4/projects/life/work/w1/deliveries', submitBody, 'dev-planner');
+    assert.equal(notHolder.status, 409);
+    assert.equal(notHolder.body.error, 'stale_work_or_lease');
+    assert.equal((await api.post('/api/v4/projects/life/work/w1/deliveries', { ...submitBody, config_sha256: 'C'.repeat(64) }, 'dev-prover')).status, 400);
+    assert.equal((await api.post('/api/v4/projects/life/work/w1/deliveries', { ...submitBody, kind: 'unknown_kind' }, 'dev-prover')).status, 409);
+    assert.equal((await api.post('/api/v4/projects/life/work/w1/deliveries', { request_id: 'req-x' }, 'dev-prover')).status, 400);
+
+    const submitted = await api.post('/api/v4/projects/life/work/w1/deliveries', submitBody, 'dev-prover');
+    assert.equal(submitted.status, 200);
+    assert.ok(/^delivery-\d+$/.test(submitted.body.delivery_id));
+    assert.equal(submitted.body.version, 1);
+    assert.equal(submitted.body.author_id, 'bob');
+    assert.equal(submitted.body.content_sha256, contentSha);
+    const replay = await api.post('/api/v4/projects/life/work/w1/deliveries', submitBody, 'dev-prover');
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.delivery_id, submitted.body.delivery_id);
+    const conflictSubmit = await api.post('/api/v4/projects/life/work/w1/deliveries',
+      { ...submitBody, content: 'different body\n' }, 'dev-prover');
+    assert.equal(conflictSubmit.status, 409);
+    assert.equal(conflictSubmit.body.error, 'request_id_conflict');
+
+    const workAfterSubmit = (await api.get('/api/v4/projects/life/work/w1', 'dev-prover')).body;
+    assert.equal(workAfterSubmit.status, 'SUBMITTED');
+    assert.equal(workAfterSubmit.holder_id, null);
+    assert.equal(workAfterSubmit.delivery_id, submitted.body.delivery_id);
+    assert.equal(workAfterSubmit.events.at(-1).event_kind, 'delivery.submitted');
+    const deliveryRow = (await api.get('/api/v4/projects/life/deliveries', 'dev-prover')).body
+      .items.find((row) => row.delivery_id === submitted.body.delivery_id);
+    assert.equal(deliveryRow.review_status, 'pending');
+    assert.equal(deliveryRow.is_current, true);
+    const deliveryDetail = (await api.get(`/api/v4/projects/life/deliveries/${submitted.body.delivery_id}`, 'dev-prover')).body;
+    assert.equal(deliveryDetail.content, content);
+    assert.equal(deliveryDetail.content_sha256, contentSha);
+    assert.equal(deliveryDetail.request_id, 'req-1');
+
+    // Review: planner required, self-review forbidden, accepted persists and is idempotent.
+    assert.equal((await api.post(`/api/v4/projects/life/deliveries/${submitted.body.delivery_id}/review`,
+      { version: 1, decision: 'accepted', note: 'ok' }, 'dev-prover')).status, 403);
+    const accepted = await api.post(`/api/v4/projects/life/deliveries/${submitted.body.delivery_id}/review`,
+      { version: 1, decision: 'accepted', note: 'ok' }, 'dev-planner');
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(accepted.body, {
+      delivery_id: submitted.body.delivery_id, version: 1, review_status: 'accepted', reviewer_id: 'lin',
+    });
+    const afterAccept = (await api.get(`/api/v4/projects/life/deliveries/${submitted.body.delivery_id}`, 'dev-prover')).body;
+    assert.equal(afterAccept.review_status, 'accepted');
+    assert.equal(afterAccept.reviewer_id, 'lin');
+    assert.equal(afterAccept.review_note, 'ok');
+    assert.equal((await api.get('/api/v4/projects/life/work/w1', 'dev-prover')).body.status, 'ACCEPTED');
+    assert.equal((await api.post(`/api/v4/projects/life/deliveries/${submitted.body.delivery_id}/review`,
+      { version: 1, decision: 'accepted', note: 'ok' }, 'dev-planner')).status, 200, 'same review replay');
+    const revised = await api.post(`/api/v4/projects/life/deliveries/${submitted.body.delivery_id}/review`,
+      { version: 1, decision: 'accepted', note: 'changed' }, 'dev-planner');
+    assert.equal(revised.status, 409);
+    assert.equal(revised.body.error, 'delivery_already_reviewed');
+
+    // needs_revision reopens the work at version+1 and supersedes the old delivery.
+    const w2 = await api.post('/api/v4/projects/life/work', { ...workBody, work_id: 'w2', title: 'Probe two' }, 'dev-planner');
+    assert.equal(w2.status, 200);
+    const claim2 = await api.post('/api/v4/projects/life/work/w2/claim', { work_version: 1, expected_epoch: 0 }, 'dev-prover');
+    assert.equal(claim2.status, 200);
+    const submit2 = await api.post('/api/v4/projects/life/work/w2/deliveries',
+      { ...submitBody, request_id: 'req-2', content: 'second report\n' }, 'dev-prover');
+    assert.equal(submit2.status, 200);
+    const needsRevision = await api.post(`/api/v4/projects/life/deliveries/${submit2.body.delivery_id}/review`,
+      { version: 1, decision: 'needs_revision', note: 'add base case' }, 'dev-planner');
+    assert.equal(needsRevision.status, 200);
+    assert.equal(needsRevision.body.review_status, 'needs_revision');
+    const reopened = (await api.get('/api/v4/projects/life/work/w2', 'dev-prover')).body;
+    assert.equal(reopened.status, 'OPEN');
+    assert.equal(reopened.work_version, 2);
+    assert.equal(reopened.delivery_id, null);
+    const oldRow = (await api.get('/api/v4/projects/life/deliveries', 'dev-prover')).body
+      .items.find((row) => row.delivery_id === submit2.body.delivery_id);
+    assert.equal(oldRow.is_current, false);
+    const reclaim = await api.post('/api/v4/projects/life/work/w2/claim', { work_version: 2, expected_epoch: 1 }, 'dev-prover');
+    assert.equal(reclaim.status, 200);
+    assert.equal(reclaim.body.lease_epoch, 2);
+
+    // A planner cannot review their own delivery (hidden-01 is owned by lin).
+    const selfClaim = await api.post('/api/v4/projects/hidden/work/hidden-01/claim', { work_version: 1, expected_epoch: 0 }, 'dev-planner');
+    assert.equal(selfClaim.status, 200);
+    const selfSubmit = await api.post('/api/v4/projects/hidden/work/hidden-01/deliveries', {
+      ...submitBody, work_version: 1, lease_epoch: 1, request_id: 'req-self',
+      kind: 'theorem_report', content: 'self delivery\n', input_fingerprint: `sha256:${'d'.repeat(64)}`,
+      config_sha256: 'd'.repeat(64), evidence_level: 'observation',
+    }, 'dev-planner');
+    assert.equal(selfSubmit.status, 200);
+    const selfReview = await api.post(`/api/v4/projects/hidden/deliveries/${selfSubmit.body.delivery_id}/review`,
+      { version: 1, decision: 'accepted', note: 'self' }, 'dev-planner');
+    assert.equal(selfReview.status, 403);
+    assert.equal(selfReview.body.error, 'self_review_forbidden');
+  });
+
+  it('records, lists, searches and reads project knowledge with validation', async () => {
+    const createdProject = await api.post('/api/v4/projects', {
+      project_id: 'know', title: 'Knowledge', visibility: 'public',
+    }, 'dev-planner');
+    assert.equal(createdProject.status, 200);
+    const privateProject = await api.post('/api/v4/projects', {
+      project_id: 'know-private', title: 'Private knowledge', visibility: 'private',
+    }, 'dev-planner');
+    assert.equal(privateProject.status, 200);
+
+    const entry = {
+      entry_id: 'k-1', kind: 'note', title: 'First note', content: 'alpha beta prime',
+      tags: ['mathlib'], metadata: { source: 'test' },
+    };
+    assert.equal((await api.post('/api/v4/projects/know/knowledge', entry, null)).status, 401);
+    assert.equal((await api.post('/api/v4/projects/know/knowledge', entry, 'dev-verifier')).status, 403);
+    assert.equal((await api.post('/api/v4/projects/know/knowledge', entry, 'dev-prover')).status, 403);
+    const posted = await api.post('/api/v4/projects/know/knowledge', entry, 'dev-planner');
+    assert.equal(posted.status, 200);
+    assert.deepEqual(posted.body, {
+      project_id: 'know', entry_id: 'k-1', kind: 'note', title: 'First note',
+      tags: ['mathlib'], metadata: { source: 'test' }, created_by: 'lin',
+    });
+    assert.equal((await api.post('/api/v4/projects/know/knowledge', entry, 'dev-planner')).status, 200, 'replay');
+    const conflict = await api.post('/api/v4/projects/know/knowledge', { ...entry, content: 'changed' }, 'dev-planner');
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.error, 'knowledge_entry_conflict');
+
+    const list = await api.get('/api/v4/projects/know/knowledge', null);
+    assert.equal(list.status, 200);
+    assert.equal(list.headers.get('vary'), 'Authorization, Cookie');
+    assert.equal(list.body.items.length, 1);
+    assert.equal(list.body.items[0].content_preview, 'alpha beta prime');
+    assert.equal('content' in list.body.items[0], false);
+    const detail = await api.get('/api/v4/projects/know/knowledge/k-1', null);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.content, 'alpha beta prime');
+    assert.deepEqual(detail.body.tags, ['mathlib']);
+
+    await api.post('/api/v4/projects/know/knowledge',
+      { entry_id: 'k-2', kind: 'note', title: 'Second', content: 'gamma', tags: ['other'] }, 'dev-planner');
+    await api.post('/api/v4/projects/know/knowledge',
+      { entry_id: 'k-3', kind: 'lemma', title: 'Third', content: 'prime delta', tags: ['mathlib'] }, 'dev-planner');
+    assert.deepEqual((await api.get('/api/v4/projects/know/knowledge?q=prime', null)).body.items.map((row) => row.entry_id), ['k-1', 'k-3']);
+    assert.deepEqual((await api.get('/api/v4/projects/know/knowledge?kind=note', null)).body.items.map((row) => row.entry_id), ['k-1', 'k-2']);
+    assert.deepEqual((await api.get('/api/v4/projects/know/knowledge?tag=mathlib', null)).body.items.map((row) => row.entry_id), ['k-1', 'k-3']);
+    const paged = await api.get('/api/v4/projects/know/knowledge?limit=1&after=k-1', null);
+    assert.deepEqual(paged.body.items.map((row) => row.entry_id), ['k-2']);
+    assert.equal(paged.body.next_after, 'k-2');
+    const tail = await api.get('/api/v4/projects/know/knowledge?limit=1&after=k-3', null);
+    assert.deepEqual(tail.body.items, []);
+    assert.equal(tail.body.next_after, null);
+
+    assert.equal((await api.post('/api/v4/projects/know/knowledge',
+      { entry_id: 'bad id', kind: 'note', title: 'x', content: 'y' }, 'dev-planner')).status, 400);
+    assert.equal((await api.post('/api/v4/projects/know/knowledge',
+      { entry_id: 'k-4', kind: 'note', title: ' ', content: 'y' }, 'dev-planner')).status, 400);
+    assert.equal((await api.post('/api/v4/projects/know/knowledge',
+      { entry_id: 'k-5', kind: 'note', title: 'x', content: 'y', tags: 'bad' }, 'dev-planner')).status, 400);
+    assert.equal((await api.get('/api/v4/projects/know/knowledge?limit=0', null)).status, 400);
+    assert.equal((await api.get('/api/v4/projects/know/knowledge?bogus=1', null)).status, 400);
+    assert.equal((await api.get('/api/v4/projects/know/knowledge/missing', null)).status, 404);
+    assert.equal((await api.get('/api/v4/projects/know/knowledge', 'dev-verifier')).status, 403);
+    assert.equal((await api.get('/api/v4/projects/know-private/knowledge', null)).status, 404);
+    assert.equal((await api.get('/api/v4/projects/know-private/knowledge', 'dev-planner')).status, 200);
   });
 });

@@ -40,9 +40,20 @@
  *   MOCK_PLANNER_CAN_CREATE_TASKS=0     startup value of the planner_can_create_tasks setting
  *
  * Seed data is deterministic (no Math.random): timestamps are relative to process start.
+ *
+ * Host-truth notes (#220, verified against Host @bac0247):
+ *   - GET /api/runtime is public-dashboard readable but 403 for verifier-only;
+ *     GET /api/leaderboard and GET /api/dispatch/queue allow any authenticated
+ *     role, verifier-only included (auth/mod.rs::authorize; routes/live.rs;
+ *     routes/dispatch.rs).
+ *   - POST /auth/github/account answers 403 `GitHub session expired` when the
+ *     Web session is absent/expired/invalid.
+ *   - Routes in this file that the Rust router retired or never mounted are kept
+ *     only as mock-regression fixtures (see the header of
+ *     tests/mock-contract.test.mjs); they are NOT evidence of Host compatibility.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 
 /* -------------------------------------------------------------------------- */
@@ -562,6 +573,29 @@ function seedTokens() {
   ];
 }
 
+/* Personal access tokens (`pmt_`) are member-scoped and separate from the
+ * invite/redeemed member tokens above. `POST /api/me/tokens` mints one for the
+ * caller, `GET /api/me/tokens` lists only the caller's own rows and
+ * `POST /api/me/tokens/{id}/revoke` revokes only the caller's own row. */
+function patRecord(fields) {
+  return {
+    token_id: '', token_hint: 'pmt_ab…c0de', label: '', member_id: 'bob',
+    role: 'prover', roles: ['prover'], created_at: STARTED - 86400,
+    expires_at: null, revoked_at: null, last_used_at: null, active: true, ...fields,
+  };
+}
+
+function patActive(record) {
+  return !record.revoked_at && (record.expires_at === null || record.expires_at > now());
+}
+
+function seedPats() {
+  return [
+    patRecord({ token_id: 'pat_demo0001', token_hint: 'pmt_cl…c0de', label: 'CLI 登录', member_id: 'bob', role: 'prover', roles: ['prover'] }),
+    patRecord({ token_id: 'pat_demo0002', token_hint: 'pmt_ol…b0b0', label: '旧脚本', member_id: 'bob', role: 'prover', roles: ['prover'], revoked_at: STARTED - 7200, active: false }),
+  ];
+}
+
 const agentId = (member, slot) => `${member}:prover-${slot}-${sha256(`${member}/${slot}`).slice(0, 8)}`;
 
 function seedAgents() {
@@ -629,6 +663,11 @@ const STATE = {
   invites: seedInvites(),
   tokens: seedTokens(),
   issuedTokens: new Map(), // bearer secret → token_id
+  pats: seedPats(),
+  issuedPats: new Map(), // bearer secret → PAT token_id
+  nodeHistory: {}, // node_id → contributor audit rows (newest last)
+  nextAuditId: 1,
+  nextDelivery: 2,
   redeemAttempts: [],
   verifierCooldown: { 'worker-02': STARTED + 600 },
   healthEvents: seedHealthEvents(),
@@ -1113,6 +1152,138 @@ function agentsSnapshot(memberId, activity) {
   };
 }
 
+/* --------------------------- personal access tokens ------------------------- */
+
+function requirePatMember(ctx) {
+  const me = requireAuth(ctx);
+  if (isVerifierOnly(me)) fail(403, 'verifier role restricted to worker endpoints');
+  if (!me.member_id) fail(403, 'a named Prover member token is required');
+  return me;
+}
+
+/** `POST /api/me/tokens/{id}/revoke` uses `authorize_token_owner` (ReadRoute::Health):
+ * a named verifier-only PAT may revoke itself, and only the caller's own row matches. */
+function requireTokenOwner(ctx) {
+  const me = requireAuth(ctx);
+  if (!me.member_id) fail(403, 'a named Prover member token is required');
+  return me;
+}
+
+function ownPatView(record) {
+  return { ...record, active: patActive(record) };
+}
+
+function getMyTokens(ctx) {
+  const me = requirePatMember(ctx);
+  const rows = STATE.pats
+    .filter((pat) => pat.member_id.toLowerCase() === me.member_id.toLowerCase())
+    .sort((a, b) => (b.created_at - a.created_at) || (a.token_id < b.token_id ? -1 : a.token_id > b.token_id ? 1 : 0))
+    .map(ownPatView);
+  return send(ctx, 200, rows);
+}
+
+const PAT_ROLE_ALIASES = { member: 'prover', maintainer: 'planner' };
+
+function normalizedRole(role) {
+  return PAT_ROLE_ALIASES[role] || role;
+}
+
+function memberAllowsRole(callerRoles, requestedRaw) {
+  const requested = normalizedRole(requestedRaw);
+  const has = (role) => callerRoles.includes(role);
+  switch (requested) {
+    case 'admin': return has('admin');
+    case 'planner': return has('planner') || has('admin');
+    case 'prover': return has('prover') || has('planner') || has('admin');
+    case 'trusted_verifier': return has('trusted_verifier') || has('admin');
+    case 'draft_verifier':
+    case 'verifier': return has('draft_verifier') || has('trusted_verifier') || has('admin');
+    default: return false;
+  }
+}
+
+/** `pm_domain::validate_member_roles`: canonicalize, reject conflicts, pick primary. */
+function validatePatRoles(requested) {
+  if (!Array.isArray(requested) || requested.length === 0) fail(400, 'invalid member roles');
+  const unique = new Set();
+  for (const raw of requested) {
+    if (typeof raw !== 'string') fail(400, 'invalid member roles');
+    const role = normalizedRole(raw);
+    if (!MEMBER_ROLES.has(role)) fail(400, 'invalid member roles');
+    unique.add(role);
+  }
+  const roles = [...unique].sort();
+  const verifierRoles = roles.filter((role) => VERIFIER_ROLES.has(role));
+  const primaryRoles = roles.filter((role) => !VERIFIER_ROLES.has(role));
+  if (verifierRoles.length > 1) fail(400, 'conflicting verifier roles');
+  if (primaryRoles.length > 1) fail(400, 'conflicting primary roles');
+  const primary = primaryRoles[0] || roles[0];
+  if (!primary) fail(400, 'invalid member roles');
+  return { primary, roles };
+}
+
+/** `pm_domain::secret_hint`: first 6 chars + ellipsis + last 4 chars. */
+function secretHint(secret) {
+  const chars = [...secret];
+  if (chars.length <= 10) return `${secret}…`;
+  return `${chars.slice(0, 6).join('')}…${chars.slice(-4).join('')}`;
+}
+
+function postMyTokens(ctx) {
+  const me = requirePatMember(ctx);
+  if (me.via_pat) fail(403, 'personal access token cannot mint another token');
+  rejectUnknown(ctx.body, ['label', 'roles', 'expires_hours']);
+  if (ctx.body.label !== undefined && typeof ctx.body.label !== 'string') fail(400, 'invalid_json');
+  if (ctx.body.roles !== undefined && !Array.isArray(ctx.body.roles)) fail(400, 'invalid_json');
+  if (ctx.body.expires_hours !== undefined
+    && (typeof ctx.body.expires_hours !== 'number' || !Number.isFinite(ctx.body.expires_hours))) fail(400, 'invalid_json');
+  const label = (ctx.body.label ?? '').trim();
+  if (Buffer.byteLength(label, 'utf8') > 128) fail(400, 'invalid label (maximum 128 bytes)');
+  if (containsProofMeshSecret(label)) fail(400, 'token label cannot contain credentials');
+  if (ctx.body.expires_hours !== undefined && (ctx.body.expires_hours < 0.01 || ctx.body.expires_hours > 8760)) {
+    fail(400, 'expires_hours must be between 0.01 and 8760');
+  }
+  const requested = ctx.body.roles === undefined ? [...me.roles] : ctx.body.roles;
+  const { primary, roles } = validatePatRoles(requested);
+  if (roles.some((role) => !memberAllowsRole(me.roles, role))) {
+    fail(403, 'cannot create token with roles above caller grants');
+  }
+  const activeCount = STATE.pats
+    .filter((pat) => pat.member_id.toLowerCase() === me.member_id.toLowerCase() && patActive(pat)).length;
+  if (activeCount >= 20) fail(409, 'active token limit reached (maximum 20)');
+  const tokenId = `pat_${randomBytes(6).toString('hex')}`;
+  const token = `pmt_${randomBytes(32).toString('base64url')}`;
+  const timestamp = now();
+  const record = patRecord({
+    token_id: tokenId,
+    token_hint: secretHint(token),
+    label,
+    member_id: me.member_id,
+    role: primary,
+    roles,
+    created_at: timestamp,
+    expires_at: ctx.body.expires_hours === undefined ? null : timestamp + ctx.body.expires_hours * 3600,
+    revoked_at: null,
+    last_used_at: null,
+  });
+  STATE.pats.unshift(record);
+  STATE.issuedPats.set(token, tokenId);
+  return send(ctx, 201, {
+    ...ownPatView(record),
+    token,
+    notice: 'This token is shown only once. Save it in PROOFMESH_TOKEN.',
+  });
+}
+
+function postMyTokenRevoke(ctx) {
+  const me = requireTokenOwner(ctx);
+  const record = STATE.pats.find((pat) => pat.token_id === ctx.params[0]
+    && pat.member_id.toLowerCase() === me.member_id.toLowerCase());
+  if (!record) fail(404, 'not found');
+  if (!record.revoked_at) record.revoked_at = now();
+  return send(ctx, 200, ownPatView(record));
+}
+
 /* -------------------------------- account ------------------------------- */
 
 function accountPayload() {
@@ -1152,6 +1323,12 @@ function identity(request) {
     if (record && record.active) {
       record.last_used_at = now();
       return { me: { role: record.role, roles: [...record.roles], member_id: record.member_id, token_id: record.token_id }, bad: false };
+    }
+    const patId = STATE.issuedPats.get(token);
+    const pat = patId ? STATE.pats.find((item) => item.token_id === patId) : null;
+    if (pat && patActive(pat)) {
+      pat.last_used_at = now();
+      return { me: { role: pat.role, roles: [...pat.roles], member_id: pat.member_id, token_id: pat.token_id, via_pat: true }, bad: false };
     }
     return { me: null, bad: true };
   }
@@ -1235,6 +1412,21 @@ function requireTasksRead(ctx) {
   return ctx.me;
 }
 
+/** Cross-task reads (`GET /api/leaderboard`, `/api/dispatch/queue`): the Rust
+ * Host only requires an authenticated credential for these two routes
+ * (`ReadRoute::Leaderboard` / `ReadRoute::DispatchQueue` in
+ * `rust/crates/pm-service/src/auth/mod.rs::AuthContext::authorize` are NOT in
+ * the verifier-only denied set; `pm-router/src/routes/live.rs` leaderboard and
+ * `dispatch.rs` queue accept any authenticated role). `MOCK_TOKENLESS_WORKBENCH`
+ * keeps the mock's anonymous compatibility mode. */
+function requireDispatchRead(ctx) {
+  if (!ctx.me) {
+    if (MOCK_TOKENLESS_WORKBENCH) return null;
+    fail(401, 'bearer token required');
+  }
+  return ctx.me;
+}
+
 function requireMember(ctx) {
   const me = requireAuth(ctx, '缺少 Bearer 令牌');
   if (isVerifierOnly(me) || !me.member_id) fail(403, 'a named Prover member token is required');
@@ -1249,7 +1441,9 @@ function requirePlanner(ctx) {
 }
 
 function requireAdmin(ctx) {
-  const me = requireAuth(ctx, 'authentication_required');
+  /* Host `authorize_admin` first calls `authorize(ReadRoute::Notices)`, so an
+     anonymous caller gets 401 `bearer token required`; non-admins get 403. */
+  const me = requireAuth(ctx);
   if (!isAdmin(me)) fail(403, 'admin role required');
   return me;
 }
@@ -1289,6 +1483,10 @@ function getBootstrap(ctx) {
 }
 
 function getRuntime(ctx) {
+  /* Host: `ReadRoute::Runtime` is public-dashboard readable but is in the
+     verifier-only denied set (`AuthContext::authorize`), so verifier-only gets
+     403 while anonymous callers are allowed when public_dashboard is enabled. */
+  if (ctx.me && isVerifierOnly(ctx.me)) fail(403, 'verifier role restricted to worker endpoints');
   if (!ctx.me && !MOCK_PUBLIC_DASHBOARD) fail(401, 'bearer token required');
   return send(ctx, 200, {
     service: 'ProofMesh',
@@ -1429,14 +1627,15 @@ function getClusterLive(ctx) {
 }
 
 function getLeaderboard(ctx) {
-  requireTasksRead(ctx);
+  requireDispatchRead(ctx);
   const snapshot = clusterSnapshot(ctx.me);
   return send(ctx, 200, {
     tasks_total: snapshot.outcomes.tasks_total,
     tasks_merged: snapshot.outcomes.tasks_merged,
-    // This dedicated route is authorized by requireTasksRead, which explicitly
-    // permits anonymous reads in MOCK_TOKENLESS_WORKBENCH mode. Do not derive
-    // its rows from the public snapshot: clusterSnapshot(null) must stay scrubbed.
+    // Host-truth: any authenticated role (including verifier-only) reads the
+    // leaderboard; only anonymous callers are 401 (except the mock's
+    // MOCK_TOKENLESS_WORKBENCH compatibility mode). Do not derive rows from
+    // the public snapshot: clusterSnapshot(null) must stay scrubbed.
     members: ctx.me ? snapshot.leaderboards.members : mockLeaderboardMembers(),
     totals: snapshot.tokens,
     scoring_formula: snapshot.leaderboards.scoring_formula,
@@ -1460,7 +1659,7 @@ function getVerifiers(ctx) {
 }
 
 function getDispatchQueue(ctx) {
-  requireTasksRead(ctx);
+  requireDispatchRead(ctx);
   const query = Object.fromEntries(queryPairs(ctx.url));
   const modelId = query.model_id !== undefined ? normalizeModelId(query.model_id) : 'unknown';
   const readyOnly = query.ready_only !== undefined ? parseBoolParam(query.ready_only, 'ready_only') : false;
@@ -1927,6 +2126,692 @@ function postMemberProject(ctx) {
     benches: [], work: [], deliveries: [], workDetails: {}, deliveryDetails: {},
   });
   return send(ctx, 200, { project_id: projectId, owner_id: owner, visibility });
+}
+
+/* -------------------------------------------------------------------------- */
+/*                     v4 project writes (active Host routes)                 */
+/* -------------------------------------------------------------------------- */
+
+/* Every write route below mirrors `rust/crates/pm-router/src/routes/projects.rs`:
+ * authorize(ReadRoute::Tasks) → anonymous 401, verifier-only 403; named member
+ * required; Bind/CreateWork/Review/RecordKnowledge additionally require a
+ * planner/admin (`to_planner_actor`). Membership/owner checks and error codes
+ * mirror `rust/crates/pm-data/src/repo/projects/{mod,work,delivery,knowledge}.rs`.
+ * Host returns 200 for these writes (no 201 in the projects router); validation
+ * failures are 400 `invalid_project_request`, structural JSON/type failures are
+ * 400 `invalid_project_json`, missing resources 404 `project_resource_not_found`. */
+
+const SHA256_LOWER_RE = /^[0-9a-f]{64}$/;
+
+function isText(value, max) {
+  return typeof value === 'string' && value.trim() !== '' && Buffer.byteLength(value, 'utf8') <= max && !value.includes('\0');
+}
+
+function jsonOk(value) {
+  if (typeof value === 'string') return !value.includes('\0');
+  if (Array.isArray(value)) return value.every(jsonOk);
+  if (isObj(value)) return Object.entries(value).every(([key, item]) => !key.includes('\0') && jsonOk(item));
+  return true;
+}
+
+function projectWriteActor(ctx, { planner = false } = {}) {
+  const me = requireAuth(ctx);
+  if (isVerifierOnly(me)) fail(403, 'verifier role restricted to worker endpoints');
+  if (!me.member_id) fail(403, 'named_member_required');
+  if (planner && !isPlanner(me)) fail(403, 'planner role required');
+  return me;
+}
+
+function projectForWrite(projectId, actor) {
+  const project = PROJECT_STATE.projects.find((item) => item.project_id === projectId);
+  if (!project || !(project.owner_id === actor || project.members.includes(actor))) {
+    fail(404, 'project_resource_not_found');
+  }
+  return project;
+}
+
+function requireProjectOwner(project, actor) {
+  if (project.owner_id !== actor) fail(403, 'project_owner_required');
+}
+
+function labelOk(value) {
+  if (typeof value !== 'string') return false;
+  const chars = [...value];
+  return chars.length >= 1 && chars.length <= 128 && value.trim() !== '' && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+/** Structural `Binding.manifest` check: serde `deny_unknown_fields` + field types. */
+function manifestShapeOk(manifest) {
+  if (!isObj(manifest)) return false;
+  const allowed = ['schema_version', 'bench_id', 'version', 'display_name', 'work_kinds', 'delivery_kinds'];
+  if (Object.keys(manifest).some((key) => !allowed.includes(key))) return false;
+  if (typeof manifest.schema_version !== 'number' || !Number.isInteger(manifest.schema_version)) return false;
+  if (typeof manifest.bench_id !== 'string' || typeof manifest.version !== 'string'
+    || typeof manifest.display_name !== 'string') return false;
+  return isObj(manifest.work_kinds) && isObj(manifest.delivery_kinds);
+}
+
+/** `pm_domain::projects::BenchManifest::validate_for` (semantic, 400 invalid_project_request). */
+function manifestError(manifest, bench) {
+  if (manifest.schema_version !== 1) return `schema_version must be 1, got ${manifest.schema_version}`;
+  if (!ID_RE.test(manifest.bench_id)) return 'invalid bench_id';
+  if (manifest.bench_id !== bench) return 'bench_id mismatch';
+  if (!ID_RE.test(manifest.version) || !/[1-9]/.test(manifest.version)) return 'invalid version';
+  if (!labelOk(manifest.display_name)) return 'invalid display_name';
+  for (const [field, kinds] of [['work_kinds', manifest.work_kinds], ['delivery_kinds', manifest.delivery_kinds]]) {
+    const names = Object.keys(kinds);
+    if (names.length < 1 || names.length > 64) return `${field} must contain 1..=64 entries`;
+    for (const [name, meta] of Object.entries(kinds)) {
+      if (!ID_RE.test(name)) return `invalid ${field} identifier`;
+      if (!isObj(meta)) return `${field}.${name} must be an object`;
+      if (!jsonOk(meta)) return `${field}.${name} contains a NUL character`;
+    }
+  }
+  for (const [name, meta] of Object.entries(manifest.work_kinds)) {
+    const unknown = Object.keys(meta).find((key) => key !== 'label');
+    if (unknown) return `work_kinds.${name}: unknown field ${unknown}`;
+    if ('label' in meta && !labelOk(meta.label)) return `work_kinds.${name}.label invalid`;
+  }
+  for (const [name, meta] of Object.entries(manifest.delivery_kinds)) {
+    const unknown = Object.keys(meta).find((key) => !['auto_verify_capability', 'capabilities', 'auto_accept_on_verify_pass'].includes(key));
+    if (unknown) return `delivery_kinds.${name}: unknown field ${unknown}`;
+    if ('auto_accept_on_verify_pass' in meta && meta.auto_accept_on_verify_pass !== false) {
+      return 'auto_accept_on_verify_pass must be false or omitted';
+    }
+    if ('auto_verify_capability' in meta
+      && !(typeof meta.auto_verify_capability === 'string' && ID_RE.test(meta.auto_verify_capability))) {
+      return 'invalid auto_verify_capability';
+    }
+    if ('capabilities' in meta) {
+      if (!Array.isArray(meta.capabilities)) return 'capabilities must be an array';
+      if (meta.capabilities.length > 64) return 'too many capabilities';
+      const seen = new Set();
+      for (const capability of meta.capabilities) {
+        if (typeof capability !== 'string' || !ID_RE.test(capability)) return 'invalid capability identifier';
+        if (capability === meta.auto_verify_capability) return 'capabilities repeats auto_verify_capability';
+        if (seen.has(capability)) return 'duplicate capability';
+        seen.add(capability);
+      }
+    }
+  }
+  return null;
+}
+
+function appendWorkEvent(detail, actor, kind, deliveryId = null) {
+  const events = detail.events || (detail.events = []);
+  const nextId = events.reduce((max, event) => Math.max(max, Number(event.event_id) || 0), 0) + 1;
+  events.push({
+    event_id: nextId,
+    event_kind: kind,
+    actor_id: actor,
+    work_version: detail.work_version,
+    lease_epoch: detail.lease_epoch,
+    delivery_id: deliveryId,
+    created_at: new Date().toISOString(),
+  });
+}
+
+function refreshDeliveryCurrent(project) {
+  for (const row of project.deliveries) {
+    const work = project.work.find((item) => item.work_id === row.work_id);
+    row.is_current = Boolean(work && row.version === work.work_version);
+  }
+}
+
+function putMemberBench(ctx) {
+  const me = projectWriteActor(ctx, { planner: true });
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 3 || parts[1] !== 'benches') fail(404, 'project_route_not_found');
+  const [projectId, , benchId] = parts;
+  const project = projectForWrite(projectId, me.member_id);
+  checkProjectMaintenance();
+  rejectUnknown(ctx.body, ['expected_revision', 'enabled', 'manifest']);
+  if (typeof ctx.body.expected_revision !== 'number' || !Number.isInteger(ctx.body.expected_revision)
+    || ctx.body.expected_revision < 0 || typeof ctx.body.enabled !== 'boolean') {
+    fail(400, 'invalid_project_json');
+  }
+  if ('manifest' in ctx.body && !manifestShapeOk(ctx.body.manifest)) fail(400, 'invalid_project_json');
+  if (!ID_RE.test(benchId)) fail(400, 'invalid_project_request');
+  const manifest = ctx.body.manifest;
+  if (manifest === undefined && ctx.body.expected_revision === 0) fail(400, 'invalid_project_request');
+  if (manifest !== undefined) {
+    const error = manifestError(manifest, benchId);
+    if (error) fail(400, 'invalid_project_request');
+  }
+  requireProjectOwner(project, me.member_id);
+  project.manifestHistory ??= {};
+  for (const bench of project.benches) {
+    const key = `${bench.bench_id}@${bench.manifest_version}`;
+    if (!(key in project.manifestHistory)) project.manifestHistory[key] = JSON.stringify(bench.manifest);
+  }
+  const old = project.benches.find((item) => item.bench_id === benchId) || null;
+  if ((old ? old.revision : 0) !== ctx.body.expected_revision) fail(409, 'binding_revision_changed');
+  if (!old && project.benches.length >= 32) fail(409, 'project_bench_limit');
+  if (manifest !== undefined) {
+    const key = `${benchId}@${manifest.version}`;
+    const stored = project.manifestHistory[key];
+    if (stored !== undefined && stored !== JSON.stringify(manifest)) fail(409, 'manifest_version_immutable');
+    project.manifestHistory[key] = JSON.stringify(manifest);
+  }
+  const manifestVersion = manifest !== undefined ? manifest.version : old.manifest_version;
+  const revision = old ? old.revision + 1 : 1;
+  const bench = {
+    bench_id: benchId,
+    manifest_version: manifestVersion,
+    enabled: ctx.body.enabled,
+    revision,
+    manifest: manifest !== undefined ? manifest : old.manifest,
+  };
+  const index = project.benches.findIndex((item) => item.bench_id === benchId);
+  if (index >= 0) project.benches[index] = bench; else project.benches.push(bench);
+  project.benches.sort((a, b) => (a.bench_id < b.bench_id ? -1 : 1));
+  /* Pause/rebind is reflected by the read views (b.enabled / claimable). */
+  for (const row of project.work.filter((item) => item.bench_id === benchId)) {
+    row.enabled = bench.enabled;
+    row.claimable = bench.enabled && row.status === 'OPEN';
+    const detail = project.workDetails[row.work_id];
+    if (detail) detail.enabled = bench.enabled;
+  }
+  return send(ctx, 200, {
+    project_id: projectId,
+    bench_id: benchId,
+    revision,
+    enabled: bench.enabled,
+    manifest_version: manifestVersion,
+  });
+}
+
+function postMemberWork(ctx) {
+  const me = projectWriteActor(ctx, { planner: true });
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 2 || parts[1] !== 'work') fail(404, 'project_route_not_found');
+  const project = projectForWrite(parts[0], me.member_id);
+  checkProjectMaintenance();
+  rejectUnknown(ctx.body, ['work_id', 'bench_id', 'manifest_version', 'kind', 'title', 'spec', 'source', 'sources']);
+  const body = ctx.body;
+  if (typeof body.work_id !== 'string' || typeof body.bench_id !== 'string'
+    || typeof body.manifest_version !== 'string' || typeof body.kind !== 'string'
+    || typeof body.title !== 'string' || !isObj(body.spec)) fail(400, 'invalid_project_json');
+  const sourceShape = (source) => isObj(source)
+    && !Object.keys(source).some((key) => !['delivery_id', 'version'].includes(key))
+    && typeof source.delivery_id === 'string'
+    && typeof source.version === 'number' && Number.isInteger(source.version);
+  if (body.source !== undefined && !sourceShape(body.source)) fail(400, 'invalid_project_json');
+  if (body.sources !== undefined && (!Array.isArray(body.sources) || !body.sources.every(sourceShape))) {
+    fail(400, 'invalid_project_json');
+  }
+  if (!ID_RE.test(body.work_id) || !ID_RE.test(body.bench_id) || !ID_RE.test(body.manifest_version)
+    || !ID_RE.test(body.kind) || !isText(body.title, 512) || !jsonOk(body.spec)
+    || (body.source !== undefined && body.sources !== undefined && body.sources.length > 0)) {
+    fail(400, 'invalid_project_request');
+  }
+  const sourceList = body.source !== undefined ? [body.source] : (body.sources ?? []);
+  if (sourceList.length > 64) fail(400, 'invalid_project_request');
+  const seenSources = new Set();
+  for (const source of sourceList) {
+    const key = `${source.delivery_id}@${source.version}`;
+    if (!ID_RE.test(source.delivery_id) || !(source.version > 0) || seenSources.has(key)) {
+      fail(400, 'invalid_project_request');
+    }
+    seenSources.add(key);
+  }
+  const sources = sourceList.slice().sort((a, b) => (a.delivery_id < b.delivery_id ? -1
+    : a.delivery_id > b.delivery_id ? 1 : a.version - b.version));
+  const bench = project.benches.find((item) => item.bench_id === body.bench_id);
+  if (!bench) fail(404, 'project_resource_not_found');
+  /* Replay a committed create before pause/rebind checks (`work::create`). */
+  const existingRow = project.work.find((item) => item.work_id === body.work_id);
+  if (existingRow) {
+    const existing = project.workDetails[body.work_id];
+    const same = existing
+      && existing.created_by === me.member_id
+      && existing.bench_id === body.bench_id
+      && existing.manifest_version === body.manifest_version
+      && existing.kind === body.kind
+      && existing.title === body.title
+      && JSON.stringify(existing.spec) === JSON.stringify(body.spec)
+      && JSON.stringify(existing.sources ?? []) === JSON.stringify(sources);
+    if (!same) fail(409, 'work_id_conflict');
+    return send(ctx, 200, {
+      project_id: project.project_id,
+      bench_id: body.bench_id,
+      work_id: body.work_id,
+      manifest_version: body.manifest_version,
+      source: sources[0] ?? null,
+      sources,
+    });
+  }
+  if (!bench.enabled) fail(409, 'bench_paused');
+  if (bench.manifest_version !== body.manifest_version) fail(409, 'manifest_changed');
+  if (!bench.manifest || !(body.kind in (bench.manifest.work_kinds || {}))) fail(409, 'unsupported_work_kind');
+  for (const source of sources) {
+    const accepted = project.deliveries.find((row) => row.delivery_id === source.delivery_id
+      && row.review_status === 'accepted' && row.version === source.version);
+    if (!accepted) fail(409, 'accepted_source_version_required');
+  }
+  const timestamp = new Date().toISOString();
+  project.work.push({
+    project_id: project.project_id,
+    work_id: body.work_id,
+    title: body.title,
+    kind: body.kind,
+    bench_id: body.bench_id,
+    manifest_version: body.manifest_version,
+    work_version: 1,
+    lease_epoch: 0,
+    enabled: bench.enabled,
+    status: 'OPEN',
+    claimable: bench.enabled,
+    delivery_id: null,
+    source_delivery_id: sources[0]?.delivery_id ?? null,
+    source_version: sources[0]?.version ?? null,
+    sources,
+    verification_status: 'unverified',
+  });
+  project.workDetails[body.work_id] = {
+    project_id: project.project_id,
+    work_id: body.work_id,
+    work_version: 1,
+    bench_id: body.bench_id,
+    manifest_version: body.manifest_version,
+    manifest: bench.manifest,
+    enabled: bench.enabled,
+    kind: body.kind,
+    title: body.title,
+    spec: body.spec,
+    verification_status: 'unverified',
+    lease_epoch: 0,
+    status: 'OPEN',
+    holder_id: null,
+    expires_at: null,
+    delivery_id: null,
+    source: null,
+    sources,
+    created_by: me.member_id,
+    events: [{
+      event_id: 1,
+      event_kind: 'work.created',
+      actor_id: me.member_id,
+      work_version: 1,
+      lease_epoch: 0,
+      delivery_id: null,
+      created_at: timestamp,
+    }],
+  };
+  return send(ctx, 200, {
+    project_id: project.project_id,
+    bench_id: body.bench_id,
+    work_id: body.work_id,
+    manifest_version: body.manifest_version,
+    source: sources[0] ?? null,
+    sources,
+  });
+}
+
+function postMemberWorkClaim(ctx) {
+  const me = projectWriteActor(ctx);
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 4 || parts[1] !== 'work' || parts[3] !== 'claim') fail(404, 'project_route_not_found');
+  const project = projectForWrite(parts[0], me.member_id);
+  checkProjectMaintenance();
+  rejectUnknown(ctx.body, ['work_version', 'expected_epoch']);
+  if (typeof ctx.body.work_version !== 'number' || !Number.isInteger(ctx.body.work_version)
+    || typeof ctx.body.expected_epoch !== 'number' || !Number.isInteger(ctx.body.expected_epoch)) {
+    fail(400, 'invalid_project_json');
+  }
+  if (!(ctx.body.work_version > 0) || ctx.body.expected_epoch < 0) fail(400, 'invalid_project_request');
+  const workId = parts[2];
+  const row = project.work.find((item) => item.work_id === workId);
+  const detail = project.workDetails[workId];
+  if (!row || !detail) fail(404, 'project_resource_not_found');
+  const bench = project.benches.find((item) => item.bench_id === row.bench_id);
+  if (!bench || !bench.enabled) fail(409, 'bench_paused');
+  const leaseActive = detail.status === 'LEASED' && detail.expires_at !== null
+    && new Date(detail.expires_at).getTime() > Date.now();
+  if (!(detail.status === 'OPEN' || (detail.status === 'LEASED' && !leaseActive))) fail(409, 'work_not_claimable');
+  if (row.work_version !== ctx.body.work_version || detail.work_version !== ctx.body.work_version
+    || detail.lease_epoch !== ctx.body.expected_epoch) fail(409, 'work_not_claimable');
+  const nextEpoch = detail.lease_epoch + 1;
+  const expiresAt = new Date(Date.now() + 900 * 1000).toISOString();
+  detail.status = 'LEASED';
+  detail.holder_id = me.member_id;
+  detail.expires_at = expiresAt;
+  detail.lease_epoch = nextEpoch;
+  detail.enabled = true;
+  row.status = 'LEASED';
+  row.claimable = false;
+  row.lease_epoch = nextEpoch;
+  row.enabled = true;
+  appendWorkEvent(detail, me.member_id, 'work.claimed');
+  return send(ctx, 200, {
+    project_id: project.project_id,
+    work_id: workId,
+    work_version: detail.work_version,
+    manifest_version: detail.manifest_version,
+    bench_id: detail.bench_id,
+    holder_id: me.member_id,
+    lease_epoch: nextEpoch,
+    expires_at: expiresAt,
+  });
+}
+
+function postMemberDeliverySubmit(ctx) {
+  const me = projectWriteActor(ctx);
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 4 || parts[1] !== 'work' || parts[3] !== 'deliveries') fail(404, 'project_route_not_found');
+  const project = projectForWrite(parts[0], me.member_id);
+  checkProjectMaintenance();
+  rejectUnknown(ctx.body, ['work_version', 'lease_epoch', 'request_id', 'kind', 'input_fingerprint',
+    'config_sha256', 'evidence_level', 'content']);
+  const body = ctx.body;
+  if (typeof body.work_version !== 'number' || !Number.isInteger(body.work_version)
+    || typeof body.lease_epoch !== 'number' || !Number.isInteger(body.lease_epoch)
+    || typeof body.request_id !== 'string' || typeof body.kind !== 'string'
+    || typeof body.input_fingerprint !== 'string' || typeof body.config_sha256 !== 'string'
+    || typeof body.evidence_level !== 'string' || typeof body.content !== 'string') {
+    fail(400, 'invalid_project_json');
+  }
+  if (!(body.work_version > 0) || !(body.lease_epoch > 0) || !ID_RE.test(body.request_id)
+    || !ID_RE.test(body.kind) || !ID_RE.test(body.evidence_level)
+    || !isText(body.input_fingerprint, 256) || !isText(body.content, 64 * 1024)
+    || !SHA256_LOWER_RE.test(body.config_sha256)) {
+    fail(400, 'invalid_project_request');
+  }
+  const workId = parts[2];
+  const row = project.work.find((item) => item.work_id === workId);
+  const detail = project.workDetails[workId];
+  if (!row || !detail) fail(404, 'project_resource_not_found');
+  const receipt = (deliveryId) => ({
+    project_id: project.project_id,
+    work_id: workId,
+    work_version: body.work_version,
+    delivery_id: deliveryId,
+    version: body.work_version,
+    bench_id: detail.bench_id,
+    manifest_version: detail.manifest_version,
+    author_id: me.member_id,
+    request_id: body.request_id,
+    lease_epoch: body.lease_epoch,
+    content_sha256: project.deliveryDetails[deliveryId]?.content_sha256 ?? sha256(body.content),
+  });
+  /* Replay by (project, work, author, request_id); identical payload is idempotent. */
+  const previousRow = project.deliveries.find((delivery) => {
+    const stored = project.deliveryDetails[delivery.delivery_id];
+    return delivery.work_id === workId && delivery.author_id === me.member_id
+      && stored && stored.request_id === body.request_id;
+  });
+  if (previousRow) {
+    const stored = project.deliveryDetails[previousRow.delivery_id];
+    const same = stored.version === body.work_version
+      && stored.lease_epoch === body.lease_epoch
+      && stored.kind === body.kind
+      && stored.input_fingerprint === body.input_fingerprint
+      && stored.config_sha256 === body.config_sha256
+      && stored.evidence_level === body.evidence_level
+      && stored.content === body.content;
+    if (!same) fail(409, 'request_id_conflict');
+    return send(ctx, 200, {
+      ...receipt(previousRow.delivery_id),
+      content_sha256: stored.content_sha256,
+    });
+  }
+  const manifest = detail.manifest ?? project.benches.find((item) => item.bench_id === detail.bench_id)?.manifest;
+  if (!manifest || !(body.kind in (manifest.delivery_kinds || {}))) fail(409, 'unsupported_delivery_kind');
+  const leaseActive = detail.status === 'LEASED' && detail.expires_at !== null
+    && new Date(detail.expires_at).getTime() > Date.now();
+  if (!leaseActive || detail.holder_id !== me.member_id
+    || detail.work_version !== body.work_version || detail.lease_epoch !== body.lease_epoch) {
+    fail(409, 'stale_work_or_lease');
+  }
+  const contentSha = sha256(body.content);
+  const deliveryId = `delivery-${String(STATE.nextDelivery++).padStart(2, '0')}`;
+  project.deliveries.push({
+    project_id: project.project_id,
+    delivery_id: deliveryId,
+    work_id: workId,
+    version: body.work_version,
+    bench_id: detail.bench_id,
+    manifest_version: detail.manifest_version,
+    kind: body.kind,
+    author_id: me.member_id,
+    review_status: 'pending',
+    evidence_level: body.evidence_level,
+    content_sha256: contentSha,
+    is_current: true,
+    verification_status: 'unverified',
+  });
+  project.deliveryDetails[deliveryId] = {
+    project_id: project.project_id,
+    work_id: workId,
+    bench_id: detail.bench_id,
+    manifest_version: detail.manifest_version,
+    verification_status: 'unverified',
+    delivery_id: deliveryId,
+    version: body.work_version,
+    author_id: me.member_id,
+    request_id: body.request_id,
+    lease_epoch: body.lease_epoch,
+    kind: body.kind,
+    input_fingerprint: body.input_fingerprint,
+    config_sha256: body.config_sha256,
+    content: body.content,
+    content_sha256: contentSha,
+    evidence_level: body.evidence_level,
+    review_status: 'pending',
+    reviewer_id: null,
+    review_note: null,
+  };
+  detail.status = 'SUBMITTED';
+  detail.holder_id = null;
+  detail.expires_at = null;
+  detail.delivery_id = deliveryId;
+  row.status = 'SUBMITTED';
+  row.claimable = false;
+  row.delivery_id = deliveryId;
+  appendWorkEvent(detail, me.member_id, 'delivery.submitted', deliveryId);
+  refreshDeliveryCurrent(project);
+  return send(ctx, 200, {
+    project_id: project.project_id,
+    work_id: workId,
+    work_version: body.work_version,
+    delivery_id: deliveryId,
+    version: body.work_version,
+    bench_id: detail.bench_id,
+    manifest_version: detail.manifest_version,
+    author_id: me.member_id,
+    request_id: body.request_id,
+    lease_epoch: body.lease_epoch,
+    content_sha256: contentSha,
+  });
+}
+
+function postMemberDeliveryReview(ctx) {
+  const me = projectWriteActor(ctx, { planner: true });
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 4 || parts[1] !== 'deliveries' || parts[3] !== 'review') {
+    fail(404, 'project_route_not_found');
+  }
+  const project = projectForWrite(parts[0], me.member_id);
+  checkProjectMaintenance();
+  rejectUnknown(ctx.body, ['version', 'decision', 'note']);
+  if (typeof ctx.body.version !== 'number' || !Number.isInteger(ctx.body.version)
+    || typeof ctx.body.decision !== 'string' || typeof ctx.body.note !== 'string') {
+    fail(400, 'invalid_project_json');
+  }
+  if (!['accepted', 'needs_revision'].includes(ctx.body.decision)) fail(400, 'invalid_project_json');
+  if (!(ctx.body.version > 0) || !isText(ctx.body.note, 4096)) fail(400, 'invalid_project_request');
+  const deliveryId = parts[2];
+  const row = project.deliveries.find((item) => item.delivery_id === deliveryId);
+  const detail = project.deliveryDetails[deliveryId];
+  if (!row || !detail) fail(404, 'project_resource_not_found');
+  const workId = detail.work_id;
+  const workRow = project.work.find((item) => item.work_id === workId);
+  const workDetail = project.workDetails[workId];
+  if (!workRow || !workDetail) fail(404, 'project_resource_not_found');
+  if (detail.author_id === me.member_id) fail(403, 'self_review_forbidden');
+  if (detail.version !== ctx.body.version) fail(409, 'delivery_version_changed');
+  const current = detail.review_status;
+  if (current === 'pending') {
+    if (workDetail.work_version !== ctx.body.version || workDetail.status !== 'SUBMITTED') {
+      fail(409, 'stale_review');
+    }
+    row.review_status = ctx.body.decision;
+    detail.review_status = ctx.body.decision;
+    row.reviewer_id = me.member_id;
+    detail.reviewer_id = me.member_id;
+    row.review_note = ctx.body.note;
+    detail.review_note = ctx.body.note;
+    if (ctx.body.decision === 'accepted') {
+      workRow.status = 'ACCEPTED';
+      workRow.claimable = false;
+      workDetail.status = 'ACCEPTED';
+      workDetail.delivery_id = deliveryId;
+      appendWorkEvent(workDetail, me.member_id, 'delivery.accepted', deliveryId);
+    } else {
+      const nextVersion = workDetail.work_version + 1;
+      workRow.work_version = nextVersion;
+      workDetail.work_version = nextVersion;
+      workRow.status = 'OPEN';
+      workRow.claimable = Boolean(workRow.enabled);
+      workRow.delivery_id = null;
+      workDetail.status = 'OPEN';
+      workDetail.delivery_id = null;
+      workDetail.holder_id = null;
+      workDetail.expires_at = null;
+      appendWorkEvent(workDetail, me.member_id, 'delivery.needs_revision', deliveryId);
+      refreshDeliveryCurrent(project);
+    }
+  } else if (current !== ctx.body.decision || detail.reviewer_id !== me.member_id
+    || detail.review_note !== ctx.body.note) {
+    fail(409, 'delivery_already_reviewed');
+  }
+  return send(ctx, 200, {
+    delivery_id: deliveryId,
+    version: ctx.body.version,
+    review_status: ctx.body.decision,
+    reviewer_id: me.member_id,
+  });
+}
+
+function knowledgeEntries(project) {
+  return project.knowledge ?? (project.knowledge = []);
+}
+
+function getMemberKnowledge(ctx) {
+  const actor = projectReadActor(ctx);
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 2 || parts[1] !== 'knowledge') fail(404, 'project_route_not_found');
+  const query = strictQuery(ctx.url, ['after', 'limit', 'kind', 'tag', 'q']);
+  const limit = parseProjectLimit(query);
+  if (query.after !== undefined && !ID_RE.test(query.after)) fail(400, 'invalid_project_query');
+  if (query.kind !== undefined && (!ID_RE.test(query.kind) || Buffer.byteLength(query.kind, 'utf8') > 64)) {
+    fail(400, 'invalid_project_request');
+  }
+  if (query.tag !== undefined && !isText(query.tag, 128)) fail(400, 'invalid_project_request');
+  if (query.q !== undefined && !isText(query.q, 512)) fail(400, 'invalid_project_request');
+  checkProjectMaintenance();
+  const project = visibleProject(ctx, parts[0], actor);
+  const needle = query.q?.toLowerCase();
+  const rows = knowledgeEntries(project)
+    .filter((entry) => (query.kind === undefined || entry.kind === query.kind)
+      && (query.tag === undefined || entry.tags.includes(query.tag))
+      && (needle === undefined
+        || entry.title.toLowerCase().includes(needle)
+        || entry.content.toLowerCase().includes(needle)
+        || entry.tags.some((tag) => tag.toLowerCase().includes(needle))))
+    .slice()
+    .sort((a, b) => (a.entry_id < b.entry_id ? -1 : a.entry_id > b.entry_id ? 1 : 0))
+    .map((entry) => ({
+      project_id: project.project_id,
+      entry_id: entry.entry_id,
+      kind: entry.kind,
+      title: entry.title,
+      tags: [...entry.tags],
+      metadata: entry.metadata,
+      created_by: entry.created_by,
+      created_at: entry.created_at,
+      content_preview: entry.content.slice(0, 512),
+    }));
+  return send(ctx, 200, pageOf(rows, 'entry_id', query.after, limit), PROJECT_READ_HEADERS);
+}
+
+function getMemberKnowledgeEntry(ctx) {
+  const actor = projectReadActor(ctx);
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 3 || parts[1] !== 'knowledge') fail(404, 'project_route_not_found');
+  strictQuery(ctx.url, []);
+  checkProjectMaintenance();
+  const project = visibleProject(ctx, parts[0], actor);
+  const entry = knowledgeEntries(project).find((item) => item.entry_id === parts[2]);
+  if (!entry) fail(404, 'project_resource_not_found');
+  return send(ctx, 200, {
+    project_id: project.project_id,
+    entry_id: entry.entry_id,
+    kind: entry.kind,
+    title: entry.title,
+    content: entry.content,
+    tags: [...entry.tags],
+    metadata: entry.metadata,
+    created_by: entry.created_by,
+    created_at: entry.created_at,
+  }, PROJECT_READ_HEADERS);
+}
+
+function postMemberKnowledge(ctx) {
+  const me = projectWriteActor(ctx, { planner: true });
+  const parts = projectRouteParts(ctx);
+  if (parts.length !== 2 || parts[1] !== 'knowledge') fail(404, 'project_route_not_found');
+  const project = projectForWrite(parts[0], me.member_id);
+  checkProjectMaintenance();
+  rejectUnknown(ctx.body, ['entry_id', 'kind', 'title', 'content', 'tags', 'metadata']);
+  const body = ctx.body;
+  if (typeof body.entry_id !== 'string' || typeof body.kind !== 'string'
+    || typeof body.title !== 'string' || typeof body.content !== 'string') fail(400, 'invalid_project_json');
+  if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((tag) => typeof tag !== 'string'))) {
+    fail(400, 'invalid_project_json');
+  }
+  if (body.metadata !== undefined && !isObj(body.metadata)) fail(400, 'invalid_project_json');
+  const tags = body.tags ?? [];
+  const metadata = body.metadata ?? {};
+  if (!ID_RE.test(body.entry_id) || !ID_RE.test(body.kind)
+    || Buffer.byteLength(body.kind, 'utf8') > 64
+    || !isText(body.title, 512) || !isText(body.content, 64 * 1024)
+    || tags.length > 32 || !tags.every((tag) => isText(tag, 128))
+    || !jsonOk(metadata)) {
+    fail(400, 'invalid_project_request');
+  }
+  const receipt = {
+    project_id: project.project_id,
+    entry_id: body.entry_id,
+    kind: body.kind,
+    title: body.title,
+    tags,
+    metadata,
+    created_by: me.member_id,
+  };
+  const entries = knowledgeEntries(project);
+  const existing = entries.find((entry) => entry.entry_id === body.entry_id);
+  if (existing) {
+    const same = existing.created_by === me.member_id
+      && existing.kind === body.kind
+      && existing.title === body.title
+      && existing.content === body.content
+      && JSON.stringify(existing.tags) === JSON.stringify(tags)
+      && JSON.stringify(existing.metadata) === JSON.stringify(metadata);
+    if (!same) fail(409, 'knowledge_entry_conflict');
+    return send(ctx, 200, receipt);
+  }
+  entries.push({
+    entry_id: body.entry_id,
+    kind: body.kind,
+    title: body.title,
+    content: body.content,
+    tags,
+    metadata,
+    created_by: me.member_id,
+    created_at: new Date().toISOString(),
+  });
+  return send(ctx, 200, receipt);
 }
 
 function getTasks(ctx) {
@@ -2447,7 +3332,10 @@ function postRedeem(ctx) {
 
 function postAccount(ctx) {
   const body = ctx.body;
-  if (body.mock_logout) fail(401, '未登录 GitHub');
+  /* Host `GitHubAccountService::account_read` answers 403 `GitHub session
+     expired` for an absent/invalid/expired Web session (`pm-service/src/account/mod.rs`),
+     not 401. `mock_logout` is the mock's signed-out simulation. */
+  if (body.mock_logout) fail(403, 'GitHub session expired');
   rejectUnknown(body, ['token', 'code', 'member_id', 'roles', 'revoke_device', 'mock_logout']);
   if (body.revoke_device !== undefined) {
     const deviceId = Number(body.revoke_device);
@@ -2482,6 +3370,96 @@ function postAccount(ctx) {
 function getAdminOverview(ctx) {
   const me = requireAdmin(ctx);
   return send(ctx, 200, adminOverview(me));
+}
+
+function findNodeById(nodeId) {
+  for (const task of STATE.tasks) {
+    const node = nodesFor(task).find((item) => item.node_id === nodeId);
+    if (node) return { task, node };
+  }
+  return null;
+}
+
+function nodeAttribution(task, node) {
+  const contributor = node.contributor ?? null;
+  return {
+    node_id: node.node_id,
+    task_id: task.task_id,
+    status: node.status,
+    difficulty: node.difficulty,
+    contributor,
+    canonical_member: contributor ? contributor.split(':')[0] : null,
+  };
+}
+
+/** `pm-service/src/account/admin.rs::validate_correction` + `normalize_harness`. */
+function validateContributorCorrection(body) {
+  if (typeof body.contributor !== 'string' || typeof body.reason !== 'string') fail(400, 'invalid_json');
+  if ('expected_contributor' in body && body.expected_contributor !== null
+    && typeof body.expected_contributor !== 'string') fail(400, 'invalid_json');
+  const contributor = body.contributor.trim();
+  const pieces = contributor.split(':');
+  const member = pieces[0];
+  const harness = pieces.length > 1 ? pieces[1] : null;
+  const harnessOk = harness === null
+    || (pieces.length === 2
+      && Buffer.byteLength(harness, 'utf8') <= 64
+      && !/[\x00-\x1f\x7f]/.test(harness)
+      && /^[A-Za-z0-9][A-Za-z0-9 ._:/+-]*$/.test(harness));
+  if (/\s/.test(contributor) || !MEMBER_ID_RE.test(member) || !harnessOk) fail(400, 'invalid_contributor');
+  const reason = body.reason.trim();
+  if (!reason || [...reason].length > 1000 || reason.includes('\0')) fail(400, 'invalid_reason');
+  if (containsProofMeshSecret(contributor) || containsProofMeshSecret(reason)) {
+    fail(400, 'submitted data contains a ProofMesh credential');
+  }
+  return { contributor, reason };
+}
+
+function getAdminNode(ctx) {
+  requireAdmin(ctx);
+  const nodeId = ctx.params[0];
+  const found = findNodeById(nodeId);
+  if (!found) fail(404, 'node_not_found');
+  const history = (STATE.nodeHistory[nodeId] || [])
+    .slice().sort((a, b) => b.id - a.id).slice(0, 10);
+  return send(ctx, 200, { ...nodeAttribution(found.task, found.node), history });
+}
+
+function postAdminNodeContributor(ctx) {
+  const me = requireAdmin(ctx);
+  const nodeId = ctx.params[0];
+  /* `ContributorCorrection` is `#[serde(deny_unknown_fields)]` on the Host. */
+  rejectUnknown(ctx.body, ['contributor', 'reason', 'expected_contributor']);
+  const input = validateContributorCorrection(ctx.body);
+  const found = findNodeById(nodeId);
+  if (!found) fail(404, 'node_not_found');
+  const node = found.node;
+  if (!['VERIFIED', 'DECOMPOSED'].includes(node.status)) fail(409, 'node_not_attributable');
+  const oldContributor = node.contributor ?? null;
+  /* Absent `expected_contributor` = unconditional; explicit null compares with NULL. */
+  if ('expected_contributor' in ctx.body && ctx.body.expected_contributor !== oldContributor) {
+    fail(409, 'contributor_changed');
+  }
+  let auditId = null;
+  if (oldContributor !== input.contributor) {
+    node.contributor = input.contributor;
+    auditId = STATE.nextAuditId++;
+    (STATE.nodeHistory[nodeId] ??= []).push({
+      id: auditId,
+      actor: me.member_id,
+      old_contributor: oldContributor,
+      new_contributor: input.contributor,
+      reason: input.reason,
+      at: now(),
+    });
+  }
+  return send(ctx, 200, {
+    ...nodeAttribution(found.task, node),
+    changed: auditId !== null,
+    old_contributor: oldContributor,
+    new_contributor: input.contributor,
+    audit_id: auditId,
+  });
 }
 
 function postMaintenance(ctx) {
@@ -3139,7 +4117,7 @@ const PATROL_REVIEW_KEYS = ['task_id', 'node_id', 'state', 'note'];
 const PATROL_SECRET_PREFIXES = [
   ['pmi_', 24], ['pm_device_', 43], ['pm_dev_', 43], ['pm_setup_', 43],
   ['pm_recovery_', 43], ['pm_web_', 43], ['pm_agent_', 43], ['pm_inst_', 43],
-  ['pmx_', 43], ['pm_', 43],
+  ['pmt_', 43], ['pmx_', 43], ['pm_', 43],
 ];
 
 function containsProofMeshSecret(text) {
@@ -3399,6 +4377,14 @@ const ROUTES = [
   ['GET', /^\/api\/v4\/projects\/[^/]+\/deliveries$/, getMemberCollection, { public: true }],
   ['GET', /^\/api\/v4\/projects\/[^/]+\/work\/[^/]+$/, getMemberWorkDetail, { public: true }],
   ['GET', /^\/api\/v4\/projects\/[^/]+\/deliveries\/[^/]+$/, getMemberDeliveryDetail, { public: true }],
+  ['PUT', /^\/api\/v4\/projects\/[^/]+\/benches\/[^/]+$/, putMemberBench],
+  ['POST', /^\/api\/v4\/projects\/[^/]+\/work$/, postMemberWork],
+  ['POST', /^\/api\/v4\/projects\/[^/]+\/work\/[^/]+\/claim$/, postMemberWorkClaim],
+  ['POST', /^\/api\/v4\/projects\/[^/]+\/work\/[^/]+\/deliveries$/, postMemberDeliverySubmit],
+  ['POST', /^\/api\/v4\/projects\/[^/]+\/deliveries\/[^/]+\/review$/, postMemberDeliveryReview],
+  ['GET', /^\/api\/v4\/projects\/[^/]+\/knowledge$/, getMemberKnowledge, { public: true }],
+  ['POST', /^\/api\/v4\/projects\/[^/]+\/knowledge$/, postMemberKnowledge],
+  ['GET', /^\/api\/v4\/projects\/[^/]+\/knowledge\/[^/]+$/, getMemberKnowledgeEntry, { public: true }],
   ['GET', /^\/api\/tasks$/, getTasks],
   ['POST', /^\/api\/tasks$/, (ctx) => createTask(ctx, { catalogue: false })],
   ['GET', /^\/api\/tasks\/([^/]+)$/, getTaskOverview],
@@ -3416,9 +4402,14 @@ const ROUTES = [
   ['GET', /^\/api\/me\/agents$/, getAgents],
   ['POST', /^\/api\/me\/agents$/, postAgents],
   ['POST', /^\/api\/me\/agents\/revoke$/, postAgentsRevoke],
+  ['GET', /^\/api\/me\/tokens$/, getMyTokens],
+  ['POST', /^\/api\/me\/tokens$/, postMyTokens],
+  ['POST', /^\/api\/me\/tokens\/([^/]+)\/revoke$/, postMyTokenRevoke],
   ['POST', /^\/api\/invites\/redeem$/, postRedeem, { public: true }],
 
   ['GET', /^\/api\/admin\/overview$/, getAdminOverview],
+  ['GET', /^\/api\/admin\/nodes\/([^/]+)$/, getAdminNode],
+  ['POST', /^\/api\/admin\/nodes\/([^/]+)\/contributor$/, postAdminNodeContributor],
   ['POST', /^\/api\/admin\/maintenance$/, postMaintenance],
   ['POST', /^\/api\/admin\/reload$/, postReload],
   ['GET', /^\/api\/admin\/invites$/, getInvites],
@@ -3482,7 +4473,7 @@ function dispatch(request, response, url, body, raw) {
   const options = route[3] || {};
   const { me, bad } = identity(request);
   if (bad && !options.public) fail(401, 'invalid or revoked bearer token');
-  if (method === 'POST' && !options.rawBody) {
+  if ((method === 'POST' || method === 'PUT') && !options.rawBody) {
     if (body === INVALID_JSON) fail(400, 'invalid JSON body');
     const ct = (request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     if (raw && ct !== 'application/json') fail(415, 'expected application/json');
@@ -3502,7 +4493,7 @@ const server = createServer(async (request, response) => {
   response.mockRequest = request;
   let body = {};
   let raw = '';
-  if (request.method === 'POST') ({ raw, value: body } = await readBody(request));
+  if (request.method === 'POST' || request.method === 'PUT') ({ raw, value: body } = await readBody(request));
   const started = Date.now();
   try {
     dispatch(request, response, url, body, raw);
