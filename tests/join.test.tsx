@@ -10,7 +10,6 @@ import {
   installerChannel,
   safeInstallerOrigin,
 } from '../src/features/join/install';
-import { buildRedeemRoles, isValidMemberId, parseInviteLocation } from '../src/features/join/invite';
 import { JoinPage } from '../src/pages/JoinPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
@@ -205,13 +204,9 @@ describe('join page — Verifier node onboarding', () => {
       'GET /api/web/bootstrap': {
         body: { github_enabled: true, github_bound: true, installer_origin: 'https://proofmesh.dwknowledge.cloud' },
       },
-      '/api/github/join': { body: { open_registration: true } },
     }));
-    renderJoin('/join#invite?code=advanced-example&scope=planner');
-    await screen.findByRole('link', { name: '在个人中心追加身份' });
-    await waitFor(() =>
-      expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('advanced-example'),
-    );
+    renderJoin('/join');
+    expect(await screen.findByRole('heading', { level: 1, name: '接入指南' })).toBeVisible();
     expect(screen.getByText(/DEV 测试版/)).toBeInTheDocument();
     expect(screen.getByText(/其他成员的共享草稿/)).toBeInTheDocument();
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
@@ -370,241 +365,6 @@ describe('join page — Verifier node onboarding', () => {
   });
 });
 
-describe('join page — invite redemption', () => {
-  it('parses ?code= query, validates member_id, redeems 201 and connects the token immediately', async () => {
-    const mintedToken = 'pm_mock_zoe_001';
-    const { calls, fetchMock } = mockHost(
-      defaultHost({
-        'POST /api/invites/redeem': {
-          status: 201,
-          body: {
-            ok: true,
-            token: mintedToken,
-            token_id: 'tok_mock001',
-            member_id: 'zoe',
-            role: 'prover',
-            roles: ['prover', 'verifier'],
-            notice: 'This token is shown only once.',
-          },
-        },
-        '/api/health': {
-          body: { ok: true, role: 'prover', roles: ['prover', 'verifier'], member_id: 'zoe' },
-        },
-      }),
-    );
-
-    renderJoin('/join?code=pmi_mockalpha01');
-
-    await waitFor(() => expect(screen.getByLabelText('邀请码')).toHaveValue('pmi_mockalpha01'));
-    const inviteSection = document.getElementById('invite');
-    expect(inviteSection).toHaveAttribute('data-highlighted', 'true');
-
-    // Invalid member_id rejected client-side
-    fireEvent.change(screen.getByLabelText('成员 ID（member_id）'), { target: { value: 'Bad Name' } });
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-    expect(await screen.findByText(/成员 ID 格式不正确/)).toBeInTheDocument();
-    expect(calls.some((call) => call.path === '/api/invites/redeem')).toBe(false);
-
-    // Valid member_id + multi-role (prover + researcher + verifier -> deduplicated ['prover', 'verifier'])
-    fireEvent.change(screen.getByLabelText('成员 ID（member_id）'), { target: { value: 'zoe' } });
-    fireEvent.click(screen.getByRole('checkbox', { name: /Researcher/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /Verifier/ }));
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-
-    expect(await screen.findByText('一次性个人令牌已签发')).toBeInTheDocument();
-    expect(screen.getByLabelText('一次性个人令牌')).toHaveTextContent(mintedToken);
-    expect(screen.getByLabelText('邀请码')).toHaveValue('');
-
-    const redeemCall = calls.find((call) => call.method === 'POST' && call.path === '/api/invites/redeem');
-    expect(redeemCall?.body).toEqual({
-      code: 'pmi_mockalpha01',
-      member_id: 'zoe',
-      roles: ['prover', 'verifier'],
-    });
-
-    // Click "立即连接此令牌" -> sets session token and authenticates /api/health
-    fireEvent.click(screen.getByRole('button', { name: '立即连接此令牌' }));
-    expect(await screen.findByRole('button', { name: '已连接当前会话' })).toBeDisabled();
-
-    await waitFor(() => {
-      const healthCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/api/health'));
-      expect((healthCall?.[1]?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${mintedToken}`);
-    });
-  });
-
-  it('protects the currently displayed one-time token until the member confirms it is saved', async () => {
-    let redemptions = 0;
-    const { calls } = mockHost(defaultHost({
-      'POST /api/invites/redeem': () => {
-        redemptions += 1;
-        return {
-          status: 201,
-          body: {
-            ok: true,
-            token: `pm_mock_once_${redemptions}`,
-            token_id: `tok_${redemptions}`,
-            member_id: 'zoe',
-            role: 'prover',
-            roles: ['prover'],
-          },
-        };
-      },
-    }));
-
-    renderJoin('/join#invite?code=pmi_mockalpha01');
-    await waitFor(() => expect(screen.getByLabelText('邀请码')).toHaveValue('pmi_mockalpha01'));
-    fireEvent.change(screen.getByLabelText('成员 ID（member_id）'), { target: { value: 'zoe' } });
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-    expect(await screen.findByLabelText('一次性个人令牌')).toHaveTextContent('pm_mock_once_1');
-
-    expect(screen.getByRole('button', { name: '兑换个人令牌' })).toBeDisabled();
-    fireEvent.submit(screen.getByLabelText('邀请码').closest('form')!);
-    expect(redemptions).toBe(1);
-    expect(screen.getByLabelText('一次性个人令牌')).toHaveTextContent('pm_mock_once_1');
-
-    fireEvent.click(screen.getByRole('button', { name: '我已复制并保存，准备新的兑换' }));
-    expect(screen.queryByLabelText('一次性个人令牌')).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('邀请码'), { target: { value: 'pmi_mockalpha01' } });
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-    expect(await screen.findByLabelText('一次性个人令牌')).toHaveTextContent('pm_mock_once_2');
-    expect(calls.filter((call) => call.method === 'POST' && call.path === '/api/invites/redeem')).toHaveLength(2);
-  });
-
-  it('parses #invite?code=...&scope=planner and #invite?code=...&scope=prover', async () => {
-    mockHost(defaultHost());
-    const { unmount } = renderJoin('/join#invite?code=pmi_plan02&scope=planner');
-
-    await waitFor(() => expect(screen.getByLabelText('邀请码')).toHaveValue('pmi_plan02'));
-    expect(screen.getByLabelText(/Planner/)).toBeChecked();
-    expect(screen.getByText('高级邀请 · 含 Planner')).toBeInTheDocument();
-    unmount();
-
-    mockHost(defaultHost());
-    renderJoin('/join/form#invite?code=pmi_prov03&scope=prover');
-    await waitFor(() => expect(screen.getByLabelText('邀请码')).toHaveValue('pmi_prov03'));
-    expect(screen.getByLabelText(/Planner/)).toBeDisabled();
-    expect(screen.getByText('普通邀请')).toBeInTheDocument();
-  });
-
-  it('does not offer a second identity or retain an invite for a bound GitHub account', async () => {
-    const { calls } = mockHost(defaultHost({
-      'GET /api/web/bootstrap': {
-        body: { github_enabled: true, github_username: 'octocat', github_bound: true },
-      },
-      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
-      '/api/github/join': { body: {} },
-    }));
-    renderJoin('/join#invite?code=pmi_mockalpha01');
-    expect(await screen.findByText(/当前 GitHub 账号已绑定成员/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '查看个人中心' })).toHaveAttribute('href', '/account');
-    expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
-    expect(sessionStorage.getItem('proofmesh_github_invite')).toBeNull();
-    expect(calls.some((call) => call.path === '/api/invites/redeem')).toBe(false);
-  });
-
-  it('keeps a stored invite and offers retry when join policy fails', async () => {
-    let attempts = 0;
-    const { calls } = mockHost(defaultHost({
-      'GET /api/web/bootstrap': {
-        body: { github_enabled: true, github_username: 'octocat', github_bound: true },
-      },
-      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
-      '/api/github/join': () => {
-        attempts += 1;
-        return attempts === 1
-          ? { status: 503, body: { error: 'temporarily unavailable' } }
-          : { body: { open_registration: true } };
-      },
-    }));
-    renderJoin('/join#invite?code=pmi_retry01&scope=prover');
-    expect(await screen.findByText(/读取加入方式失败/)).toBeInTheDocument();
-    await waitFor(() => expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01'));
-    expect(screen.queryByRole('button', { name: '兑换个人令牌' })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
-    expect(await screen.findByRole('link', { name: '在个人中心追加身份' })).toBeInTheDocument();
-    expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_retry01');
-    expect(calls.filter((call) => call.path === '/api/github/join')).toHaveLength(2);
-  });
-
-  it('treats 404/405 join policy as legacy-unsupported and clears stored invite after retry resolves unsupported', async () => {
-    let attempts = 0;
-    mockHost(defaultHost({
-      'GET /api/web/bootstrap': {
-        body: { github_enabled: true, github_username: 'octocat', github_bound: true },
-      },
-      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'octo' } },
-      '/api/github/join': () => {
-        attempts += 1;
-        return attempts === 1
-          ? { status: 503, body: { error: 'temporarily unavailable' } }
-          : { status: 404, body: { error: 'not found' } };
-      },
-    }));
-    renderJoin('/join#invite?code=pmi_legacy01&scope=prover');
-    expect(await screen.findByText(/读取加入方式失败/)).toBeInTheDocument();
-    await waitFor(() => expect(sessionStorage.getItem('proofmesh_github_invite')).toBe('pmi_legacy01'));
-
-    fireEvent.click(screen.getByRole('button', { name: '重试读取加入方式' }));
-    expect(await screen.findByText(/当前 GitHub 账号已绑定成员/)).toBeInTheDocument();
-    await waitFor(() => expect(sessionStorage.getItem('proofmesh_github_invite')).toBeNull());
-  });
-
-  it('offers manual entry when session storage is disabled', async () => {
-    mockHost(defaultHost({ 'GET /api/web/bootstrap': { body: { github_enabled: true } } }));
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('disabled'); });
-    renderJoin('/join?code=pmi_storage_disabled');
-    expect(await screen.findByText(/请在个人中心手动填写原邀请码/)).toBeInTheDocument();
-    expect(screen.queryByLabelText('邀请码')).not.toBeInTheDocument();
-  });
-
-  it('reports server errors cleanly when invite redemption fails', async () => {
-    mockHost(
-      defaultHost({
-        'POST /api/invites/redeem': {
-          status: 403,
-          body: { error: 'invite is invalid, expired or used up' },
-        },
-      }),
-    );
-
-    renderJoin('/join#invite?code=pmi_expired');
-    await waitFor(() => expect(screen.getByLabelText('邀请码')).toHaveValue('pmi_expired'));
-    fireEvent.change(screen.getByLabelText('成员 ID（member_id）'), { target: { value: 'alice' } });
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-
-    expect(await screen.findByText('invite is invalid, expired or used up')).toBeInTheDocument();
-  });
-
-  it('validates missing code, empty roles, and handles 409 reserved member_id', async () => {
-    mockHost(
-      defaultHost({
-        'POST /api/invites/redeem': {
-          status: 409,
-          body: { error: 'member_id bob is reserved' },
-        },
-      }),
-    );
-
-    renderJoin('/join#invite');
-    await screen.findByLabelText('邀请码');
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-    expect(await screen.findByText('请输入邀请码')).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText('邀请码'), { target: { value: 'pmi_test' } });
-    fireEvent.change(screen.getByLabelText('成员 ID（member_id）'), { target: { value: 'bob' } });
-    // Uncheck default Prover role so no role is checked
-    fireEvent.click(screen.getByRole('checkbox', { name: /^Prover/ }));
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-    expect(await screen.findByText('请至少选择一个角色')).toBeInTheDocument();
-
-    // Re-check Prover and submit -> 409
-    fireEvent.click(screen.getByRole('checkbox', { name: /^Prover/ }));
-    fireEvent.click(screen.getByRole('button', { name: '兑换个人令牌' }));
-    expect(await screen.findByText('member_id bob is reserved')).toBeInTheDocument();
-  });
-});
-
 describe('join page — community & static feedback links', () => {
   it('renders official QQ group and strictly static feedback URL without route or code leakage', async () => {
     mockHost(defaultHost());
@@ -623,42 +383,6 @@ describe('join page — community & static feedback links', () => {
 });
 
 describe('join pure helpers', () => {
-  it('parses invite search & hash formats accurately', () => {
-    expect(parseInviteLocation('', '')).toEqual({ code: '', scope: null, shouldFocus: false });
-    expect(parseInviteLocation('', '#invite')).toEqual({ code: '', scope: null, shouldFocus: true });
-    expect(parseInviteLocation('?code=pmi_a&scope=planner', '')).toEqual({
-      code: 'pmi_a',
-      scope: 'planner',
-      shouldFocus: true,
-    });
-    expect(parseInviteLocation('', '#invite?code=pmi_b&scope=prover')).toEqual({
-      code: 'pmi_b',
-      scope: 'prover',
-      shouldFocus: true,
-    });
-    expect(parseInviteLocation('?code=pmi_s', '#invite?code=pmi_h&scope=unknown')).toEqual({
-      code: 'pmi_s',
-      scope: null,
-      shouldFocus: true,
-    });
-  });
-
-  it('validates member_id and maps roles properly', () => {
-    expect(isValidMemberId('alice')).toBe(true);
-    expect(isValidMemberId('bob_1-test.2')).toBe(true);
-    expect(isValidMemberId('Bad Name')).toBe(false);
-    expect(isValidMemberId('-leading')).toBe(false);
-    expect(isValidMemberId('a'.repeat(33))).toBe(false);
-    expect(isValidMemberId('')).toBe(false);
-
-    expect(
-      buildRedeemRoles({ prover: false, planner: true, verifier: true, researcher: true }, 'planner'),
-    ).toEqual(['planner', 'prover', 'verifier']);
-    expect(
-      buildRedeemRoles({ prover: true, planner: true, verifier: false, researcher: true }, 'prover'),
-    ).toEqual(['prover']);
-  });
-
   it('validates installer origin, bundle manifest and platform commands', () => {
     expect(safeInstallerOrigin('https://proofmesh.goldbach.tech/')).toBe('https://proofmesh.goldbach.tech');
     expect(safeInstallerOrigin('http://localhost:4173')).toBe('http://localhost:4173');

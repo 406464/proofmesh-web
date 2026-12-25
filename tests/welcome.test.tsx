@@ -78,14 +78,14 @@ describe('新手指南', () => {
     }
   });
 
-  it('两个指南入口都在新标签页打开，不带走接入页暂存的邀请码或角色', async () => {
+  it('两个指南入口都在新标签页打开，旧邀请书签落到现行接入页', async () => {
     mockHost({
       '/api/web/bootstrap': { body: { github_enabled: false } },
       '/client-bundle.json': { status: 404, body: {} },
     });
     visit('/join#invite?code=example&scope=planner');
-    await waitFor(() => expect(screen.getByLabelText('邀请码')).toHaveValue('example'));
-    expect(screen.getByLabelText(/Planner/)).toBeChecked();
+    await waitFor(() => expect(window.location.hash).toBe('#quick-start'));
+    expect(screen.queryByLabelText('邀请码')).not.toBeInTheDocument();
     for (const name of ['查看新手指南', '帮助：新手指南']) {
       const link = screen.getByRole('link', { name });
       expect(link).toHaveAttribute('href', '/welcome');

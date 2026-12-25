@@ -3336,27 +3336,12 @@ function postAccount(ctx) {
      expired` for an absent/invalid/expired Web session (`pm-service/src/account/mod.rs`),
      not 401. `mock_logout` is the mock's signed-out simulation. */
   if (body.mock_logout) fail(403, 'GitHub session expired');
-  rejectUnknown(body, ['token', 'code', 'member_id', 'roles', 'revoke_device', 'mock_logout']);
+  rejectUnknown(body, ['member_id', 'roles', 'revoke_device', 'mock_logout']);
   if (body.revoke_device !== undefined) {
     const deviceId = Number(body.revoke_device);
     if (!Number.isInteger(deviceId)) fail(400, 'revoke_device must be a device id');
     if (!STATE.account.devices.some((device) => device.id === deviceId)) fail(404, 'not found');
     STATE.account.devices = STATE.account.devices.filter((device) => device.id !== deviceId);
-  } else if (body.token !== undefined) {
-    const token = reqString(body, 'token', { max: 512 }).trim();
-    const tokenId = STATE.issuedTokens.get(token);
-    const record = tokenId ? STATE.tokens.find((item) => item.token_id === tokenId && item.active) : null;
-    const member = TOKENS[token]?.member_id ?? record?.member_id;
-    if (!member) fail(403, 'unknown or revoked member token');
-    STATE.account.pending = member;
-  } else if (body.code !== undefined) {
-    const code = reqString(body, 'code', { max: 256 }).trim();
-    const memberId = validateMemberId(body.member_id);
-    const requested = optStringList(body, 'roles');
-    const { roles } = consumeInvite(code, requested);
-    STATE.account.member_id = memberId;
-    STATE.account.roles = roles;
-    STATE.account.pending = null;
   } else if (body.member_id !== undefined) {
     STATE.account.member_id = validateMemberId(body.member_id);
   }
@@ -3745,13 +3730,7 @@ function postGithub(ctx) {
       admin_count: STATE.github.members.filter((member) => JSON.parse(member.roles).includes('admin')).length,
     });
   }
-  if (action === 'approve' || action === 'reject') {
-    const index = STATE.github.requests.findIndex((req) => req.github_id === body.github_id && String(req.request_id) === String(body.request_id));
-    if (index < 0) fail(404, 'not found');
-    const [req] = STATE.github.requests.splice(index, 1);
-    if (action === 'approve') STATE.github.members.push({ login: req.login, github_id: req.github_id, member_id: req.member_id, roles: req.roles });
-    STATE.github.audit.unshift({ at: now(), actor, action, github_id: req.github_id, member_id: req.member_id });
-  } else if (action === 'roles' || action === 'remove') {
+  if (action === 'roles' || action === 'remove') {
     const member = STATE.github.members.find((item) => item.github_id === body.github_id);
     if (!member) fail(404, 'not found');
     if (action === 'roles') {
@@ -3762,11 +3741,8 @@ function postGithub(ctx) {
       member.roles = '[]';
     }
     STATE.github.audit.unshift({ at: now(), actor, action, github_id: member.github_id, member_id: member.member_id });
-  } else if (action === 'start_migration') {
-    STATE.github.deadline = now() + 30 * 86400;
-    STATE.github.audit.unshift({ at: now(), actor, action, github_id: null, member_id: null });
   } else {
-    fail(400, 'action must be approve, reject, roles, remove or start_migration');
+    fail(400, 'action must be search, roles or remove');
   }
   return send(ctx, 200, { ok: true, action, ...STATE.github });
 }
@@ -4405,16 +4381,12 @@ const ROUTES = [
   ['GET', /^\/api\/me\/tokens$/, getMyTokens],
   ['POST', /^\/api\/me\/tokens$/, postMyTokens],
   ['POST', /^\/api\/me\/tokens\/([^/]+)\/revoke$/, postMyTokenRevoke],
-  ['POST', /^\/api\/invites\/redeem$/, postRedeem, { public: true }],
 
   ['GET', /^\/api\/admin\/overview$/, getAdminOverview],
   ['GET', /^\/api\/admin\/nodes\/([^/]+)$/, getAdminNode],
   ['POST', /^\/api\/admin\/nodes\/([^/]+)\/contributor$/, postAdminNodeContributor],
   ['POST', /^\/api\/admin\/maintenance$/, postMaintenance],
   ['POST', /^\/api\/admin\/reload$/, postReload],
-  ['GET', /^\/api\/admin\/invites$/, getInvites],
-  ['POST', /^\/api\/admin\/invites$/, postInvite],
-  ['POST', /^\/api\/admin\/invites\/([^/]+)\/revoke$/, postInviteRevoke],
   ['GET', /^\/api\/admin\/tokens$/, getTokens],
   ['POST', /^\/api\/admin\/tokens\/([^/]+)\/revoke$/, postTokenRevoke],
   ['POST', /^\/api\/admin\/tokens\/([^/]+)\/trust$/, postTokenTrust],

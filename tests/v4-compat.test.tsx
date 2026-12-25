@@ -329,10 +329,7 @@ describe('v4.0.0 compatibility fixes', () => {
         leases: [],
       },
       github: {
-        deadline: null,
-        requests: [],
         members: [bobMember],
-        legacy: [],
         audit: [],
       },
       maintenance: { enabled: false },
@@ -367,18 +364,20 @@ describe('v4.0.0 compatibility fixes', () => {
     const { calls } = mockHost(routes);
     wrapApp('/admin?tab=access', <AdminPage />);
 
-    /* AccessTab skips GET /api/admin/invites when github_device_pat is true. */
-    expect(await screen.findByText(/GitHub 设备流与个人访问令牌（PAT）模式/)).toBeInTheDocument();
-    expect(calls.some((call) => call.path === '/api/admin/invites')).toBe(false);
+    /* AccessTab is tokens-only now and never calls the retired invite APIs. */
+    expect(await screen.findByRole('heading', { name: '成员令牌' })).toBeInTheDocument();
+    expect(calls.some((call) => call.path.startsWith('/api/admin/invites'))).toBe(false);
+    expect(screen.queryByRole('heading', { name: '生成新邀请码' })).not.toBeInTheDocument();
 
     /* VerifiersTab shows calm hint for retired health-events when /api/verifiers succeeds. */
     fireEvent.click(screen.getByRole('tab', { name: '验证节点' }));
     expect(await screen.findByText(/当前 Host 已停用节点健康事件流与冷静期接口/)).toBeInTheDocument();
 
-    /* GithubTab hides start_migration and writes roles directly without calling retired promote-verifier. */
+    /* GithubTab has no migration / binding-approval UI and writes roles directly without retired promote-verifier. */
     fireEvent.click(screen.getByRole('tab', { name: 'GitHub 团队' }));
-    expect(await screen.findByText(/GitHub 设备流与个人访问令牌（PAT）模式/)).toBeInTheDocument();
+    expect(await screen.findByText('@proofsmith')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '启动 30 天过渡期' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '待审批旧令牌绑定申请' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '调整角色' }));
     const dialog = await screen.findByRole('dialog');

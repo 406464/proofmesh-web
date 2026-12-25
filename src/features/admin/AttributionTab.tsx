@@ -5,7 +5,7 @@ import type { ContributorChange, ContributorCorrectionBody, NodeAttribution } fr
 import { Badge, DataTable, Modal, type DataColumn } from '@/components/ui';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
-import { MEMBER_ID_PATTERN } from '@/features/join/invite';
+import { MEMBER_ID_PATTERN } from '@/features/join/memberId';
 import { formatTimestamp } from './utils';
 
 const historyColumns: DataColumn<ContributorChange>[] = [

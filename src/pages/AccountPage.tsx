@@ -10,7 +10,7 @@
 
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ApiError, errorMessage } from '@/api/client';
+import { ApiError } from '@/api/client';
 import { commands } from '@/api/endpoints';
 import type { GithubAccount } from '@/api/types';
 import { useQuery } from '@/core/hooks';
@@ -37,12 +37,10 @@ export function AccountPage() {
     memberId,
     setToken,
     signOutGithub,
-    refreshBootstrap,
   } = useSession();
   const toast = useToast();
   const location = useLocation();
   const [welcomeDismissed, setWelcomeDismissed] = useState(false);
-  const [checkingBinding, setCheckingBinding] = useState(false);
 
   const welcome = location.hash === '#welcome' && !welcomeDismissed;
   const isTokensRoute = location.pathname.replace(/\/+$/, '').endsWith('/account/tokens');
@@ -75,26 +73,6 @@ export function AccountPage() {
   const handleSignOutToken = () => {
     setToken('');
     toast.show('已退出成员令牌会话', { tone: 'info' });
-  };
-
-  const handleCheckBinding = async () => {
-    setCheckingBinding(true);
-    try {
-      const latest = await commands.githubAccount(client);
-      accountQuery.mutate(latest);
-      await refreshBootstrap();
-      if (latest.member_id) {
-        toast.show(`管理员已核准绑定，成员 ID：${latest.member_id}`, { tone: 'success' });
-      } else if (latest.pending) {
-        toast.show(`成员 ${latest.pending} 的绑定申请仍在等待管理员审批`, { tone: 'info' });
-      } else {
-        toast.show('当前尚未绑定成员身份', { tone: 'info' });
-      }
-    } catch (error) {
-      toast.show(errorMessage(error), { tone: 'error' });
-    } finally {
-      setCheckingBinding(false);
-    }
   };
 
   const account = accountQuery.data;
@@ -132,7 +110,7 @@ export function AccountPage() {
     if (!githubAccountEnabled) return <GithubSignInCard />;
 
     if (account) {
-      const unbound = !account.member_id && !account.pending;
+      const unbound = !account.member_id;
       const showDevices = Boolean(account.member_id) || (account.devices?.length ?? 0) > 0;
 
       return (
@@ -143,19 +121,11 @@ export function AccountPage() {
             welcome={welcome}
             onDismissWelcome={() => setWelcomeDismissed(true)}
             onRefresh={accountQuery.refresh}
-            onCheckBinding={() => void handleCheckBinding()}
-            checkingBinding={checkingBinding}
             onSignOut={() => void signOutGithub()}
             refreshing={accountQuery.loading}
           />
 
-          {unbound && !bootstrap.github_device_pat ? (
-            <BindingSection
-              account={account}
-              onAccountUpdated={accountQuery.mutate}
-              onRefresh={accountQuery.refresh}
-            />
-          ) : null}
+          {unbound && !bootstrap.github_device_pat ? <BindingSection /> : null}
 
           {account.member_id ? (
             <PersonalTokensSection
@@ -177,13 +147,6 @@ export function AccountPage() {
             />
           ) : null}
 
-          {!unbound && !bootstrap.github_device_pat ? (
-            <BindingSection
-              account={account}
-              onAccountUpdated={accountQuery.mutate}
-              onRefresh={accountQuery.refresh}
-            />
-          ) : null}
         </>
       );
     }
