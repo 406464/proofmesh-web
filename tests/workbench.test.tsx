@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeRow, TaskDetail, TaskListItem } from '../src/api/types';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
@@ -8,20 +8,17 @@ import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
 function renderWorkbench(initialEntry = '/workbench') {
-  return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
+  const router = createMemoryRouter([{
+    path: '/workbench/:taskId?',
+    element: (
       <SessionProvider>
         <ToastProvider>
-          <ConfirmProvider>
-            <Routes>
-              <Route path="/workbench" element={<WorkbenchPage />} />
-              <Route path="/workbench/:taskId" element={<WorkbenchPage />} />
-            </Routes>
-          </ConfirmProvider>
+          <ConfirmProvider><WorkbenchPage /></ConfirmProvider>
         </ToastProvider>
       </SessionProvider>
-    </MemoryRouter>,
-  );
+    ),
+  }], { initialEntries: [initialEntry] });
+  return render(<RouterProvider router={router} />);
 }
 
 function makeDeepNodes(): NodeRow[] {
@@ -1340,7 +1337,11 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     fireEvent.click(screen.getByRole('button', { name: '查询验证结果' }));
     expect(await screen.findByRole('region', { name: '草稿验证结果' })).toHaveTextContent('等待外部验证服务');
     expect(screen.getByText(/等待验证结果 · job_example/)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '查询验证结果' }));
+    fireEvent.click(screen.getByRole('button', { name: /继续编辑/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /证明树/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /草稿验证/ }));
+    expect(screen.getByLabelText(/草稿 Lean 代码/)).toHaveValue('by trivial');
+    fireEvent.click(screen.getByRole('button', { name: 'job_example' }));
     expect(await screen.findByText('编译通过')).toBeInTheDocument();
     expect(requests.map((request) => request.name)).toEqual(['verify_draft', 'get_verification_job', 'get_verification_job']);
     expect(requests[1].arguments).toEqual({ job_id: 'job_example' });

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../src/api/client';
 import { SiteHeader } from '../src/components/SiteHeader';
@@ -29,8 +29,9 @@ const V4_CAPABILITIES = [
 ];
 
 function wrapApp(initialPath: string, element: React.ReactNode) {
-  return render(
-    <MemoryRouter initialEntries={[initialPath]}>
+  const router = createMemoryRouter([{
+    path: '*',
+    element: (
       <SessionProvider>
         <ToastProvider>
           <ConfirmProvider>
@@ -44,8 +45,9 @@ function wrapApp(initialPath: string, element: React.ReactNode) {
           </ConfirmProvider>
         </ToastProvider>
       </SessionProvider>
-    </MemoryRouter>,
-  );
+    ),
+  }], { initialEntries: [initialPath] });
+  return render(<RouterProvider router={router} />);
 }
 
 beforeEach(() => {
