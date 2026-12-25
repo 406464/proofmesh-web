@@ -43,6 +43,7 @@ import type {
   GithubAccount,
   GithubAccountCommand,
   GithubAdminBody,
+  GithubMemberPage,
   GithubSession,
   GoldbachCatalogue,
   GoldbachGap,
@@ -356,6 +357,8 @@ export const reads = {
     api.get<PatrolDigest>(paths.patrolDigest(), { signal }),
 
   /* admin console */
+  githubMembers: (api: Writer, query: string, offset: number, github_id?: number, signal?: Signal) =>
+    api.post<GithubMemberPage>(paths.adminGithub(), { action: 'search', query, offset, github_id }, { signal }),
   adminOverview: (api: Reader, signal?: Signal) => api.get<AdminOverview>(paths.adminOverview(), { signal }),
   adminNode: (api: Reader, nodeId: string, signal?: Signal) =>
     api.get<AdminNodeDetail>(paths.adminNode(nodeId), { signal, noCache: true }),

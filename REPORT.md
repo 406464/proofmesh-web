@@ -341,6 +341,7 @@ Engine 的 `update()` 是「一个 15s 轮询重渲染全部」，React 侧改�
 | 33 | `POST /api/admin/settings` | `{key,expected,value}` | `{value}`；`value:null` 恢复启动值；`409` 表示基线过期 |
 | 34 | `POST /api/admin/verifiers/cooldown` | `{worker_id,duration_seconds\|null,reason}` | 设置/解除冷静期 |
 | 35a | ~~`POST /api/admin/github/promote-verifier`~~ | Host 未挂载（404） | 前端已移除调用，草稿验证提升统一走第 35 行 `action:'roles'`（与其他角色调整一致，可能重签发凭据） |
+| 35b | `POST /api/admin/github` | `{action:'search',query,offset,github_id?}` | 当 overview.github.member_search 为 true 时可用。按 GitHub ID 升序，每页 20 条，返回 members、total、全队 admin_count。github_id 精确定位，旧 Host 仅筛选概览前 1000 人。 |
 | 35 | `POST /api/admin/github` | `{action:'approve'\|'reject'\|'roles'\|'remove'\|'start_migration',github_id?,request_id?,roles?}` | GitHub 迁移操作 |
 | 36 | `POST /api/admin/explorations/<work>/candidates/<cand>/adopt` | `{}` | 采纳探索候选并检查胶水 |
 | 37 | `POST /api/tasks/<task>/notes` | `{kind,node_id\|null,content}`（2048 UTF-8 字节） | 发布任务公告 |
