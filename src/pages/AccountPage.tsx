@@ -3,7 +3,8 @@
  * Supports both Host authentication modes:
  *   - GitHub OAuth: reads account summary via `POST /auth/github/account {}`,
  *     shows credits breakdown, online Prover agents, authorized devices, and
- *     invite-join / legacy-token binding flows.
+ *     the administrator-granted membership notice for unbound accounts
+ *     (invite codes and legacy token binding are retired, #235).
  *   - Member token (`!bootstrap.github_enabled`): identifies the caller via
  *     `session.health` and renders the online Prover agents management panel.
  */

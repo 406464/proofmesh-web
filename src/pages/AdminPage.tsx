@@ -425,7 +425,7 @@ function AdminAccessGate({
           ? `已登录成员 ${memberId ?? '未知'}（角色：${roles.join('、') || '无'}），管理员控制台仅向具备 admin 角色的维护者开放。`
           : connected
             ? '当前连接凭据未能通过管理员身份校验（可能已过期或无管理权限），请切换管理员账号后重试。'
-            : '管理员控制台用于集群运维、邀请码与令牌治理、公告与配置管理，需要管理员凭据才能访问。'}
+            : '管理员控制台用于集群运维、成员令牌治理、公告与配置管理，需要管理员凭据才能访问。'}
       </p>
 
       {!githubEnabled && adminCredentialConfigured === false ? (

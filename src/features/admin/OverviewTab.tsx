@@ -1,7 +1,7 @@
 /* Tab 1: 总览与运维 (overview)
  *
  * Reads GET /api/admin/overview: runtime status, verification queue & module builds,
- * outcome stats, system alerts, pending GitHub binding callout, maintenance mode toggle
+ * outcome stats, system alerts, maintenance mode toggle
  * (POST /api/admin/maintenance { enabled }), and hot config reload (POST /api/admin/reload).
  */
 
