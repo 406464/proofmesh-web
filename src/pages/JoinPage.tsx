@@ -5,6 +5,7 @@
  */
 
 import { useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { reads } from '@/api/endpoints';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
@@ -16,6 +17,8 @@ import '@/styles/monitor-join.css';
 
 export function JoinPage() {
   const { client, bootstrap, bootstrapReady } = useSession();
+  const location = useLocation();
+  const navigate = useNavigate();
   const channel = installerChannel(bootstrap.installer_origin, bootstrap.github_device_pat);
   const bundle = useQuery({
     key: bootstrapReady && !channel.external ? 'join-client-bundle' : null,
@@ -29,12 +32,26 @@ export function JoinPage() {
     document.title = '接入指南 · ProofMesh';
   }, []);
 
-  /* Old invite bookmarks (`/join#invite?code=…`) land on the current onboarding page. */
+  /* Old invite bookmarks (`/join#invite?code=…`, `/join?code=…`) land on the current
+     onboarding page with the retired invite parameters removed from the URL. */
   useEffect(() => {
-    if (!window.location.hash.startsWith('#invite')) return;
-    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#quick-start`);
+    const legacyHash = location.hash.startsWith('#invite');
+    const params = new URLSearchParams(location.search);
+    const legacyQuery = params.has('code') || params.has('scope');
+    if (!legacyHash && !legacyQuery) return;
+    params.delete('code');
+    params.delete('scope');
+    const search = params.toString();
+    navigate(
+      { pathname: location.pathname, search: search ? `?${search}` : '', hash: '#quick-start' },
+      { replace: true },
+    );
+  }, [location.hash, location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    if (location.hash !== '#quick-start') return;
     document.getElementById('quick-start')?.scrollIntoView?.();
-  }, []);
+  }, [location.hash]);
 
   return (
     <div className="join-page">

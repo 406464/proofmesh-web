@@ -554,9 +554,9 @@ function tokenRecord(fields) {
 
 function seedTokens() {
   return [
-    tokenRecord({ token_id: 'tok_dyn1', token_hint: 'pm_…c0d1', member_id: 'chen', role: 'prover', roles: ['prover'], invite_id: 'inv_alpha01', last_used_at: STARTED - 120 }),
+    tokenRecord({ token_id: 'tok_dyn1', token_hint: 'pm_…c0d1', member_id: 'chen', role: 'prover', roles: ['prover'], last_used_at: STARTED - 120 }),
     tokenRecord({ token_id: 'tok_dyn2', token_hint: 'pm_…e2f3', member_id: 'eli', role: 'verifier', roles: ['verifier'], last_used_at: STARTED - 600 }),
-    tokenRecord({ token_id: 'tok_dyn3', token_hint: 'pm_…a4b5', member_id: 'dana', role: 'prover', roles: ['prover'], invite_id: 'inv_alpha01', revoked_at: STARTED - 3600, active: false }),
+    tokenRecord({ token_id: 'tok_dyn3', token_hint: 'pm_…a4b5', member_id: 'dana', role: 'prover', roles: ['prover'], revoked_at: STARTED - 3600, active: false }),
   ];
 }
 
@@ -653,7 +653,6 @@ const STATE = {
   nodeHistory: {}, // node_id → contributor audit rows (newest last)
   nextAuditId: 1,
   nextDelivery: 2,
-  redeemAttempts: [],
   verifierCooldown: { 'worker-02': STARTED + 600 },
   healthEvents: seedHealthEvents(),
   tasks: seedTasks(),
@@ -674,7 +673,6 @@ const STATE = {
     login: 'proofsmith',
     github_id: 4410,
     member_id: 'bob',
-    pending: null,
     roles: ['prover'],
     devices: [
       { id: 1, name: 'bob:prover-1-5e1f0c2a', role: 'prover' },
@@ -1271,7 +1269,6 @@ function accountPayload() {
     login: STATE.account.login,
     github_id: STATE.account.github_id,
     member_id: STATE.account.member_id,
-    pending: STATE.account.pending,
     roles: STATE.account.roles,
     work: {
       solved: { total: 9, nodes: [{ task_id: 'L-task-001', node_id: 'child-7' }, { task_id: 'L-task-003', node_id: 'child-2' }] },

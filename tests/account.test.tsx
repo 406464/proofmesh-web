@@ -452,6 +452,21 @@ describe('account page', () => {
     expect(calls.some((c) => c.method === 'POST' && c.path === '/api/github/join')).toBe(false);
   });
 
+  it('still shows the admin-grant notice for an unbound account when device PAT login is enabled (v4.2+)', async () => {
+    mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'octocat', github_bound: true, github_device_pat: true, installer_origin: null },
+      },
+      '/auth/github/session': { body: { login: 'octocat', bound: false } },
+      'POST /auth/github/account': { body: sampleAccount({ member_id: null, roles: [], credits: undefined }) },
+      '/api/me/agents?activity=1': { body: sampleAgents() },
+    });
+    renderAt('/account');
+    expect(await screen.findByRole('heading', { name: '尚未加入团队' })).toBeInTheDocument();
+    expect(screen.getByText(/成员角色由管理员在管理端授予/)).toBeInTheDocument();
+  });
+
   it('handles server errors on account and agents reads with working retry buttons', async () => {
     let accountAttempts = 0;
     let agentsAttempts = 0;

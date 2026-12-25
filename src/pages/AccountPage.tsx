@@ -126,7 +126,7 @@ export function AccountPage() {
             refreshing={accountQuery.loading}
           />
 
-          {unbound && !bootstrap.github_device_pat ? <BindingSection /> : null}
+          {unbound ? <BindingSection /> : null}
 
           {account.member_id ? (
             <PersonalTokensSection

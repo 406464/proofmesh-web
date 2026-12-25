@@ -83,8 +83,9 @@ describe('新手指南', () => {
       '/api/web/bootstrap': { body: { github_enabled: false } },
       '/client-bundle.json': { status: 404, body: {} },
     });
-    visit('/join#invite?code=example&scope=planner');
+    visit('/join?code=example&scope=planner#invite');
     await waitFor(() => expect(window.location.hash).toBe('#quick-start'));
+    await waitFor(() => expect(window.location.search).toBe(''));
     expect(screen.queryByLabelText('邀请码')).not.toBeInTheDocument();
     for (const name of ['查看新手指南', '帮助：新手指南']) {
       const link = screen.getByRole('link', { name });
