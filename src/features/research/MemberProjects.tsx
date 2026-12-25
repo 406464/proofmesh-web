@@ -187,7 +187,7 @@ function ProjectListDirectory() {
           )}
           <div className="stack" data-gap="sm">
             {query.data.items.map((project) => (
-              <article className="card" key={project.project_id}>
+              <article className="card member-project-card" key={project.project_id}>
                 <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <h2>
                     <Link to={'/projects/' + encodeURIComponent(project.project_id)}>{project.title}</Link>

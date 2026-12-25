@@ -160,9 +160,12 @@
 }
 
 .wb-task-id {
+  min-width: 0;
+  max-width: 100%;
   color: var(--accent-text);
   font-size: 13px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .wb-task-title {
@@ -224,16 +227,20 @@
 }
 
 .wb-chip {
+  min-width: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  padding: 0 8px;
+  height: auto;
+  min-height: 22px;
+  padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--well);
   color: var(--muted);
   font-size: 11.5px;
-  line-height: 1;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .wb-chip-button {
@@ -506,10 +513,13 @@
 }
 
 .wb-inspector-title {
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
   color: var(--text);
   font-size: 17px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .wb-section {

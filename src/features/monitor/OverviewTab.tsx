@@ -109,7 +109,7 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
       </Panel>
 
       <Panel title="运行">
-        <dl className="stats">
+        <dl className="stats runtime-stats">
           <Stat label="Host 版本" value={runtime?.version ? `v${runtime.version}` : '—'} />
           <Stat label="本次运行" value={formatDuration(runtime?.uptime_seconds)} />
           <Stat label="累计编译" value={formatDuration(runtime?.total_compile_seconds)} />
