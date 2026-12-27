@@ -74,7 +74,13 @@ async function editor() {
 }
 
 describe('admin active lease quota card', () => {
-  it.each([{}, { [key]: { ...setting(), version: null } }, { [key]: { ...setting(), value: { cap: 20 } } }])(
+  it.each([
+    {},
+    { [key]: { ...setting(), version: null } },
+    { [key]: { ...setting(), value: { cap: 20 } } },
+    { [key]: setting(proposed, 0, true) },
+    { [key]: setting(proposed, 1, false) },
+  ])(
     'does not render a generic or writable quota on older or malformed hosts (%j)', async (extra) => {
       renderSettings({ body: { ...extra, planner_can_create_tasks: { value: true, startup: true, overridden: false, version: 0 } } });
       expect(await screen.findByRole('switch')).toBeVisible();
@@ -165,6 +171,7 @@ describe('admin active lease quota card', () => {
     ['post', '保存配额失败'],
     ['read', '回读失败'],
     ['mismatch', '回读结果与保存请求不一致'],
+    ['startup', '回读结果与保存请求不一致'],
     ['newer', '保存后配额又被更新'],
   ])('does not claim success after %s failure and discards only on successful reload', async (fault, message) => {
     let posted = false;
@@ -173,6 +180,7 @@ describe('admin active lease quota card', () => {
       if (!posted) return { body: { [key]: setting() } };
       if (reload) return { body: { [key]: setting(startup, 3) } };
       if (fault === 'read' || fault === 'post') return { status: 500 };
+      if (fault === 'startup') return { body: { [key]: { ...setting(proposed, 1), startup: { ...startup, base: 9 } } } };
       return { body: { [key]: setting(startup, fault === 'newer' ? 2 : 1) } };
     }, () => {
       posted = true;

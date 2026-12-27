@@ -87,6 +87,7 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
       } else if (
         !isQuotaSetting(ack) || ack.version !== base.version + 1 || next.version !== ack.version ||
         !sameQuota(ack.value, value ?? base.startup) || !sameQuota(next.value, ack.value) ||
+        !sameQuota(ack.startup, next.startup) ||
         next.overridden !== (value !== null) || ack.overridden !== next.overridden
       ) {
         setError('回读结果与保存请求不一致，无法确认生效。请重新加载。');

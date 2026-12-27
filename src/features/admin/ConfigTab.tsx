@@ -26,8 +26,6 @@ import { Badge, DataTable, useConfirm, useToast, type DataColumn } from '@/compo
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
-import { LeaseQuotaCard } from './LeaseQuotaCard';
-import { isQuotaSetting, QUOTA_KEY } from './leaseQuota';
 import {
   formatSettingValue,
   formatTimestamp,
@@ -35,6 +33,8 @@ import {
   generateRequestKey,
   SETTING_LABELS,
 } from './utils';
+import { LeaseQuotaCard } from './LeaseQuotaCard';
+import { isQuotaSetting, QUOTA_KEY } from './leaseQuota';
 
 interface MergedNoticeRow {
   id: number;

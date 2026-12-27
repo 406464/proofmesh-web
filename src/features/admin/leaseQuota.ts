@@ -64,5 +64,6 @@ export function isQuotaSetting(entry: unknown): entry is QuotaSetting {
   if (!entry || typeof entry !== 'object') return false;
   const item = entry as RuntimeSettingValue;
   return typeof item.version === 'number' && Number.isSafeInteger(item.version) && item.version >= 0
-    && typeof item.overridden === 'boolean' && isQuota(item.value) && isQuota(item.startup);
+    && typeof item.overridden === 'boolean' && isQuota(item.value) && isQuota(item.startup)
+    && (item.overridden ? item.version > 0 : sameQuota(item.value, item.startup));
 }
