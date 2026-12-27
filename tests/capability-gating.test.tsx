@@ -108,7 +108,7 @@ function baseAuthRoutes(
         roles: ['admin', 'planner', 'prover'],
       },
     },
-    '/api/me/tokens': { body: { tokens: [] } },
+    '/api/me/tokens': { body: [] },
     '/api/tasks': { body: [SAMPLE_TASK_SUMMARY] },
     'GET /api/tasks/L-cap-230?include_proofs=0': { body: SAMPLE_TASK_DETAIL },
     'GET /api/tasks/L-cap-230/nodes/leaf-1': {
