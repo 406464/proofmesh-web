@@ -151,7 +151,7 @@ describe('paged proof tree on the workbench route', () => {
     expect(taskReads().filter((p) => p === branch('left', 'a3'))).toHaveLength(1);
   });
 
-  it('invalidates both occurrences of an expanded shared subtree after a replan', async () => {
+  it.each([1, 2])('refreshes a shared subtree once when its second window is on page %i', async (secondPage) => {
     const subtree = row('subtree', 'left', true);
     let changed = false;
     const { taskReads } = open({
@@ -160,7 +160,9 @@ describe('paged proof tree on the workbench route', () => {
       [branch('subtree')]: () => changed
         ? page([row('replacement', 'subtree')])
         : page([row('pruned', 'subtree')], 'expired'),
-      [branch('subtree', 'expired')]: { status: 409, body: { error: 'cursor expired' } },
+      [branch('subtree', 'expired')]: () => changed
+        ? { status: 409, body: { error: 'cursor expired' } }
+        : page([row('later', 'subtree')]),
     });
     await screen.findByText('left');
     toggle('left');
@@ -169,11 +171,19 @@ describe('paged proof tree on the workbench route', () => {
     const toggles = screen.getAllByRole('button', { name: '展开 subtree 的子节点' });
     toggles.forEach((button) => fireEvent.click(button));
     await waitFor(() => expect(screen.getAllByText('Preview pruned')).toHaveLength(2));
+    const [first, second] = screen.getAllByRole('group', { name: 'subtree 的子节点分页' });
+    if (secondPage === 2) {
+      fireEvent.click(within(second).getByRole('button', { name: '下一页' }));
+      await screen.findByText('Preview later');
+    }
     changed = true;
-    const first = screen.getAllByRole('group', { name: 'subtree 的子节点分页' })[0];
     fireEvent.click(within(first).getByRole('button', { name: '下一页' }));
     await waitFor(() => expect(screen.getAllByText('Preview replacement')).toHaveLength(2));
     expect(screen.queryByText('Preview pruned')).toBeNull();
+    expect(screen.queryByText('Preview later')).toBeNull();
+    expect(taskReads().filter((p) => p === tree)).toHaveLength(2);
+    expect(taskReads().filter((p) => p === branch('left'))).toHaveLength(2);
+    expect(taskReads().filter((p) => p === branch('right'))).toHaveLength(2);
     expect(taskReads().filter((p) => p === branch('root'))).toHaveLength(1);
     expect(taskReads().filter((p) => p === branch('subtree'))).toHaveLength(4);
   });

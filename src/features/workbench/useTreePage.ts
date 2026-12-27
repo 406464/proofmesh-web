@@ -67,7 +67,10 @@ export function useTreePage(
       if (branch) pages.set(branch, next);
       setView(next);
       setRequested(null);
-      if (reset || requested?.refresh) notify();
+      // A mounted window reloading because its revision changed is already
+      // part of a refresh. Recover its own cursor without sending the same
+      // invalidation back to the other occurrences of a shared subtree.
+      if (requested && (reset || requested.refresh)) notify();
     }
 
     void load().catch((caught) => {
