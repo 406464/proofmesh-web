@@ -299,6 +299,9 @@ function DispatchQueueSection({ active }: { active: boolean }) {
   const appliedModel = params.get('queue_model') ?? '';
   const readyOnly = params.get('queue_ready') === '1';
   const [draftModel, setDraftModel] = useState(appliedModel);
+  useEffect(() => {
+    setDraftModel(appliedModel);
+  }, [appliedModel]);
   const updateFilter = (name: string, value: string) => {
     const next = new URLSearchParams(params);
     if (value) next.set(name, value);
