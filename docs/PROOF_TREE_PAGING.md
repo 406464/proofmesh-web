@@ -65,3 +65,18 @@ NODE_PATH="$tools/node_modules" CHROMIUM=/usr/bin/chromium \
 2. `OPEN` 的第 4 页有 5 行，搜索 `DeepNeedle1351` 可命中 `leaf8462`。直接访问 `/workbench/T-1351?node=leaf8462`，两次上溯后应有 123 行主路径。点依赖 `leaf0001` 才加载它的验证正文。
 3. 另建一份合成图。保留 `b002` 第 2 页，展开 `b005` 后通过本地 Planner 执行 `replan_node` 重开 `b005`。在原页点下一页，旧游标收到 409，父行变为待认领，计数同步变化，`b002` 不应重新请求。分别检查有效选择和已剪枝选择。
 4. 交换两个 Web 构建的 Host 地址，确认旧客户端和旧 Host 下深链、单节点与合并证明仍能按权限读取。组件测试可用 `npm test -- tests/paged-proof-tree.test.tsx` 单跑，该组使用模拟响应。
+
+## 自动回归
+
+在 Host 仓库为隔离的 PostgreSQL 16 测试库设置 `PROOFMESH_DATABASE_URL`，再运行
+`PROOFMESH_REQUIRE_PG_TEST=1 cargo test --locked --manifest-path rust/Cargo.toml -p pm-host --test proof_tree_pages`。
+每个用例建立独立的临时 schema。大树用例直接读取上述 SQL 文件，核对跨页顺序、全题统计、共享叶子、搜索命中和三段祖先链。
+
+上面的本地 Web 环境就绪后，可以复用 Playwright 和临时 Planner 凭据运行只读交互检查。
+
+```bash
+NODE_PATH="$tools/node_modules" CHROMIUM=/usr/bin/chromium \
+  node "$new_web/scripts/check_proof_tree.mjs" 14355 planner
+```
+
+若测试 Host 还配置了临时 Prover，将 `PROOFMESH_BENCH_TOKEN` 换成该凭据并把末参数改为 `prover`，检查合并源码不可见。脚本仅允许访问所选回环端口的 GET 请求。它会先检查浏览、折叠、共享依赖、状态筛选、全题搜索与深链跳转期间没有读取全量摘要，再显式进入「合并证明」核对权限。
