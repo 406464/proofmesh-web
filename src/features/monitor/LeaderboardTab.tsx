@@ -481,7 +481,7 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
         failed ? (
           <div className="card empty-state" role="alert">
             <p>模型和客户端效率、近期活动读取失败。</p>
-            <button type="button" className="button button-small" onClick={retry}>重试读取快照</button>
+            <button type="button" className="button button-small" onClick={retry}>重试读取模型与近期活动</button>
           </div>
         ) : <p role="status">正在读取模型和客户端效率、近期活动…</p>
       ) : (

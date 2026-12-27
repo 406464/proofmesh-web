@@ -1458,7 +1458,7 @@ describe('monitor leaderboard tab', () => {
       '/api/leaderboard': { body: { members: [{ member: 'independent' }] } },
     }));
     renderMonitorIsolated('/monitor?tab=leaderboard');
-    expect(await screen.findByRole('button', { name: '重试读取快照' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: '重试读取模型与近期活动' })).toBeEnabled();
     expect(await screen.findByText('independent')).toBeVisible();
     expect(screen.queryByText('暂无模型效率统计')).toBeNull();
     expect(screen.queryByText('暂无近期验证记录')).toBeNull();
