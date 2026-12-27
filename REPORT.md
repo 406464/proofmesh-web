@@ -35,6 +35,7 @@ pages/ & App.tsx (路由装配、懒加载与预取)
   - `ApiClient`（[src/api/client.ts](src/api/client.ts)）在代际切换时抛出 `AbortError`，仅在真实超时定时器触发时映射为 `status: 0` 超时错误。
   - 管理员控制台（[src/pages/AdminPage.tsx](src/pages/AdminPage.tsx)）与工作台策略面板（[src/features/workbench/ProposalsPolicyTab.tsx](src/features/workbench/ProposalsPolicyTab.tsx)）统一使用 `hasGoldbachAdmin(bootstrap)` 门控 Goldbach 同步能力组并在进入 `<SubTabs>` 前截断非法 `?tab=goldbach`。
 - **工作台与管理台规范**：
+  - [活跃租约配额实验](https://github.com/ProofMesh-org/ProofMesh/issues/1352) 仅当管理员的 `GET /api/admin/settings` 返回版本化的 `active_lease_quota` 时提供编辑器。三项参数整体提交，示例积分只做本地预览。保存后回读确认，409 或回读失败时保留草稿。配额取贡献榜两位小数积分、系数最多六位小数，先向下取整再加基础名额和封顶，以上口径均待评审。
   - `DraftVerifyTab` 调用规范 `submit_proof(mode: 'draft')` 与一键 `claim_node`，并透传 `agent_id`，按节点保留草稿与作业查询历史；
   - `NodeModals` 调用 `update_node(action: 'dispatch')`、`replan_node(action: 'execute')`（仅 `reopen` / `decompose`）、`POST .../guidance`（携带 `expected: { version, planner_guidance }` 乐观锁防覆盖）与 `POST .../review-count-counterexample`；
   - `NotesTab` 通过 `task_notes(action: 'post')` 发帖，基于服务端 `untrusted_data_delimiter` 剥离不可信标记并按 `authority` 字段判定权威徽章，提供未发布笔记离页拦截；
