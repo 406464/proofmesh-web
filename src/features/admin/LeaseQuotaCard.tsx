@@ -120,8 +120,8 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
         </div>
       </div>
       <p className="field-hint">
-        同一成员的多个 Agent 共用名额，非实例 Planner/Admin 不参与此公式。下调上限会保留现有租约。<br />
-        本实验使用贡献榜的 total_score（两位小数）。示例积分仅用于预览。<br />
+        同一成员的多个 Agent 共用名额，非实例 Planner/Admin 使用独立上限。下调不回收租约，已受理的认领和保留子节点请求可按原上限完成。<br />
+        按贡献榜 total_score（两位小数）的快照计算。积分和其他服务器的配置可能稍后刷新。示例积分只用于预览。<br />
         活跃租约上限 = min(向下取整(成员积分 × 积分系数) + 基础名额, 封顶名额)
       </p>
       <div className="admin-setting-meta">
