@@ -47,7 +47,15 @@ function useNodePath(taskId: string, start: string | null, revision: string) {
     key: start ? JSON.stringify([taskId, start, revision]) : null,
     fetcher: async (signal) => {
       const page = await reads.taskNodePath(client, taskId, start!, signal);
-      if (page.task_id !== taskId || page.items?.[0]?.node_id !== start) {
+      const ids = new Set<string>();
+      if (page?.task_id !== taskId || !Array.isArray(page.items) || page.items[0]?.node_id !== start ||
+          page.items.length > 50 || page.items.some((item, index) => {
+            if (typeof item?.node_id !== 'string' || !item.node_id || ids.has(item.node_id)) return true;
+            ids.add(item.node_id);
+            return item.parent_node_id !== (page.items[index + 1]?.node_id ?? page.next_parent_id);
+          }) ||
+          (page.next_parent_id !== null && (typeof page.next_parent_id !== 'string' ||
+            !page.next_parent_id || ids.has(page.next_parent_id)))) {
         throw new Error('所选节点路径与当前任务不匹配。');
       }
       return page;
@@ -305,6 +313,20 @@ function SelectedPath({ inspector, target, browse, selection }: {
   const path = segment ? more : selection;
   const rows = [...(segment?.prefix ?? []), ...(path.data?.items ?? [])];
   const next = path.data?.next_parent_id;
+  const broken = new Set(rows.map(row => row.node_id)).size !== rows.length ||
+    Boolean(next && rows.some(row => row.node_id === next));
+  const denied = path.error instanceof ApiError && [401, 403].includes(path.error.status);
+  if (broken || denied) {
+    return (
+      <div role="alert" className="notice">
+        {denied ? '无权读取此节点路径。' : '节点路径已变化，请重新定位。'}
+        <button type="button" className="button button-small" onClick={() => {
+          setSegment(null);
+          selection.refresh();
+        }}>重试</button>
+      </div>
+    );
+  }
   const selected = pathItem(rows);
 
   return (

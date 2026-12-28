@@ -39,6 +39,7 @@ export function useTreePage(
   const request = (history: string[], refresh = false) => setRequested({ history, refresh });
   const notify = useEffectEvent(invalidate);
   const [error, setError] = useState<Error | null>(null);
+  const [concealed, setConcealed] = useState(false);
   const pending = requested !== null || view?.revision !== revision;
 
   useEffect(() => {
@@ -62,7 +63,18 @@ export function useTreePage(
         reset = true;
       }
       if (signal.aborted) return;
-      if (page.task_id !== taskId || !Array.isArray(page.items)) throw new Error('节点列表与当前任务不匹配。');
+      if (page?.task_id !== taskId || !Array.isArray(page.items) || page.items.length > 50 ||
+          page.items.some(row => !row || typeof row.node_id !== 'string' || !row.node_id ||
+            (scope.parent_node_id && !row.is_shared && row.parent_node_id !== scope.parent_node_id)) ||
+          new Set(page.items.map(row => row.node_id)).size !== page.items.length) {
+        throw new Error('节点列表与当前任务或分支不匹配。');
+      }
+      const cursor = page.next_cursor;
+      if (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096 ||
+          !page.items.length || (!reset && history.includes(cursor)))) {
+        throw new Error('分页位置无效或重复，请刷新。');
+      }
+      setConcealed(false);
       const next = { revision, page, parent: scope.parent_node_id, history: reset ? [] : history, reset };
       if (branch) pages.set(branch, next);
       setView(next);
@@ -76,9 +88,15 @@ export function useTreePage(
     void load().catch((caught) => {
       if (signal.aborted) return;
       setError(caught instanceof Error ? caught : new Error(String(caught)));
-      if (branch && caught instanceof ApiError && caught.status === 404) {
-        pages.delete(branch);
-        notify();
+      if (caught instanceof ApiError && [401, 403, 404].includes(caught.status)) {
+        // A permission failure is not a transient refresh. Do not restore
+        // permission-dependent rows from memory on collapse/reopen or retry.
+        setConcealed(true);
+        if (caught.status !== 404) pages.clear();
+        else if (branch) {
+          pages.delete(branch);
+          notify();
+        }
       }
     });
     return () => controller.abort();
@@ -87,7 +105,7 @@ export function useTreePage(
   return {
     // A parent revalidation keeps the committed rows mounted. Unchanged
     // siblings keep their scroll anchor and any requests already in flight.
-    view: error instanceof ApiError && error.status === 404 ? undefined : view,
+    view: concealed ? undefined : view,
     loading: pending && !error,
     error,
     retry: () => request(requested?.history ?? view?.history ?? [], requested?.refresh),
