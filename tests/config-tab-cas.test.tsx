@@ -617,3 +617,57 @@ describe('admin active lease quota card', () => {
     expect(requests().filter((c) => c.method === 'POST')).toHaveLength(1);
   });
 });
+
+describe('quota permissions and readback under the Host settings contract', () => {
+  it('hides the experimental card for a forbidden GET, even with an overview control', async () => {
+    const requests = renderSettings({ status: 403, body: { error: 'forbidden' } });
+    await screen.findByText(/读取运行时设置失败/);
+    expect(screen.queryByRole('button', { name: '保存配额' })).toBeNull();
+    expect(screen.queryByText('通用 JSON 编辑')).toBeNull();
+    expect(requests().every(r => r.method === 'GET')).toBe(true);
+  });
+
+  it('blocks a repeat write on a denied save until fresh settings have been loaded', async () => {
+    const requests = renderSettings({ body: { [key]: setting() } }, { status: 403 });
+    const { change, button, card, input } = await editor();
+    change('积分系数', '0.02');
+    fireEvent.click(button('保存配额'));
+    expect(await card.findByText(/保存配额失败/)).toBeVisible();
+    expect(input('积分系数')).toHaveValue(0.02);
+    expect(button('保存配额')).toBeDisabled();
+    fireEvent.submit(button('保存配额').closest('form')!);
+    expect(requests().filter(x => x.method === 'POST')).toHaveLength(1);
+  });
+
+  it('cannot discard a draft using a stale GET after a valid higher-version POST receipt', async () => {
+    let observed = setting();
+    const requests = renderSettings(() => ({ body: { [key]: observed } }), { body: setting(proposed, 1) });
+    const { card, change, button, input } = await editor();
+    change('积分系数', '0.02');
+    fireEvent.click(button('保存配额'));
+    await card.findByRole('alert');
+    fireEvent.click(button('重新加载生效值'));
+    await waitFor(() => expect(requests().filter(r => r.method === 'GET')).toHaveLength(3));
+    await waitFor(() => expect(button('重新加载生效值')).not.toBeDisabled());
+    expect(input('积分系数')).toHaveValue(0.02);
+    expect(hasUnsavedDrafts()).toBe(true);
+    expect(button('保存配额')).toBeDisabled();
+    observed = setting(proposed, 1);
+    fireEvent.click(button('重新加载生效值'));
+    await card.findByText('v1');
+    expect(hasUnsavedDrafts()).toBe(false);
+    expect(requests().filter(x => x.method === 'POST')).toHaveLength(1);
+  });
+
+  it('does not permit another stale CAS if the 409 refresh returns the same version', async () => {
+    const requests = renderSettings({ body: { [key]: setting() } }, { status: 409 });
+    const { change, button, card } = await editor();
+    change('基础名额', '6');
+    fireEvent.click(button('保存配额'));
+    await card.findByText(/409 冲突/);
+    await waitFor(() => expect(requests().filter(r => r.method === 'GET')).toHaveLength(2));
+    expect(button('保存配额')).toBeDisabled();
+    fireEvent.submit(button('保存配额').closest('form')!);
+    expect(requests().filter(x => x.method === 'POST')).toHaveLength(1);
+  });
+});
