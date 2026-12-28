@@ -11,6 +11,7 @@ import { hasMcpCapability, hasVerifierPool } from '@/api/config';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult, reads } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskListItem } from '@/api/types';
+import type { TreeOverview } from '@/api/taskTree';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { HealthRecoveryCard } from '@/components/HealthRecoveryCard';
 import { MemberAuthGate } from '@/components/MemberAuthGate';
@@ -516,7 +517,9 @@ function WorkbenchPanel({ waiting, error, retry, children }: {
   );
 }
 
-function TaskHeroCard({ task }: { task: TaskDetail }) {
+function TaskHeroCard({ task }: { task: TaskDetail & { tree?: TreeOverview } }) {
+  const verifying = task.tree ? task.tree.counts.VERIFYING :
+    (task.nodes?.filter(node => node.status === 'VERIFYING').length || undefined);
   const status = taskStatusMeta(task.status);
   const progress = taskProgress(task);
   const counts = taskNodeCounts(task);
@@ -552,6 +555,8 @@ function TaskHeroCard({ task }: { task: TaskDetail }) {
             <div className="wb-task-metrics">
               <span>待认领 {formatInteger(counts.open)}</span>
               <span>证明中 {formatInteger(counts.leased)}</span>
+              {verifying !== undefined && Number.isSafeInteger(verifying) && verifying >= 0 &&
+                <span>核验中 {formatInteger(verifying)}</span>}
               <span>待重规划 {formatInteger(counts.needsReplan)}</span>
               {pausedCount > 0 ? <span className="wb-metric-warn">暂停 {formatInteger(pausedCount)}</span> : null}
             </div>

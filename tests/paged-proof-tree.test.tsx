@@ -522,3 +522,104 @@ describe('task tree Host compatibility and incomplete-response guards', () => {
     expect(screen.queryByText('Preview stray')).toBeNull();
   });
 });
+
+describe('VERIFYING locks in the paged and legacy workbench', () => {
+  // Counts from the isolated #1355 + #1377 + #1356 PG experiment; IDs are synthetic.
+  const counts = { ALL: 3, DECOMPOSED: 1, FAILED_HISTORY: 0, LEASED: 0, NEEDS_REPLAN: 0,
+    OPEN: 1, PAUSED: 0, VERIFIED: 0, VERIFYING: 1 };
+  const pending = { ...row('waiting', 'root'), status: 'VERIFYING' };
+  const free = row('free', 'root');
+  const head = { ...overview, counts, total_leaves: 2, verified_leaves: 0, open_nodes: 1,
+    leased_nodes: 0, needs_replan_nodes: 0, paused_count: 0 };
+  const query = nodes + '?status=VERIFYING&limit=50';
+  const filter = () => screen.getByRole('button', { name: /^VERIFYING/ });
+
+  it('shows and filters the lock without treating it as OPEN, LEASED or VERIFIED', async () => {
+    const { taskReads } = open({
+      [tree]: { body: head },
+      [branch('root')]: page([pending, free]),
+      [query]: page([{ ...pending, ancestor_ids: ['root'] }]),
+      [path('waiting')]: segment([pending, root]),
+      [nodes + '/waiting']: detail(pending),
+    }, '?node=waiting');
+    const rowButton = (await screen.findByText('Preview waiting')).closest('button')!;
+    expect(rowButton).toHaveTextContent('核验中');
+    expect(rowButton).not.toHaveTextContent('待认领');
+    const hero = screen.getByRole('region', {name: '任务概览'});
+    expect(hero).toHaveTextContent('待认领 1');
+    expect(hero).toHaveTextContent('证明中 0');
+    expect(hero).toHaveTextContent('核验中 1');
+    expect(hero).toHaveTextContent('0 / 2');
+    expect(filter()).toHaveTextContent('1');
+    const aside = await screen.findByRole('complementary', {name: '节点详检 waiting'});
+    expect(aside).toHaveTextContent('原题保持锁定，核验结束前不可认领');
+    expect(aside).not.toHaveTextContent('当前无活跃租约');
+    expect(aside).not.toHaveTextContent('强制释放租约');
+    expect(aside).not.toHaveTextContent('重规划节点');
+    fireEvent.click(filter());
+    await waitFor(() => expect(taskReads()).toContain(query));
+    await screen.findByText('第 1 页 · 本页 1 条');
+    expect(screen.queryByText('Preview free')).toBeNull();
+    expect(screen.getByText('Preview waiting')).toBeVisible();
+  });
+
+  it('uses the newer verification lock when the selected path still showed a lease', async () => {
+    const prior = { ...pending, status: 'LEASED', claimed_by: 'OldHolder', lease_epoch: 2 };
+    open({
+      [tree]: { body: head },
+      [branch('root')]: page([{ ...pending, claimed_by: 'OldHolder' }, free]),
+      [path('waiting')]: segment([prior, root]),
+      [nodes + '/waiting']: detail(pending),
+    }, '?node=waiting');
+    const aside = await screen.findByRole('complementary', {name: '节点详检 waiting'});
+    await within(aside).findByText(/原题保持锁定/);
+    expect(aside).not.toHaveTextContent('OldHolder');
+    expect(aside).not.toHaveTextContent('强制释放租约');
+    expect(aside).not.toHaveTextContent('当前无活跃租约');
+    expect((await screen.findByText('Preview waiting')).closest('button')).not.toHaveTextContent('OldHolder');
+  });
+
+  it('treats an explicit zero as supported, then drops the selection if an older Host replaces it', async () => {
+    const settled = { ...head, counts: { ...counts, VERIFYING: 0, VERIFIED: 1 }, verified_leaves: 1 };
+    let previous = false;
+    const { taskReads } = open({
+      [tree]: () => ({ body: previous ? overview : settled }),
+      [branch('root')]: page([free]),
+      [query]: page([]),
+    });
+    await screen.findByText('Preview free');
+    expect(filter()).toHaveTextContent('0');
+    fireEvent.click(filter());
+    await screen.findByText('没有匹配当前筛选条件的节点');
+    previous = true;
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(screen.queryByRole('button', {name: /^VERIFYING/})).toBeNull());
+    expect(await screen.findByText('Preview free')).toBeVisible();
+    expect(taskReads().filter(p => p === query)).toHaveLength(1);
+  });
+
+  it('keeps the old paged host free of unsupported filters and guessed counts', async () => {
+    const { taskReads } = open();
+    await screen.findByText('Preview left');
+    expect(screen.queryByRole('button', { name: /^VERIFYING/ })).toBeNull();
+    expect(screen.getByRole('region',{name:'任务概览'})).not.toHaveTextContent('核验中');
+    expect(taskReads()).toEqual([tree, branch('root')]);
+  });
+
+  it('filters locally when a legacy full list contains a verification lock', async () => {
+    const { taskReads } = open({
+      '/api/web/bootstrap': { body: { github_enabled: false } },
+      '/api/tasks': { body: [head] },
+      [base + '?include_proofs=0']: {
+        body: { ...head, nodes: [root, pending, free].map(n => ({ ...n, depends_on: [] })) },
+      },
+      [nodes + '/root']: detail(root),
+    });
+    await screen.findByText('Preview waiting');
+    expect(filter()).toHaveTextContent('1');
+    fireEvent.click(filter());
+    expect(screen.queryByText('Preview free')).toBeNull();
+    expect(screen.getByText('Preview waiting')).toBeVisible();
+    expect(taskReads().some(p => p.includes('/nodes?'))).toBe(false);
+  });
+});

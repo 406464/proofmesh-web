@@ -132,6 +132,8 @@ export function NodeInspector({
   const current = detail.error ? null : detail.data;
   const node = current ? {
     ...item.node,
+    // A formal submission can arrive between the path and detail reads.
+    status: current.status === 'VERIFYING' ? current.status : item.node.status,
     statement: current.statement ?? item.node.statement,
     depends_on: current.depends_on ?? item.node.depends_on,
     pause_reason: current.pause_reason,
@@ -211,7 +213,7 @@ export function NodeInspector({
             </div>
           </div>
 
-          {canVerifyDraft ? (
+          {canVerifyDraft && node.status !== 'VERIFYING' ? (
             <button
               type="button"
               className="button button-small button-quiet"
@@ -256,7 +258,9 @@ export function NodeInspector({
 
           <dt>租约信息</dt>
           <dd>
-            {node.claimed_by ? (
+            {node.status === 'VERIFYING' ? (
+              <span className="hint">原题保持锁定，核验结束前不可认领。名额占用以个人视图为准。</span>
+            ) : node.claimed_by ? (
               <div className="stack" data-gap="sm">
                 <span className="wb-mono">{node.claimed_by}</span>
                 <span className="hint">
@@ -279,7 +283,8 @@ export function NodeInspector({
           <dt>核验状态</dt>
           <dd>
             {[
-              node.leaf_check ? `叶子：${checkLabel(node.leaf_check)}` : null,
+              node.status === 'VERIFYING' ? '正式提交核验中' :
+                node.leaf_check ? `叶子：${checkLabel(node.leaf_check)}` : null,
               node.glue_check ? `胶水：${checkLabel(node.glue_check)}` : null,
               node.contributor ? `贡献者：${node.contributor}` : null,
             ]
