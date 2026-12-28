@@ -91,7 +91,9 @@ describe('monitor page', () => {
     renderMonitor();
 
     const verifiers = await screen.findByRole('region', { name: '验证集群' });
-    expect(within(verifiers).getByText('在线 Worker').parentElement).toHaveTextContent('—');
+    const workerStat = within(verifiers).getByText('在线 Worker').parentElement!;
+    expect(workerStat).toHaveTextContent('—');
+    expect(workerStat.querySelector('.stat-unit')).toBeNull();
     expect(within(verifiers).getByText('旧接口返回空池，无法据此判断独立 Verifier 在线数。')).toBeInTheDocument();
     expect(within(verifiers).queryByText('各验证档位')).toBeNull();
   });
@@ -148,7 +150,10 @@ describe('monitor page', () => {
     mockHost(anonymousHost({ body: snapshot }));
     renderMonitor();
     const region = await screen.findByRole('region', { name: '验证集群' });
-    expect(within(region).getByText('在线 Worker').parentElement).toHaveTextContent(/0.*已登记 3/);
+    const workerStat = within(region).getByText('在线 Worker').parentElement!;
+    expect(workerStat).toHaveTextContent(/0.*已登记 3/);
+    expect(workerStat.querySelector('.stat-value')).toHaveTextContent('0个');
+    expect(workerStat.querySelector('.stat-unit')).toHaveTextContent('个');
   });
 
   it('explains the signed-in compatibility pool without inferring an online count', async () => {
@@ -202,7 +207,7 @@ describe('monitor page', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '集群监控' })).toBeInTheDocument();
     const online = await screen.findByRole('region', { name: '在线' });
     expect(within(online).getByText('44')).toBeInTheDocument();
-    expect(within(online).getByText('领取中 28 个节点')).toBeInTheDocument();
+    expect(within(online).getByText('正在证明 28 个节点')).toBeInTheDocument();
 
     const tasks = screen.getByRole('region', { name: '任务' });
     expect(within(tasks).getByText('368')).toBeInTheDocument();
@@ -220,10 +225,39 @@ describe('monitor page', () => {
     expect(within(verifiers).getByText('通过 1')).toBeInTheDocument();
     expect(within(verifiers).getByText('失败 1')).toBeInTheDocument();
 
-    const alerts = screen.getByRole('region', { name: '提醒' });
+    const alerts = screen.getByRole('region', { name: /项需要关注/ });
     expect(within(alerts).getByText('部分验证节点有可用升级')).toBeInTheDocument();
     expect(within(alerts).getByText('8 个节点等待 Planner 重规划')).toBeInTheDocument();
+    expect(within(alerts).getByText('需要处理')).toBeInTheDocument();
+    expect(within(alerts).getByRole('link', { name: '查看验证容量' })).toHaveAttribute('href', '/monitor?tab=models');
+    expect(within(alerts).getByRole('link', { name: '查看任务工作台' })).toHaveAttribute('href', '/workbench');
     expect(screen.getByText('v3.0.0')).toBeInTheDocument();
+  });
+
+  it('omits stat units when a metric is not reported', async () => {
+    const snapshot = sampleSnapshot();
+    mockHost(
+      anonymousHost({
+        body: {
+          ...snapshot,
+          outcomes: {
+            ...snapshot.outcomes,
+            tasks_total: undefined,
+            verified_lines: undefined,
+          },
+        },
+      }),
+    );
+    renderMonitor();
+    const tasks = await screen.findByRole('region', { name: '任务' });
+    const totalStat = within(tasks).getByText('任务总数').parentElement!;
+    expect(totalStat.querySelector('.stat-value')).toHaveTextContent('未上报');
+    expect(totalStat.querySelector('.stat-unit')).toBeNull();
+
+    const outcomes = screen.getByRole('region', { name: '成果' });
+    const linesStat = within(outcomes).getByText('验证代码').parentElement!;
+    expect(linesStat.querySelector('.stat-value')).toHaveTextContent('未上报');
+    expect(linesStat.querySelector('small')).toBeNull();
   });
 
   it('never renders member names, worker ids or raw alert messages', async () => {
@@ -1164,6 +1198,161 @@ describe('monitor models & dispatch tab', () => {
     expect(rowIds()).toEqual(defaultFirstPage);
     expect(screen.queryByText('worker-offline-high')).not.toBeInTheDocument();
   });
+
+  it('renders degraded, cooldown, compiling capacity_expired, resource-limited, draining, quarantined, and offline verifier states accurately', async () => {
+    mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/models/tiers': { body: { tiers: {}, labels: {} } },
+          '/api/dispatch/queue?model_id=unknown': {
+            body: { caller_tier: 'U', blocked_by_min_tier: 0, paused_count: 0, queue: [] },
+          },
+          '/api/verifiers': {
+            body: {
+              verifier_mode: 'remote',
+              jobs: { QUEUED: 0, CLAIMED: 1, DONE: 10, FAILED: 0 },
+              workers: [
+                {
+                  worker_id: 'mon-degraded',
+                  status: 'ONLINE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 4,
+                  jobs_completed: 20,
+                  jobs_failed: 2,
+                  trusted: true,
+                  health_status: 'DEGRADED',
+                  degraded_reason: 'CHRONIC_ENV_FAULTS',
+                },
+                {
+                  worker_id: 'mon-cooldown',
+                  status: 'ONLINE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 4,
+                  jobs_completed: 15,
+                  jobs_failed: 1,
+                  trusted: true,
+                  health_status: 'COOLDOWN',
+                },
+                {
+                  worker_id: 'mon-compiling',
+                  status: 'ONLINE',
+                  backend: 'lean',
+                  active_jobs: 1,
+                  max_concurrency: 4,
+                  jobs_completed: 10,
+                  jobs_failed: 0,
+                  trusted: true,
+                  health_status: 'HEALTHY',
+                  capacity_reason: 'capacity_expired',
+                },
+                {
+                  worker_id: 'mon-dynmem',
+                  status: 'ONLINE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 4,
+                  jobs_completed: 8,
+                  jobs_failed: 0,
+                  trusted: true,
+                  health_status: 'HEALTHY',
+                  capacity_reason: 'local resource reservation unavailable: DynamicMemory',
+                },
+                {
+                  worker_id: 'mon-draining',
+                  status: 'ONLINE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 4,
+                  jobs_completed: 5,
+                  jobs_failed: 0,
+                  trusted: false,
+                  health_status: 'HEALTHY',
+                  capacity_reason: 'draining',
+                },
+                {
+                  worker_id: 'mon-quarantined',
+                  status: 'ONLINE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 2,
+                  jobs_completed: 3,
+                  jobs_failed: 1,
+                  trusted: true,
+                  quarantined: true,
+                },
+                {
+                  worker_id: 'mon-probing-wire',
+                  status: 'PROBING',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 2,
+                  jobs_completed: 0,
+                  jobs_failed: 0,
+                  ready: false,
+                  trusted: true,
+                  trusted_dispatch: false,
+                  health_status: 'STARTING',
+                  probe_pending: true,
+                },
+                {
+                  worker_id: 'mon-offline',
+                  status: 'OFFLINE',
+                  backend: 'lean',
+                  active_jobs: 0,
+                  max_concurrency: 2,
+                  jobs_completed: 1,
+                  jobs_failed: 0,
+                  trusted: false,
+                },
+              ],
+            },
+          },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=models');
+    const region = await screen.findByRole('region', { name: '验证节点状态' });
+    const rowOf = (id: string) => within(region).getByText(id).closest('tr')!;
+
+    expect(await within(region).findByText('mon-degraded')).toBeVisible();
+    const degradedRow = rowOf('mon-degraded');
+    expect(within(degradedRow).getByText('在线')).toHaveAttribute('data-tone', 'muted');
+    expect(within(degradedRow).getByText('环境降级')).toHaveAttribute('data-tone', 'pit');
+
+    const cooldownRow = rowOf('mon-cooldown');
+    expect(within(cooldownRow).getByText('在线')).toHaveAttribute('data-tone', 'muted');
+    expect(within(cooldownRow).getByText('冷静中')).toHaveAttribute('data-tone', 'pit');
+
+    const compilingRow = rowOf('mon-compiling');
+    expect(within(compilingRow).getByText('在线')).toHaveAttribute('data-tone', 'flesh');
+    expect(within(compilingRow).getByText('编译中（容量待续报）')).toHaveAttribute('data-tone', 'skin');
+
+    const dynMemRow = rowOf('mon-dynmem');
+    expect(within(dynMemRow).getByText('在线')).toHaveAttribute('data-tone', 'muted');
+    expect(within(dynMemRow).getByText('资源受限')).toHaveAttribute('data-tone', 'pit');
+
+    const drainingRow = rowOf('mon-draining');
+    expect(within(drainingRow).getByText('在线')).toHaveAttribute('data-tone', 'muted');
+    expect(within(drainingRow).getByText('排空中')).toHaveAttribute('data-tone', 'muted');
+
+    const quarantinedRow = rowOf('mon-quarantined');
+    expect(within(quarantinedRow).getByText('已熔断隔离')).toHaveAttribute('data-tone', 'pit');
+    expect(within(quarantinedRow).queryByText('可信算力')).toBeNull();
+
+    const probingWireRow = rowOf('mon-probing-wire');
+    expect(within(probingWireRow).getByText('在线')).toHaveAttribute('data-tone', 'muted');
+    expect(within(probingWireRow).getByText('自检中')).toHaveAttribute('data-tone', 'muted');
+    expect(within(probingWireRow).queryByText('离线')).toBeNull();
+    expect(within(probingWireRow).queryByText('PROBING')).toBeNull();
+    expect(within(probingWireRow).queryByText('STARTING')).toBeNull();
+
+    const offlineRow = rowOf('mon-offline');
+    expect(within(offlineRow).getByText('离线')).toHaveAttribute('data-tone', 'muted');
+  });
 });
 
 describe('monitor leaderboard tab', () => {
@@ -1532,7 +1721,7 @@ describe('monitor helpers', () => {
   it('labels alerts by code only', () => {
     expect(alertLabel({ code: 'NEEDS_REPLAN' })).toBe('有节点等待 Planner 重规划');
     expect(alertLabel({ code: 'EXPIRING_LEASES' })).toBe('部分节点租约即将到期');
-    expect(alertLabel({ code: 'CAPACITY_LOW' })).toBe('集群提醒 CAPACITY_LOW');
+    expect(alertLabel({ code: 'CAPACITY_LOW' })).toBe('集群状态发生变化，需要关注');
     expect(alertLabel({ code: '<script>' })).toBe('集群提醒');
     expect(alertLabel({})).toBe('集群提醒');
   });

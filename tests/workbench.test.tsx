@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POLL_INTERVAL_MS } from '../src/api/config';
+import { commands, reads } from '../src/api/endpoints';
 import type { NodeRow, TaskDetail, TaskListItem } from '../src/api/types';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
 import { SessionProvider, useSession, writeStoredToken } from '../src/core/session';
 import * as treeUtils from '../src/features/workbench/utils';
+import { ProposalsPolicyTab } from '../src/features/workbench/ProposalsPolicyTab';
 import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
@@ -567,6 +570,21 @@ describe('WorkbenchPage · task directory & creation', () => {
     expect(screen.getByText('L-task-fail')).toBeInTheDocument();
     expect(screen.queryByText('L-task-010')).not.toBeInTheDocument();
   });
+
+  it('layers the attention filter on top of the count-based status filters', async () => {
+    writeStoredToken('tok-admin');
+    const tasksWithBacklog = [
+      // Pending proposals + a paused node: matches both PENDING_PROPOSALS and attention.
+      { ...SAMPLE_TASKS[0], needs_replan_nodes: 0, pending_replan_proposals: 5, paused_count: 1 },
+      // Pending proposals only: matches PENDING_PROPOSALS but not attention.
+      { ...SAMPLE_TASKS[2], needs_replan_nodes: 0, pending_replan_proposals: 3, paused_count: 0, catalogue_paused: false, dispatch_enabled: true },
+    ];
+    mockHost(authRoutes('admin', { 'GET /api/tasks': { body: tasksWithBacklog } }));
+
+    renderWorkbench('/workbench?status=PENDING_PROPOSALS&attention=1');
+    expect(await screen.findByText('L-deep-tree-069')).toBeInTheDocument();
+    expect(screen.queryByText('L-task-fail')).not.toBeInTheDocument();
+  });
 });
 
 describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () => {
@@ -715,9 +733,10 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     expect(deep8Alt).toHaveAttribute('data-visual-depth', '4');
     expect(within(deep8Alt).getByText('L8 +4')).toBeInTheDocument();
 
-    /* Unknown status FAILED must render neutrally with muted tone */
-    const failedBadge = within(deep3Side).getByText('FAILED');
+    /* Unknown status FAILED must render a neutral Chinese label, not the raw enum */
+    const failedBadge = within(deep3Side).getByText('其他状态');
     expect(failedBadge).toHaveAttribute('data-tone', 'muted');
+    expect(within(deep3Side).queryByText('FAILED')).toBeNull();
 
     /* Filter by PAUSED shows only deep-4-side */
     fireEvent.click(screen.getByRole('button', { name: /PAUSED/ }));
@@ -1214,7 +1233,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     const tab = await screen.findByRole('tab', { name: /合并证明/ });
     expect(calls.some((call) => call.path === full)).toBe(false);
     fireEvent.click(tab);
-    expect(await screen.findByRole('button', { name: '下载 .lean' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '下载 .lean' }, { timeout: 5000 })).toBeInTheDocument();
     expect(calls.filter((call) => call.path === full)).toHaveLength(1);
   });
 
@@ -1372,6 +1391,45 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(calls.filter(({ method, path }) => method === 'GET' && path.endsWith('/notes'))).toHaveLength(2);
   });
 
+  it('preserves an unsent note draft when switching to another workbench tab and back', async () => {
+    writeStoredToken('tok-prover');
+    const notes = makeDeepTaskDetail().recent_notes!;
+    mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069/notes': () => ({ body: notes }),
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069');
+    fireEvent.click(await screen.findByRole('tab', { name: /笔记与公告/ }));
+    expect(await screen.findByText('统一使用 Mathlib 4.36.0')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/内容/), { target: { value: '尚未发布的笔记草稿' } });
+
+    fireEvent.click(screen.getByRole('tab', { name: /^证明树/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /笔记与公告/ }));
+    expect(screen.getByLabelText(/内容/)).toHaveValue('尚未发布的笔记草稿');
+  });
+
+  it('shows a single stale-error retry when a cached task detail fails to refresh', async () => {
+    writeStoredToken('tok-admin');
+    let failing = false;
+    mockHost(authRoutes('admin', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () =>
+        failing ? { status: 503, body: { error: 'host restarting' } } : { body: makeDeepTaskDetail() },
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069');
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Conjectures.Goldbach.Strong.DeepCase' }),
+    ).toBeInTheDocument();
+
+    failing = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('任务刷新失败，仍显示最近成功的数据：host restarting');
+    expect(screen.getAllByRole('button', { name: '重试' })).toHaveLength(1);
+    expect(screen.queryByText('任务刷新失败，显示上次成功读取的数据。')).toBeNull();
+  });
+
   it('loads only pending proposals on demand via canonical replan_node(action: list) when the overview omits the queue', async () => {
     writeStoredToken('tok-admin');
     const task = makeDeepTaskDetail();
@@ -1490,6 +1548,40 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getByLabelText(/协作 Planner/)).toBeDisabled();
   });
 
+  it('keeps the first policy edit made before passive effects flush', async () => {
+    writeStoredToken('tok-planner');
+    const { calls } = mockHost(authRoutes('planner', {
+      'POST /api/tasks/L-deep-tree-069/policy': { body: { priority: 25 } },
+    }));
+    // Edit as soon as the form is committed. Ordinary findBy* calls only
+    // reach this window intermittently on a busy machine.
+    function FirstEdit() {
+      useLayoutEffect(() => {
+        fireEvent.change(screen.getByLabelText(/优先级/), { target: { value: '25' } });
+      }, []);
+      return (
+        <ProposalsPolicyTab
+          task={makeDeepTaskDetail()}
+          proposals={[]}
+          query={{ data: [], loading: false, error: null, updatedAt: 0, refresh: vi.fn(), mutate: vi.fn() }}
+          canManage
+          onJumpNode={vi.fn()}
+          onPolicySaveStarted={(taskId) => ({ taskId, sequence: 1 })}
+          onMutated={vi.fn()}
+        />
+      );
+    }
+    render(
+      <MemoryRouter>
+        <SessionProvider><ToastProvider><ConfirmProvider><FirstEdit /></ConfirmProvider></ToastProvider></SessionProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByLabelText(/优先级/)).toHaveValue(25);
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    expect(await screen.findByText('任务策略已更新')).toBeVisible();
+    expect(calls.filter(({ path }) => path.endsWith('/policy')).map((c) => c.body)).toEqual([{ priority: 25 }]);
+  });
+
   it('omits untouched tags containing commas when a co-planner edits priority', async () => {
     writeStoredToken('tok-planner');
     const { calls } = mockHost(authRoutes('planner', {
@@ -1502,6 +1594,224 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
     expect(await screen.findByText('任务策略已更新')).toBeVisible();
     expect(calls.find(({ path }) => path.endsWith('/policy'))?.body).toEqual({ priority: 25 });
+  });
+
+  it('keeps the edit-start tags CAS baseline across a task refresh and advances it after save', async () => {
+    writeStoredToken('tok-planner');
+    let task = { ...makeDeepTaskDetail(), tags: ['a'] };
+    const { calls } = mockHost(authRoutes('planner', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => ({ body: task }),
+      'GET /api/tasks/L-deep-tree-069?include_proofs=1': () => ({ body: task }),
+      'POST /api/tasks/L-deep-tree-069/policy': (init) => {
+        const body = JSON.parse(String(init?.body)) as { tags?: string[] };
+        if (body.tags !== undefined) task = { ...task, tags: body.tags };
+        return { body: task };
+      },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const tags = await screen.findByLabelText(/任务标签/);
+    expect(tags).toHaveValue('a');
+
+    fireEvent.change(tags, { target: { value: 'a, b' } });
+    task = { ...task, tags: ['a', 'c'] };
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await waitFor(() => expect(tags).toHaveValue('a, b'));
+
+    const save = screen.getByRole('button', { name: '保存任务策略' });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.getByText('任务策略已更新')).toBeVisible());
+    const policyWrites = () => calls.filter(({ path }) => path.endsWith('/policy')).map(({ body }) => body);
+    expect(policyWrites()[0]).toEqual({ tags: ['a', 'b'], expected_tags: ['a'] });
+
+    fireEvent.change(tags, { target: { value: 'a, b, d' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(policyWrites()).toHaveLength(2));
+    expect(policyWrites()[1]).toEqual({ tags: ['a', 'b', 'd'], expected_tags: ['a', 'b'] });
+  });
+
+  it('keeps the edit-start co-planners CAS baseline across a task refresh and advances it after save', async () => {
+    writeStoredToken('tok-admin');
+    let task = { ...makeDeepTaskDetail(), co_planners: ['lin'] };
+    const { calls } = mockHost(authRoutes('admin', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => ({ body: task }),
+      'GET /api/tasks/L-deep-tree-069?include_proofs=1': () => ({ body: task }),
+      'POST /api/tasks/L-deep-tree-069/policy': (init) => {
+        const body = JSON.parse(String(init?.body)) as { co_planners?: string[] };
+        if (body.co_planners !== undefined) task = { ...task, co_planners: body.co_planners };
+        return { body: task };
+      },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const coPlanners = await screen.findByLabelText(/协作 Planner/);
+    expect(coPlanners).toHaveValue('lin');
+
+    fireEvent.change(coPlanners, { target: { value: 'lin, bob' } });
+    task = { ...task, co_planners: [] };
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await waitFor(() => expect(coPlanners).toHaveValue('lin, bob'));
+
+    const save = screen.getByRole('button', { name: '保存任务策略' });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.getByText('任务策略已更新')).toBeVisible());
+    const policyWrites = () => calls.filter(({ path }) => path.endsWith('/policy')).map(({ body }) => body);
+    expect(policyWrites()[0]).toEqual({
+      co_planners: ['lin', 'bob'],
+      expected_co_planners: ['lin'],
+    });
+
+    fireEvent.change(coPlanners, { target: { value: 'lin, bob, chen' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(policyWrites()).toHaveLength(2));
+    expect(policyWrites()[1]).toEqual({
+      co_planners: ['lin', 'bob', 'chen'],
+      expected_co_planners: ['lin', 'bob'],
+    });
+  });
+
+  it('surfaces a stale co-planners CAS conflict while retaining the draft and baseline', async () => {
+    writeStoredToken('tok-admin');
+    let task = { ...makeDeepTaskDetail(), co_planners: ['lin'] };
+    const { calls } = mockHost(authRoutes('admin', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => ({ body: task }),
+      'GET /api/tasks/L-deep-tree-069?include_proofs=1': () => ({ body: task }),
+      'POST /api/tasks/L-deep-tree-069/policy': () => ({
+        status: 409,
+        body: { error: 'task co_planners changed during policy update' },
+      }),
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const coPlanners = await screen.findByLabelText(/协作 Planner/);
+    fireEvent.change(coPlanners, { target: { value: 'lin, bob' } });
+    task = { ...task, co_planners: [] };
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await waitFor(() => expect(coPlanners).toHaveValue('lin, bob'));
+
+    const save = screen.getByRole('button', { name: '保存任务策略' });
+    fireEvent.click(save);
+    expect(await screen.findByText('task co_planners changed during policy update')).toBeVisible();
+    expect(coPlanners).toHaveValue('lin, bob');
+
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.filter(({ path }) => path.endsWith('/policy'))).toHaveLength(2));
+    expect(calls.filter(({ path }) => path.endsWith('/policy')).map(({ body }) => body)).toEqual([
+      { co_planners: ['lin', 'bob'], expected_co_planners: ['lin'] },
+      { co_planners: ['lin', 'bob'], expected_co_planners: ['lin'] },
+    ]);
+  });
+
+  it('does not send co-planners CAS fields for a priority-only save', async () => {
+    writeStoredToken('tok-admin');
+    const { calls } = mockHost(authRoutes('admin', {
+      ...overviewRoutes({ ...makeDeepTaskDetail(), co_planners: ['lin'] }),
+      'POST /api/tasks/L-deep-tree-069/policy': { body: { priority: 25 } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const coPlanners = await screen.findByLabelText(/协作 Planner/);
+    fireEvent.change(coPlanners, { target: { value: ' lin, lin ' } });
+    fireEvent.change(await screen.findByLabelText(/优先级/), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    await waitFor(() => expect(screen.getByText('任务策略已更新')).toBeVisible());
+    expect(calls.find(({ path }) => path.endsWith('/policy'))?.body).toEqual({ priority: 25 });
+  });
+
+  it('keeps a dispatch edit made while a priority save is in flight', async () => {
+    writeStoredToken('tok-planner');
+    const task = makeDeepTaskDetail();
+    let overviewReads = 0;
+    mockHost(authRoutes('planner', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => {
+        overviewReads += 1;
+        return overviewReads === 1
+          ? { body: task }
+          : { status: 503, body: { error: 'offline' } };
+      },
+    }));
+    const updatePolicy = vi.spyOn(commands, 'updatePolicy');
+    let finishSave!: (result: TaskDetail) => void;
+    updatePolicy.mockImplementationOnce(() => new Promise((resolve) => {
+      finishSave = resolve;
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const dispatch = await screen.findByRole('switch', { name: /允许派发此任务/ });
+    const priority = screen.getByLabelText(/优先级/);
+    const save = screen.getByRole('button', { name: '保存任务策略' });
+    fireEvent.change(priority, { target: { value: '25' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(updatePolicy).toHaveBeenCalledWith(
+      expect.anything(),
+      'L-deep-tree-069',
+      { priority: 25 },
+    ));
+
+    fireEvent.click(dispatch);
+    await act(async () => {
+      finishSave({ ...task, priority: 25 });
+    });
+    expect(await screen.findByText(/任务刷新失败/)).toBeVisible();
+    expect(dispatch).not.toBeChecked();
+
+    fireEvent.click(save);
+    await waitFor(() => expect(updatePolicy).toHaveBeenCalledTimes(2));
+    expect(updatePolicy.mock.calls[1][2]).toEqual({ dispatch_enabled: false });
+  });
+
+  it('ignores a delayed policy response from an older save', async () => {
+    writeStoredToken('tok-planner');
+    let task = makeDeepTaskDetail();
+    let summaryReads = 0;
+    let failSummary = false;
+    mockHost(authRoutes('planner', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => {
+        summaryReads += 1;
+        return failSummary ? { status: 503, body: { error: 'offline' } } : { body: task };
+      },
+      'GET /api/tasks/L-deep-tree-069?include_proofs=1': () => ({
+        body: { ...task, merged_source: 'example : True := trivial' },
+      }),
+    }));
+    const updatePolicy = vi.spyOn(commands, 'updatePolicy');
+    let finishFirst!: (result: TaskDetail) => void;
+    let finishSecond!: (result: TaskDetail) => void;
+    updatePolicy
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        finishFirst = resolve;
+      }))
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        finishSecond = resolve;
+      }));
+
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const dispatch = await screen.findByRole('switch', { name: /允许派发此任务/ });
+    fireEvent.click(dispatch);
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    await waitFor(() => expect(updatePolicy).toHaveBeenCalledTimes(1));
+
+    task = { ...task, dispatch_enabled: false };
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await waitFor(() => expect(dispatch).not.toBeChecked());
+
+    fireEvent.click(screen.getByRole('tab', { name: /合并证明/ }));
+    expect(await screen.findByText('合并证明源码')).toBeVisible();
+    fireEvent.click(screen.getByRole('tab', { name: /提案与策略/ }));
+    const reopenedDispatch = await screen.findByRole('switch', { name: /允许派发此任务/ });
+    fireEvent.click(reopenedDispatch);
+    task = { ...task, dispatch_enabled: true };
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    await waitFor(() => expect(updatePolicy).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      finishSecond({ ...task, dispatch_enabled: true });
+    });
+    await waitFor(() => expect(summaryReads).toBeGreaterThanOrEqual(3));
+    expect(reopenedDispatch).toBeChecked();
+
+    failSummary = true;
+    await act(async () => {
+      finishFirst({ ...task, dispatch_enabled: false });
+    });
+    await waitFor(() => expect(reopenedDispatch).toBeChecked());
+    expect(summaryReads).toBe(3);
   });
 
   it('preserves a newer dispatch pause when the owner saves only priority from a stale form', async () => {
@@ -1530,6 +1840,83 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     await waitFor(() => expect(dispatch).not.toBeChecked());
   });
 
+  it.each(['failed', 'stalled'])('keeps a later dispatch pause after a %s policy refresh', async (refresh) => {
+    writeStoredToken('tok-planner');
+    let task = { ...makeDeepTaskDetail(), dispatch_enabled: false };
+    const { calls } = mockHost(authRoutes('planner', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => ({ body: task }),
+      'POST /api/tasks/L-deep-tree-069/policy': (init) => {
+        task = { ...task, ...JSON.parse(String(init?.body)) };
+        return { body: refresh === 'failed' ? task : {} };
+      },
+    }));
+    const writes = () => calls.filter(({ path }) => path.endsWith('/policy')).map(({ body }) => body);
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const dispatch = await screen.findByRole('switch', { name: /允许派发此任务/ });
+    const save = screen.getByRole('button', { name: '保存任务策略' });
+    expect(dispatch).not.toBeChecked();
+    const overview = vi.spyOn(reads, 'taskSummary');
+    if (refresh === 'failed') overview.mockRejectedValueOnce(new Error('offline'));
+    else overview.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(dispatch);
+    fireEvent.click(save);
+    expect(await screen.findByText('任务策略已更新')).toBeVisible();
+    if (refresh === 'failed') expect(await screen.findByText(/任务刷新失败/)).toBeVisible();
+    else expect(screen.getByRole('button', { name: '刷新中…' })).toBeDisabled();
+    expect(writes()).toEqual([{ dispatch_enabled: true }]);
+    expect(dispatch).toBeChecked();
+
+    // Another planner pauses dispatch while this editor still shows the successful save.
+    task = { ...task, dispatch_enabled: false };
+    fireEvent.change(screen.getByLabelText(/优先级/), { target: { value: '25' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]).toEqual({ priority: 25 });
+    expect(task).toMatchObject({ priority: 25, dispatch_enabled: false });
+
+    // The recovered overview becomes the baseline for an intentional re-enable.
+    await waitFor(() => expect(dispatch).not.toBeChecked());
+    fireEvent.click(dispatch);
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(writes()[2]).toEqual({ dispatch_enabled: true });
+  });
+
+  it('ignores a pre-save overview that settles alongside the policy acknowledgment', async () => {
+    writeStoredToken('tok-planner');
+    const task = makeDeepTaskDetail();
+    const { calls } = mockHost(authRoutes('planner', {
+      ...overviewRoutes(task),
+      'POST /api/tasks/L-deep-tree-069/policy': { body: {} },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
+    const dispatch = await screen.findByRole('switch', { name: /允许派发此任务/ });
+    const save = screen.getByRole('button', { name: '保存任务策略' });
+    let finishRead!: (detail: TaskDetail) => void;
+    const overview = vi.spyOn(reads, 'taskSummary')
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }))
+      .mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await waitFor(() => expect(overview).toHaveBeenCalledOnce());
+
+    let finishSave!: (detail: TaskDetail) => void;
+    vi.spyOn(commands, 'updatePolicy')
+      .mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve; }));
+    fireEvent.click(dispatch);
+    fireEvent.click(save);
+    await act(async () => {
+      finishSave({ ...task, dispatch_enabled: false });
+      finishRead({ ...task, priority: 40 });
+    });
+    expect(await screen.findByText(/任务刷新失败/)).toBeVisible();
+    expect(dispatch).not.toBeChecked();
+    expect(screen.getByLabelText(/优先级/)).toHaveValue(task.priority);
+    fireEvent.click(dispatch);
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(calls.find(({ path }) => path.endsWith('/policy'))?.body).toEqual({ dispatch_enabled: true });
+  });
+
   it('skips unchanged policy but sends explicit dispatch, membership and tag clears', async () => {
     writeStoredToken('tok-admin');
     const { calls } = mockHost(authRoutes('admin', {
@@ -1552,6 +1939,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
       dispatch_enabled: false,
       owner_planner: null,
       co_planners: [],
+      expected_co_planners: ['lin'],
       tags: [],
       expected_tags: ['goldbach', 'issue-69'],
     });

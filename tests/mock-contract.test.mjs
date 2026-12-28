@@ -158,6 +158,7 @@ describe('bootstrap & public reads', () => {
       'github_username',
       'github_bound',
       'installer_origin',
+      'installer_channel',
       'remote_verifier',
       'tokenless_workbench',
       'metacognition',
@@ -197,7 +198,9 @@ describe('bootstrap & public reads', () => {
     const badge = await get('/api/cluster/live?public=1&view=online', null);
     assert.deepEqual(Object.keys(badge.body), ['online']);
     assert.equal(typeof badge.body.online.total_nodes, 'number');
-    assert.ok(!('provers' in badge.body.online));
+    assert.equal(typeof badge.body.online.provers?.working_count, 'number');
+    assert.equal(typeof badge.body.online.provers?.connected_count, 'number');
+    assert.ok(!('verifiers' in badge.body.online));
     const slim = await get('/api/cluster/live?omit=tasks_summary%2Cleaderboards', null);
     assert.ok(!('tasks_summary' in slim.body));
     assert.ok(!('leaderboards' in slim.body));
@@ -1191,6 +1194,9 @@ describe('v2 · workbench writes', () => {
     assert.equal((await api.post('/api/tasks/L-task-002/policy', { bogus: 1 }, 'dev-planner')).status, 400);
     assert.equal((await api.post('/api/tasks/L-task-002/policy', { priority: 500 }, 'dev-planner')).status, 400);
     assert.equal((await api.post('/api/tasks/L-task-002/policy', { tags: ['x'], expected_tags: ['stale'] }, 'dev-planner')).status, 409);
+    assert.equal((await api.post('/api/tasks/L-task-002/policy', { expected_co_planners: [] }, 'dev-admin')).status, 400);
+    assert.equal((await api.post('/api/tasks/L-task-002/policy', { co_planners: ['ada'], expected_co_planners: ['stale'] }, 'dev-admin')).status, 409);
+    assert.equal((await api.post('/api/tasks/L-task-002/policy', { co_planners: [' ada ', 'ada'], expected_co_planners: [] }, 'dev-admin')).status, 200);
     const tagged = await api.post('/api/tasks/L-task-002/policy', { tags: ['mathlib', 'v2'], expected_tags: ['mathlib'], co_planners: ['ada'] }, 'dev-planner');
     assert.deepEqual(tagged.body.tags, ['mathlib', 'v2']);
     assert.deepEqual(Object.keys(tagged.body).sort(), ['backend', 'catalogue_paused', 'co_planners', 'dispatch_enabled', 'module_name', 'owner_planner', 'priority', 'status', 'tags', 'task_id']);

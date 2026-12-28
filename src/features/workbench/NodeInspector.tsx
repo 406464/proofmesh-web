@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
+import { hasMcpCapability, hasPlannerCapability } from '@/api/config';
 import { useQuery } from '@/core/hooks';
 import { commands, reads } from '@/api/endpoints';
 import type { CountCounterexample, NodeRow, Solvability } from '@/api/types';
@@ -65,7 +66,9 @@ export function NodeInspector({
   onOpenDraft,
   onMutated,
 }: NodeInspectorProps) {
-  const { client, authEpoch } = useSessionAccess();
+  const { client, authEpoch, bootstrap } = useSessionAccess();
+  const hasPlanner = hasPlannerCapability(bootstrap);
+  const hasMcp = hasMcpCapability(bootstrap);
   const selected = item?.node;
   const detail = useQuery({
     key: selected ? JSON.stringify([authEpoch, taskId, taskUpdatedAt, selected.node_id, selected.version, selected.status]) : null,
@@ -181,7 +184,7 @@ export function NodeInspector({
         <div className="wb-inspector-head">
           <div className="stack" data-gap="sm">
             <div className="cluster">
-              <h3 className="wb-inspector-title wb-mono">{node.node_id}</h3>
+              <h2 className="wb-inspector-title wb-mono">{node.node_id}</h2>
               <CopyButton text={node.node_id} label="节点 ID" />
             </div>
             <div className="cluster" style={{ gap: 6 }}>
@@ -313,7 +316,7 @@ export function NodeInspector({
         {/* Planner authoritative guidance */}
         <section className="wb-section" aria-label="权威数学指引">
           <div className="wb-section-bar">
-            <h4>权威数学指引</h4>
+            <h3>权威数学指引</h3>
             <Badge tone="flesh">Planner 权威</Badge>
           </div>
           {detail.error ? (
@@ -332,35 +335,80 @@ export function NodeInspector({
         {canManage ? (
           <section className="wb-section" aria-label="Planner 管理操作">
             <div className="wb-section-bar">
-              <h4>Planner 管理操作</h4>
+              <h3>Planner 管理操作</h3>
+              {!hasPlanner && !hasMcp ? <Badge tone="muted">只读</Badge> : null}
             </div>
-            <div className="cluster">
-              <button type="button" className="button button-small" disabled={!current || detail.loading} onClick={() => setEditing(current)}>
-                {!current ? '编辑数学指引' : current.planner_guidance ? '编辑/清除指引' : '设置数学指引'}
-              </button>
-              <button type="button" className="button button-small" onClick={() => setRoutingOpen(true)}>
-                调整路由档位
-              </button>
-              <button type="button" className="button button-small" onClick={() => setDispatchTarget({ taskId, node: { ...node } })}>
-                {node.dispatch_paused ? '恢复派发' : '暂停派发'}
-              </button>
-              {node.status === 'LEASED' ? (
-                <button
-                  type="button"
-                  className="button button-small button-danger"
-                  disabled={releasing || epoch === null}
-                  onClick={() => void handleRelease()}
-                >
-                  {releasing ? '释放中…' : '强制释放租约'}
-                </button>
-              ) : null}
-              {node.status === 'LEASED' && epoch === null ? <span className="hint">{MISSING_LEASE_EPOCH}</span> : null}
-              {canReplanStatus ? (
-                <button type="button" className="button button-small button-quiet" onClick={() => setReplanOpen(true)}>
-                  重规划节点
-                </button>
-              ) : null}
-            </div>
+            {!hasPlanner && !hasMcp ? (
+              <p className="hint" role="status">
+                当前 Host 未启用 planner / mcp 写能力组，节点管理操作暂不可用（仅保留只读查看）。
+              </p>
+            ) : (
+              <>
+                <div className="cluster">
+                  <button
+                    type="button"
+                    className="button button-small"
+                    disabled={!hasPlanner || !current || detail.loading}
+                    title={!hasPlanner ? '当前 Host 未启用 planner 能力组' : undefined}
+                    onClick={() => setEditing(current)}
+                  >
+                    {!current ? '编辑数学指引' : current.planner_guidance ? '编辑/清除指引' : '设置数学指引'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-small"
+                    disabled={!hasPlanner}
+                    title={!hasPlanner ? '当前 Host 未启用 planner 能力组' : undefined}
+                    onClick={() => setRoutingOpen(true)}
+                  >
+                    调整路由档位
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-small"
+                    disabled={!hasMcp}
+                    title={!hasMcp ? '当前 Host 未启用 mcp 能力组' : undefined}
+                    onClick={() => setDispatchTarget({ taskId, node: { ...node } })}
+                  >
+                    {node.dispatch_paused ? '恢复派发' : '暂停派发'}
+                  </button>
+                  {node.status === 'LEASED' ? (
+                    <button
+                      type="button"
+                      className="button button-small button-danger"
+                      disabled={!hasPlanner || releasing || epoch === null}
+                      title={!hasPlanner ? '当前 Host 未启用 planner 能力组' : undefined}
+                      onClick={() => void handleRelease()}
+                    >
+                      {releasing ? '释放中…' : '强制释放租约'}
+                    </button>
+                  ) : null}
+                  {hasPlanner && node.status === 'LEASED' && epoch === null ? (
+                    <span className="hint">{MISSING_LEASE_EPOCH}</span>
+                  ) : null}
+                  {canReplanStatus ? (
+                    <button
+                      type="button"
+                      className="button button-small button-quiet"
+                      disabled={!hasMcp}
+                      title={!hasMcp ? '当前 Host 未启用 mcp 能力组' : undefined}
+                      onClick={() => setReplanOpen(true)}
+                    >
+                      重规划节点
+                    </button>
+                  ) : null}
+                </div>
+                {!hasPlanner ? (
+                  <p className="hint" role="status">
+                    当前 Host 未启用 planner 能力组，指引、路由、租约释放与反例复核不可写。
+                  </p>
+                ) : !hasMcp ? (
+                  <p className="hint" role="status">
+                    当前 Host 未启用 mcp 能力组，暂停派发与重规划操作不可写。
+                  </p>
+                ) : null}
+              </>
+            )}
           </section>
         ) : isPlannerNonOwner ? (
           <p className="hint">仅任务负责 Planner、协作者或管理员可执行节点管理操作。</p>
@@ -385,7 +433,7 @@ export function NodeInspector({
         {node.hypothesis_changes?.length ? (
           <section className="wb-section" aria-label="假设变更">
             <div className="wb-section-bar">
-              <h4>假设条件变更</h4>
+              <h3>假设条件变更</h3>
             </div>
             <div className="stack" data-gap="sm">
               {node.hypothesis_changes.map((change, index) => (
@@ -409,7 +457,7 @@ export function NodeInspector({
         {hasFailures && (cache?.length || counterexamples?.length) ? (
           <section className="wb-section" aria-label="失败历史与计数反例">
             <div className="wb-section-bar">
-              <h4>失败历史与反例记录</h4>
+              <h3>失败历史与反例记录</h3>
               <Badge tone="muted">非权威参考</Badge>
             </div>
             <p className="hint">以下记录来自过往尝试缓存与计数反例报告，仅作非权威参考，仍以 Lean 核验为准。</p>
@@ -454,7 +502,7 @@ export function NodeInspector({
                           {ce.review_note}
                         </p>
                       ) : null}
-                      {canManage && ce.disposition === 'PENDING' && node.status !== 'PRUNED' ? (
+                      {canManage && hasPlanner && ce.disposition === 'PENDING' && node.status !== 'PRUNED' ? (
                         <div>
                           <button
                             type="button"

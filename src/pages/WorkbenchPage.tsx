@@ -4,9 +4,10 @@
  * v2 avocado minimalist aesthetic with shared UI primitives.
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { hasVerifierPool } from '@/api/config';
+import { hasMcpCapability, hasVerifierPool } from '@/api/config';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult, reads } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskListItem } from '@/api/types';
@@ -18,6 +19,7 @@ import { formatClock, formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSessionAccess } from '@/core/session';
 import { CreateTaskModal } from '@/features/workbench/CreateTaskModal';
+import type { PolicySaveToken } from '@/features/workbench/ProposalsPolicyTab';
 import { TaskDirectory } from '@/features/workbench/TaskDirectory';
 import {
   canManageTask,
@@ -92,11 +94,12 @@ export function WorkbenchPage() {
   const session = useSessionAccess();
 
   const showVerification = hasVerifierPool(session.bootstrap);
+  const hasMcp = hasMcpCapability(session.bootstrap);
   const selectedTab = parseWorkbenchTab(searchParams.get('tab'));
   const { verifierOnly, canCreateTask } = session;
   const canLoadWorkbench =
     session.bootstrapReady && session.canOpenWorkbench && session.rolesReady && !verifierOnly;
-  const canVerifyDraft = showVerification && session.connected && session.rolesReady && !verifierOnly;
+  const canVerifyDraft = showVerification && hasMcp && session.connected && session.rolesReady && !verifierOnly;
 
   const [createOpen, setCreateOpen] = useState(false);
   const editorKey = JSON.stringify([taskId, session.memberId, session.authEpoch]);
@@ -111,10 +114,6 @@ export function WorkbenchPage() {
   }, [setSearchParams]);
   const hiddenTab = selectedTab === 'draft' && !showVerification;
   const activeTab = hiddenTab ? 'tree' : selectedTab;
-  useEffect(() => {
-    document.title = taskId ? `${taskId} · 证明工作台 · ProofMesh` : '证明工作台 · ProofMesh';
-  }, [taskId]);
-
   useEffect(() => {
     setVisitedTabs(new Set());
   }, [editorKey]);
@@ -139,6 +138,26 @@ export function WorkbenchPage() {
 
   const tasks = tasksQuery.data ?? [];
   const task = taskQuery.data?.task_id === taskId ? taskQuery.data : null;
+  const policySaveSequenceRef = useRef(0);
+  const latestPolicySaveRef = useRef<PolicySaveToken | null>(null);
+
+  useEffect(() => {
+    policySaveSequenceRef.current = 0;
+    latestPolicySaveRef.current = null;
+  }, [taskId]);
+
+  const onPolicySaveStarted = useCallback((savingTaskId: string): PolicySaveToken => {
+    const saveToken = { taskId: savingTaskId, sequence: policySaveSequenceRef.current + 1 };
+    policySaveSequenceRef.current = saveToken.sequence;
+    latestPolicySaveRef.current = saveToken;
+    return saveToken;
+  }, []);
+
+  useEffect(() => {
+    document.title = taskId
+      ? `${task?.module_name || taskId} · 证明工作台 · ProofMesh`
+      : '证明工作台 · ProofMesh';
+  }, [taskId, task?.module_name]);
 
   // Keep the last loaded counts when switching tabs, but only fetch the visible list.
   const listKey = canLoadWorkbench && task ? `${task.task_id}:${session.authEpoch}` : null;
@@ -150,10 +169,11 @@ export function WorkbenchPage() {
   // Some Hosts omit the pending queue from the task overview.
   const canListProposals = session.connected && (session.isPlanner || session.isProver);
   const hasNativeProposalsRest = session.bootstrap.capabilities?.includes('planner') ?? false;
-  const hasMcpFallback = session.bootstrap.capabilities === undefined || session.bootstrap.capabilities.includes('mcp');
+  const hasMcpFallback = hasMcp;
+  const hasProposalsChannel = hasNativeProposalsRest || hasMcpFallback;
   const proposalsQuery = useQuery({
-    key: listKey && canListProposals && !task?.pending_proposals ? `wb-proposals:${listKey}` : null,
-    enabled: activeTab === 'proposals',
+    key: listKey && canListProposals && hasProposalsChannel && !task?.pending_proposals ? `wb-proposals:${listKey}` : null,
+    enabled: activeTab === 'proposals' && hasProposalsChannel,
     fetcher: async (signal) => {
       if (hasNativeProposalsRest) {
         try {
@@ -164,6 +184,9 @@ export function WorkbenchPage() {
             throw caught;
           }
         }
+      }
+      if (!hasMcpFallback) {
+        throw new Error('当前 Host 未启用提案查询能力（planner / mcp）');
       }
       const reply = await commands.callMcpTool(
         session.client,
@@ -293,7 +316,6 @@ export function WorkbenchPage() {
           loading={tasksQuery.loading}
           error={tasksQuery.error}
           canCreate={canCreateTask}
-          onSelect={openTask}
           onRefresh={tasksQuery.refresh}
           onOpenCreate={() => setCreateOpen(true)}
         />
@@ -321,7 +343,7 @@ export function WorkbenchPage() {
                     ) : null}
                     {tasks.map((item) => (
                       <option key={item.task_id} value={item.task_id}>
-                        {item.task_id} · {item.module_name}
+                        {item.module_name} · {item.task_id}
                       </option>
                     ))}
                   </select>
@@ -428,9 +450,27 @@ export function WorkbenchPage() {
                         task={task}
                         proposals={pendingProposals}
                         query={proposalsQuery}
+                        hasProposalsChannel={hasProposalsChannel}
                         canManage={canManage}
                         onJumpNode={jumpToNode}
-                        onMutated={refreshAll}
+                        onPolicySaveStarted={onPolicySaveStarted}
+                        onMutated={(applyPolicy, saveToken) => {
+                          if (!applyPolicy) return refreshAll();
+                          const latestSave = latestPolicySaveRef.current;
+                          if (
+                            !saveToken
+                            || saveToken.taskId !== taskId
+                            || latestSave?.taskId !== saveToken.taskId
+                            || saveToken.sequence < latestSave.sequence
+                          ) {
+                            return;
+                          }
+                          // Retire the pre-save read before its continuation can overwrite the committed policy.
+                          flushSync(() => {
+                            taskQuery.mutate((current) => applyPolicy(current ?? task));
+                            refreshAll();
+                          });
+                        }}
                       />
                     )}
                     {activeTab === 'verifications' && <VerificationsCreditsTab task={task} onJumpNode={jumpToNode} />}
@@ -471,8 +511,8 @@ function TaskHeroCard({ task }: { task: TaskDetail }) {
               <CopyButton text={task.task_id} label="任务 ID" />
               <Badge tone={status.tone}>{status.label}</Badge>
               {task.catalogue_paused ? <Badge tone="pit">目录暂停</Badge> : null}
-              {dispatchOff ? <Badge tone="muted">派发已关闭</Badge> : null}
-              <Badge tone="muted">P{task.priority}</Badge>
+              {dispatchOff ? <Badge tone="muted">已停派</Badge> : null}
+              <Badge tone="muted">优先级 {task.priority}</Badge>
             </div>
             <h1 className="wb-hero-title">{task.module_name}</h1>
           </div>
@@ -488,7 +528,7 @@ function TaskHeroCard({ task }: { task: TaskDetail }) {
               <span className="wb-progress-fill" style={{ width: `${progress.pct}%` }} />
             </div>
             <div className="wb-task-metrics">
-              <span>开放 {formatInteger(counts.open)}</span>
+              <span>待认领 {formatInteger(counts.open)}</span>
               <span>证明中 {formatInteger(counts.leased)}</span>
               <span>待重规划 {formatInteger(counts.needsReplan)}</span>
               {pausedCount > 0 ? <span className="wb-metric-warn">暂停 {formatInteger(pausedCount)}</span> : null}

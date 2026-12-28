@@ -847,15 +847,21 @@ function clusterSnapshot(me) {
     maintenance: STATE.maintenance.enabled,
     online: {
       total_nodes: 11,
+      window_seconds: 300,
       role_counts: { planner: 2, prover: 6, verifier: 2, researcher: 1 },
       planners: { members: [{ member: 'ada' }, { member: 'lin' }] },
       provers: {
         count: 6,
+        working_count: 4,
+        connected_count: 2,
         active_leased_nodes: 4,
         members: [
-          { member: 'bob', model_id: 'kimi-k3.1-pro', model_tier: 'B', leased_nodes: 2 },
-          { member: 'chen', model_id: 'claude-opus-5', model_tier: 'A', leased_nodes: 1 },
-          { member: 'dana', model_id: 'gpt-6.2-astra', model_tier: 'S', leased_nodes: 1 },
+          { member: 'bob', model_id: 'kimi-k3.1-pro', model_tier: 'B', harness: 'codex', leased_nodes: 2, active_leased_nodes: 2, state: 'working', last_action: 'claim_node', last_seen_at: STARTED - 18 },
+          { member: 'chen', model_id: 'claude-opus-5', model_tier: 'A', harness: 'claude-code', leased_nodes: 1, active_leased_nodes: 1, state: 'working', last_action: 'submit_proof', last_seen_at: STARTED - 42 },
+          { member: 'dana', model_id: 'gpt-6.2-astra', model_tier: 'S', harness: 'gemini-cli', leased_nodes: 1, active_leased_nodes: 1, state: 'working', last_action: 'renew_lease', last_seen_at: STARTED - 65 },
+          { member: 'frank', model_id: 'gpt-6.2-astra', model_tier: 'S', harness: 'codex', leased_nodes: 0, active_leased_nodes: 0, state: 'working', last_action: 'submit_proof', last_seen_at: STARTED - 95 },
+          { member: 'erin', model_id: 'claude-opus-5', model_tier: 'A', harness: 'claude-code', leased_nodes: 0, active_leased_nodes: 0, state: 'connected', last_action: 'ping', last_seen_at: STARTED - 12 },
+          { member: 'grace', model_id: 'kimi-k3.1-pro', model_tier: 'B', harness: 'gemini-cli', leased_nodes: 0, active_leased_nodes: 0, state: 'connected', last_action: 'ping', last_seen_at: STARTED - 30 },
         ],
       },
       verifiers: { mode: 'local', verifier_mode: 'local', backend: 'mock', busy_slots: 1, total_slots: 6, jobs: { QUEUED: 2, CLAIMED: 1, DONE: 42, FAILED: 3, EXPIRED: 0 }, online_workers: 2, capacity: { mock: { workers: 2, free_slots: 5, queued: 2 }, lean: { workers: 1, free_slots: 2, queued: 0 } }, queue_metrics: { by_class: { standard: { p50_wait_seconds: 12, p95_wait_seconds: 40, expired_rate: 0.01, retry_rate: 0.03 } }, by_worker: { 'worker-01': { p50_wait_seconds: 8, p95_wait_seconds: 25, expired_rate: 0, retry_rate: 0.01 } }, by_member: { bob: { p50_wait_seconds: 15, p95_wait_seconds: 55, expired_rate: 0.02, retry_rate: 0.04 } } }, build_details: [{ module: 'ProofMesh.Shared', status: 'READY', assigned_worker: 'worker-01', attempts: 1, waiting_jobs: 0, diagnostic: 'ok' }] },
@@ -1351,6 +1357,7 @@ function getBootstrap(ctx) {
     github_username: MOCK_GITHUB_MODE === 'enabled' && cookieAuthed ? STATE.account.login : null,
     github_bound: MOCK_GITHUB_MODE === 'enabled' && cookieAuthed ? Boolean(STATE.account.member_id) : false,
     installer_origin: null,
+    installer_channel: null,
     remote_verifier: true,
     tokenless_workbench: MOCK_TOKENLESS_WORKBENCH,
     metacognition: true,
@@ -1495,8 +1502,8 @@ function getClusterLive(ctx) {
   if (!ctx.me && (!publicRequested || !MOCK_PUBLIC_DASHBOARD)) fail(401, 'bearer token required');
   const snapshot = clusterSnapshot(ctx.me);
   if (ctx.url.searchParams.get('view') === 'online') {
-    const { total_nodes, window_seconds } = snapshot.online;
-    return send(ctx, 200, { online: { total_nodes, window_seconds } });
+    const { total_nodes, window_seconds, provers } = snapshot.online;
+    return send(ctx, 200, { online: { total_nodes, window_seconds, provers } });
   }
   const omit = (ctx.url.searchParams.get('omit') || '').split(',');
   if (omit.includes('leaderboards')) delete snapshot.leaderboards;
@@ -2842,7 +2849,15 @@ function postProposalReview(ctx) {
   });
 }
 
-const POLICY_KEYS = ['priority', 'tags', 'co_planners', 'dispatch_enabled', 'owner_planner', 'catalogue_paused', 'expected_tags'];
+const POLICY_KEYS = ['priority', 'tags', 'co_planners', 'dispatch_enabled', 'owner_planner', 'catalogue_paused', 'expected_tags', 'expected_co_planners'];
+
+function normalizeCoPlanners(values) {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+function sameStringSet(left, right) {
+  return JSON.stringify([...new Set(left)].sort()) === JSON.stringify([...new Set(right)].sort());
+}
 
 function applyTagUpdate(task, me, { tags, expectedTags, paused }) {
   if (expectedTags !== undefined && expectedTags !== null) {
@@ -2870,6 +2885,12 @@ function postPolicy(ctx) {
   if (body.expected_tags !== undefined && !Array.isArray(body.expected_tags)) fail(400, 'expected_tags requires a tag update');
   const expectedTags = optStringList(body, 'expected_tags');
   const coPlanners = optStringList(body, 'co_planners');
+  if (body.expected_co_planners !== undefined && coPlanners === null) fail(400, 'expected_co_planners requires a co_planners update');
+  if (body.expected_co_planners !== undefined && !Array.isArray(body.expected_co_planners)) fail(400, 'expected_co_planners must be a list');
+  const expectedCoPlanners = optStringList(body, 'expected_co_planners');
+  if (expectedCoPlanners !== null && !sameStringSet(normalizeCoPlanners(expectedCoPlanners), normalizeCoPlanners(task.co_planners))) {
+    fail(409, 'task co_planners changed during policy update');
+  }
   const dispatchEnabled = optBool(body, 'dispatch_enabled');
   if ('owner_planner' in body && body.owner_planner !== null && typeof body.owner_planner !== 'string') fail(400, 'owner_planner must be a string or null');
   const changeMembers = 'owner_planner' in body || coPlanners !== null;
@@ -2879,7 +2900,7 @@ function postPolicy(ctx) {
   const paused = optBool(body, 'catalogue_paused');
   applyTagUpdate(task, me, { tags, expectedTags: body.expected_tags === undefined ? undefined : expectedTags, paused });
   if (priority !== null) task.priority = priority;
-  if (coPlanners !== null) task.co_planners = coPlanners;
+  if (coPlanners !== null) task.co_planners = normalizeCoPlanners(coPlanners);
   if (dispatchEnabled !== null) task.dispatch_enabled = dispatchEnabled;
   if ('owner_planner' in body) task.owner_planner = body.owner_planner;
   return send(ctx, 200, taskMetadata(task));
