@@ -454,3 +454,71 @@ describe('paged proof tree on the workbench route', () => {
     expect(taskReads()).toEqual([tree]);
   });
 });
+
+describe('task tree Host compatibility and incomplete-response guards', () => {
+  it('uses only legacy reads on a Host without the capability flag', async () => {
+    const { taskReads } = open({
+      '/api/web/bootstrap': { body: { github_enabled: false } },
+      '/api/tasks': { body: [overview] },
+      [base + '?include_proofs=0']: {
+        body: { ...overview, nodes: [root, left].map(n => ({ ...n, depends_on: [] })) },
+      },
+      [nodes + '/root']: detail(root),
+      [nodes + '/left']: detail(left),
+    }, '?node=left');
+    await screen.findByText('Preview left');
+    expect(taskReads()).toContain(base + '?include_proofs=0');
+    expect(taskReads().some(p => p.includes('/tree') || p.includes('/path?') || p.includes('/nodes?'))).toBe(false);
+  });
+
+  it('does not restore a previously visible branch from memory after a forbidden refresh', async () => {
+    let denied = false;
+    const { taskReads } = open({
+      [branch('left')]: () => denied ? { status: 403, body: { error: 'no task access' } } :
+        page([row('previously-visible', 'left')]),
+    });
+    await screen.findByText('left');
+    toggle('left');
+    await screen.findByText('Preview previously-visible');
+    denied = true;
+    fireEvent.click(pager('left', '刷新'));
+    await screen.findByText(/读取节点失败/);
+    expect(screen.queryByText('Preview previously-visible')).toBeNull();
+    toggle('left', false);
+    toggle('left');
+    await screen.findByText(/读取节点失败/);
+    expect(screen.queryByText('Preview previously-visible')).toBeNull();
+    expect(taskReads().filter(path => path === branch('left'))).toHaveLength(3);
+  });
+
+  it('rejects a disconnected deep-link path before requesting the wrong detail', async () => {
+    const item = row('deep', 'expected');
+    const { taskReads } = open({
+      [path('deep')]: segment([item, row('wrong-parent', 'root'), root]),
+      [nodes + '/deep']: detail(item),
+    }, '?node=deep');
+    await screen.findByText(/读取节点路径失败/);
+    expect(screen.queryByText('wrong-parent')).toBeNull();
+    expect(taskReads()).not.toContain(nodes + '/deep');
+  });
+
+  it('keeps the committed page when a server returns a previously used next cursor', async () => {
+    const { taskReads } = open({
+      [branch('root', 'r1')]: page([row('uncommitted', 'root')], 'r1'),
+    });
+    await screen.findByText('left');
+    fireEvent.click(pager('root', '下一页'));
+    await screen.findByText(/读取节点失败/);
+    expect(screen.queryByText('Preview uncommitted')).toBeNull();
+    expect(screen.getByText('Preview left')).toBeVisible();
+    expect(taskReads().filter(p => p === branch('root', 'r1'))).toHaveLength(1);
+  });
+
+  it('rejects unrelated rows on one branch but allows shared children', async () => {
+    open({ [branch('left')]: page([row('stray', 'right')]) });
+    await screen.findByText('left');
+    toggle('left');
+    await screen.findByText(/读取节点失败/);
+    expect(screen.queryByText('Preview stray')).toBeNull();
+  });
+});
