@@ -38,17 +38,22 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
   const [busy, setBusy] = useState<'saving' | 'reloading' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState<number | null>(null);
+  // A successful POST or 409 can precede the corresponding GET on another Host.
+  // Never discard the local draft using a response older than that write.
+  const minimumVersion = useRef(0);
+  const [mustReload, setMustReload] = useState(false);
   useUnsavedDraftGuard(edit !== null);
 
   const base = edit?.base ?? current;
   const draft = edit?.draft ?? toDraft(current.value);
   const changed = base.version !== current.version || !sameQuota(base.value, current.value);
   const { errors, result } = previewQuota(draft, sample);
+  const blocked = Boolean(busy) || changed || mustReload;
 
   async function readCurrent() {
     const settings = await reads.adminSettings(client);
     const next = settings?.[QUOTA_KEY];
-    if (!isQuotaSetting(next) || next.version < latestVersion.current) {
+    if (!isQuotaSetting(next) || next.version < Math.max(latestVersion.current, minimumVersion.current)) {
       throw new Error('配额格式异常或版本过旧。');
     }
     setReadback(next);
@@ -60,6 +65,7 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
     setBusy('reloading');
     try {
       await readCurrent();
+      setMustReload(false);
       setEdit(null);
       setError(null);
       setConfirmed(null);
@@ -71,7 +77,7 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
   }
 
   async function save(value: LeaseQuota | null) {
-    if (busy || changed) return;
+    if (blocked) return;
     setBusy('saving');
     setError(null);
     setConfirmed(null);
@@ -81,6 +87,8 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
     try {
       const ack = await commands.updateSetting(client, { key: QUOTA_KEY, expected: base.version, value });
       posted = true;
+      minimumVersion.current = base.version + 1;
+      setMustReload(true);
       const next = await readCurrent();
       if (next.version > base.version + 1) {
         setError(`保存后配额又被更新，当前生效版本为 v${next.version}。请核对生效值。`);
@@ -94,14 +102,19 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
       } else {
         setEdit(null);
         setConfirmed(next.version);
+        setMustReload(false);
       }
     } catch (err) {
       if (posted) {
         setError(`保存后回读失败，无法确认生效。请重新加载。${errorMessage(err)}`);
       } else if (err instanceof ApiError && err.status === 409) {
         setError('配额已被其他管理员更新（409 冲突），请核对生效值。');
+        minimumVersion.current = base.version + 1;
+        setMustReload(true);
         onConflict();
       } else {
+        // A denied or ambiguous write must be reconciled before another POST.
+        setMustReload(true);
         setError(`保存配额失败。${errorMessage(err)}`);
       }
     } finally {
@@ -169,9 +182,10 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
             <button type="button" className="button button-small button-quiet" disabled={Boolean(busy)} onClick={() => void reload()}>
               重新加载生效值
             </button>
-            {changed && (
+            {changed && current.version >= minimumVersion.current && (
               <button type="button" className="button button-small button-quiet" disabled={Boolean(busy)} onClick={() => {
                 setEdit({ base: current, draft });
+                setMustReload(false);
                 setError(null);
               }}>
                 重新应用草稿
@@ -180,11 +194,11 @@ export function LeaseQuotaCard({ entry, onConflict }: Props) {
           </div>
         ) : null}
         <div className="cluster">
-          <button type="submit" className="button button-primary button-small" disabled={Boolean(busy) || changed || !result}>
+          <button type="submit" className="button button-primary button-small" disabled={blocked || !result}>
             {busy === 'saving' ? '保存并回读中…' : '保存配额'}
           </button>
           <button type="button" className="button button-small button-quiet"
-            disabled={Boolean(busy) || changed || !current.overridden} onClick={() => void save(null)}>
+            disabled={blocked || !current.overridden} onClick={() => void save(null)}>
             恢复启动值
           </button>
           {!edit && confirmed === current.version && <span role="status">活跃租约配额已保存并回读（v{confirmed}）。</span>}
