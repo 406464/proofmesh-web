@@ -1,4 +1,5 @@
 import { useEffect, useRef, type MouseEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ArrowIcon, ProofMeshMark } from '@/components/icons';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { withBase } from '@/core/base';
@@ -35,6 +36,7 @@ const questions = [
 
 export function WelcomePage() {
   const stepsRef = useRef<HTMLHeadingElement>(null);
+  const navigate = useNavigate();
 
   useEffect(() => {
     document.title = '新手指南 · ProofMesh';
@@ -42,13 +44,16 @@ export function WelcomePage() {
   }, []);
 
   const goToSteps = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
     const steps = stepsRef.current;
     if (!steps) return;
     event.preventDefault();
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     steps.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
     if (window.location.hash !== '#welcome-steps') {
-      window.history.pushState(null, '', '#welcome-steps');
+      navigate('#welcome-steps');
     }
     steps.focus({ preventScroll: true });
   };
