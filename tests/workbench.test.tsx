@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POLL_INTERVAL_MS } from '../src/api/config';
@@ -7,6 +8,7 @@ import type { NodeRow, TaskDetail, TaskListItem } from '../src/api/types';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
 import { SessionProvider, useSession, writeStoredToken } from '../src/core/session';
 import * as treeUtils from '../src/features/workbench/utils';
+import { ProposalsPolicyTab } from '../src/features/workbench/ProposalsPolicyTab';
 import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
@@ -1544,6 +1546,40 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(body).toEqual({ priority: 80 });
     expect(screen.getByLabelText('负责 Planner')).toBeDisabled();
     expect(screen.getByLabelText(/协作 Planner/)).toBeDisabled();
+  });
+
+  it('keeps the first policy edit made before passive effects flush', async () => {
+    writeStoredToken('tok-planner');
+    const { calls } = mockHost(authRoutes('planner', {
+      'POST /api/tasks/L-deep-tree-069/policy': { body: { priority: 25 } },
+    }));
+    // Edit as soon as the form is committed. Ordinary findBy* calls only
+    // reach this window intermittently on a busy machine.
+    function FirstEdit() {
+      useLayoutEffect(() => {
+        fireEvent.change(screen.getByLabelText(/优先级/), { target: { value: '25' } });
+      }, []);
+      return (
+        <ProposalsPolicyTab
+          task={makeDeepTaskDetail()}
+          proposals={[]}
+          query={{ data: [], loading: false, error: null, updatedAt: 0, refresh: vi.fn(), mutate: vi.fn() }}
+          canManage
+          onJumpNode={vi.fn()}
+          onPolicySaveStarted={(taskId) => ({ taskId, sequence: 1 })}
+          onMutated={vi.fn()}
+        />
+      );
+    }
+    render(
+      <MemoryRouter>
+        <SessionProvider><ToastProvider><ConfirmProvider><FirstEdit /></ConfirmProvider></ToastProvider></SessionProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByLabelText(/优先级/)).toHaveValue(25);
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    expect(await screen.findByText('任务策略已更新')).toBeVisible();
+    expect(calls.filter(({ path }) => path.endsWith('/policy')).map((c) => c.body)).toEqual([{ priority: 25 }]);
   });
 
   it('omits untouched tags containing commas when a co-planner edits priority', async () => {

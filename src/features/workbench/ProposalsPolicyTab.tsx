@@ -1,6 +1,6 @@
 /* Sub-tab 4: Replan proposals review + Task policy viewer/editor. */
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasGoldbachAdmin, hasPlannerCapability } from '@/api/config';
 import { commands } from '@/api/endpoints';
@@ -236,7 +236,9 @@ export function ProposalsPolicyTab({
     exploration: task.exploration ?? null,
   });
 
-  useEffect(() => {
+  // Reconcile the baseline before the form can receive input. A passive
+  // effect can overwrite the first edit with the previous render's values.
+  useLayoutEffect(() => {
     const nextTaskDraft = policyDraftFromTask(task);
     const previousTaskDraft = lastTaskPolicyRef.current;
     const submittedDraft = submittedDraftRef.current;
