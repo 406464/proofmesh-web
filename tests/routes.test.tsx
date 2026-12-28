@@ -156,12 +156,12 @@ describe('routes', () => {
       '监控',
       '工作台',
       '研究项目',
-      '公告',
       '接入',
     ]);
     expect(nav.querySelector('[aria-current="page"]')).toHaveTextContent('监控');
     expect(within(nav).queryByRole('link', { name: '管理' })).not.toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: '公告' })).toHaveAttribute('href', '/notices');
+    expect(within(nav).queryByRole('link', { name: '公告' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '公告' })).toHaveAttribute('href', '/notices');
     expect(screen.queryByRole('link', { name: '管理' })).not.toBeInTheDocument();
     await screen.findByText('2,251');
   });
@@ -226,7 +226,6 @@ describe('routes', () => {
       '监控',
       '工作台',
       '研究项目',
-      '公告',
       '接入',
       '管理',
     ]);

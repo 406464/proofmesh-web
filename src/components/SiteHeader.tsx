@@ -116,14 +116,6 @@ export function SiteHeader({ noticeCount = 0, onPrefetchRoute }: SiteHeaderProps
           </Link>
         ) : null}
         <Link
-          to="/notices"
-          aria-current={matches('/notices') ? 'page' : undefined}
-          onPointerEnter={() => prefetch('/notices')}
-          onFocus={() => prefetch('/notices')}
-        >
-          公告
-        </Link>
-        <Link
           to="/join"
           aria-current={matches('/join') ? 'page' : undefined}
           onPointerEnter={() => prefetch('/join')}
