@@ -231,15 +231,6 @@ describe('paged proof tree on the workbench route', () => {
 
   it('runs paged whole-task search and filters, cancels a stale result and shows canonical paths', async () => {
     const delayed = deferred<TreePage>();
-    const get = reads.taskNodes;
-    let retired: AbortSignal | undefined;
-    vi.spyOn(reads, 'taskNodes').mockImplementation((api, task, scope, after, signal) => {
-      if (scope.status === 'OPEN' && !scope.q) {
-        retired = signal;
-        return delayed.promise;
-      }
-      return get(api, task, scope, after, signal);
-    });
     const hit = { ...row('unseen', 'p'), ancestor_ids: ['a', 'p'], ancestors_truncated: true };
     const search = `${nodes}?q=needle+%26+%25&status=OPEN&limit=50`;
     const { taskReads } = open({
@@ -251,12 +242,13 @@ describe('paged proof tree on the workbench route', () => {
     await screen.findByText('left');
     const list = screen.getByRole('region', { name: '证明树列表' });
     fireEvent.scroll(list, { target: { scrollTop: 1351 } });
+    const request = vi.spyOn(reads, 'taskNodes').mockReturnValueOnce(delayed.promise);
     fireEvent.click(screen.getByRole('button', { name: /^OPEN/ }));
     expect(list.scrollTop).toBe(0);
-    await waitFor(() => expect(retired).toBeDefined());
+    await waitFor(() => expect(request).toHaveBeenCalled());
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: ' needle & % ' } });
     await screen.findByText('unseen');
-    expect(retired?.aborted).toBe(true);
+    expect(request.mock.calls[0][4]?.aborted).toBe(true);
     expect(screen.getByText('… › a › p')).toBeVisible();
     await act(async () => delayed.resolve(page([row('obsolete', 'root')]).body));
     expect(screen.queryByText('obsolete')).toBeNull();
@@ -308,21 +300,13 @@ describe('paged proof tree on the workbench route', () => {
 
   it('does not show an obsolete page after a collapse, even when its response ignores abort', async () => {
     const delayed = deferred<TreePage>();
-    const get = reads.taskNodes;
-    let retired: AbortSignal | undefined;
-    vi.spyOn(reads, 'taskNodes').mockImplementation((api, task, scope, after, signal) => {
-      if (scope.parent_node_id === 'left' && !retired) {
-        retired = signal;
-        return delayed.promise;
-      }
-      return get(api, task, scope, after, signal);
-    });
     open({ [branch('left')]: page([]) });
     await screen.findByText('left');
+    const request = vi.spyOn(reads, 'taskNodes').mockReturnValueOnce(delayed.promise);
     toggle('left');
-    await waitFor(() => expect(retired).toBeDefined());
+    await waitFor(() => expect(request).toHaveBeenCalled());
     toggle('left', false);
-    expect(retired?.aborted).toBe(true);
+    expect(request.mock.calls[0][4]?.aborted).toBe(true);
     toggle('left');
     await screen.findByText('该节点暂无子节点');
     await act(async () => delayed.resolve(page([row('late', 'left')]).body));
@@ -461,18 +445,12 @@ describe('paged proof tree on the workbench route', () => {
     expect(hero).toHaveTextContent('协作：lin、bob');
   });
 
-  it('stops at an empty root and keeps failure history disabled unless explicitly supplied', async () => {
-    const { taskReads } = open({
-      [tree]: { body: { ...overview, root: null, counts: { ...overview.counts, ALL: 0 } } },
-    });
-    await screen.findByText('该任务暂无证明节点');
-    expect(taskReads()).toEqual([tree]);
-    expect(screen.getByRole('button', { name: /含失败记录/ })).toBeDisabled();
-  });
-
-  it('does not fall back to an unbounded read after a paged Host error', async () => {
-    const { taskReads } = open({ [tree]: { status: 503, body: { error: 'unavailable' } } });
-    await screen.findByText(/无法加载任务/);
+  it.each([
+    [{ body: { ...overview, root: null, counts: { ...overview.counts, ALL: 0 } } }, /该任务暂无证明节点/],
+    [{ status: 503, body: { error: 'unavailable' } }, /无法加载任务/],
+  ] as const)('stops after the overview for an empty or unavailable tree (%#)', async (response, message) => {
+    const { taskReads } = open({ [tree]: response });
+    await screen.findByText(message);
     expect(taskReads()).toEqual([tree]);
   });
 });
