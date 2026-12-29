@@ -23,9 +23,9 @@ import type {
   SiteNoticesResponse,
 } from '@/api/types';
 import { Badge, DataTable, useConfirm, useToast, type DataColumn } from '@/components/ui';
-import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
+import { useUnsavedDraft } from './configDrafts';
 import {
   formatSettingValue,
   formatTimestamp,
@@ -162,6 +162,7 @@ function isConfigSnapshot(data: AdminSettingsResponse | null | undefined): boole
 }
 
 export interface ConfigTabProps {
+  active?: boolean;
   overview: AdminOverview | null;
   /** True once the overview request has settled (data or error). */
   overviewReady: boolean;
@@ -169,7 +170,7 @@ export interface ConfigTabProps {
   onRefreshOverview: () => void;
 }
 
-export function ConfigTab({ overview, overviewReady, overviewError, onRefreshOverview }: ConfigTabProps) {
+export function ConfigTab({ active = true, overview, overviewReady, overviewError, onRefreshOverview }: ConfigTabProps) {
   const { client, authEpoch } = useSession();
 
   /* Track which authEpoch a payload was fetched for. `useQuery` keeps the previous
@@ -180,6 +181,7 @@ export function ConfigTab({ overview, overviewReady, overviewError, onRefreshOve
 
   const siteNoticesQuery = useQuery<SiteNoticesResponse>({
     key: `admin-site-notices:${authEpoch}`,
+    enabled: active,
     fetcher: (signal) => {
       siteDataEpochRef.current = authEpoch;
       return reads.siteNotices(client, signal);
@@ -188,6 +190,7 @@ export function ConfigTab({ overview, overviewReady, overviewError, onRefreshOve
 
   const settingsQuery = useQuery<AdminSettingsResponse>({
     key: `admin-settings:${authEpoch}`,
+    enabled: active,
     fetcher: (signal) => reads.adminSettings(client, signal),
   });
 
@@ -393,7 +396,10 @@ function NoticesSection({
   const [revokingId, setRevokingId] = useState<number | null>(null);
   const requestKeyRef = useRef('');
 
-  useUnsavedDraftGuard(Boolean(body.trim()));
+  useUnsavedDraft(Boolean(
+    body || taskId || startsAt || expiresAt || deadline || isPublic ||
+    audience !== 'human' || level !== 'info' || action !== 'inform'
+  ));
 
   const scheduling = action !== 'inform';
 
@@ -434,6 +440,10 @@ function NoticesSection({
         body: trimmedBody,
         request_key: requestKeyRef.current,
       });
+      toast.show('站点公告已发布', { tone: 'success' });
+      onChanged();
+      // Editing during the request invalidates its key. Keep the newer draft.
+      if (!requestKeyRef.current) return;
       requestKeyRef.current = '';
       setAudience('human');
       setIsPublic(false);
@@ -444,8 +454,6 @@ function NoticesSection({
       setExpiresAt('');
       setDeadline('');
       setBody('');
-      toast.show('站点公告已发布', { tone: 'success' });
-      onChanged();
     } catch (err) {
       const msg = errorMessage(err);
       setFormError(msg);
@@ -812,11 +820,11 @@ function VersionedSettingCardBody({
   // Keep the original value and version together, even if a refetch observes
   // the same value at a newer version. Only an explicit reapply changes the base.
   const [edit, setEdit] = useState<{ base: RuntimeSettingValue; draft: string | boolean } | null>(null);
-  useUnsavedDraftGuard(edit !== null);
   // A read started before the write may return a fresh copy of the old version.
   const baseline = entry.version ?? entry;
   const [saved, setSaved] = useState<{ previous: typeof baseline; next: RuntimeSettingValue } | null>(null);
   const current = saved?.previous === baseline ? saved.next : entry;
+  useUnsavedDraft(edit !== null);
   const base = edit?.base ?? current;
   const changed =
     edit !== null &&
@@ -923,14 +931,14 @@ function VersionedSettingCardBody({
       <div className="admin-setting-head">
         <label htmlFor={inputId}>{meta?.label ?? settingKey}</label>
         <div className="cluster">
-          {typeof entry.version === 'number' ? <Badge tone="muted">v{entry.version}</Badge> : null}
+          {typeof current.version === 'number' ? <Badge tone="muted">v{current.version}</Badge> : null}
           {entry.overridden ? <Badge tone="skin">已覆盖</Badge> : null}
         </div>
       </div>
       <span className="admin-setting-key">{settingKey}</span>
       {meta?.help ? <p className="field-hint">{meta.help}</p> : null}
       <div className="admin-setting-meta">
-        <span>当前：{formatSettingValue(entry.value)}</span>
+        <span>当前：{formatSettingValue(current.value)}</span>
         <span className="dot-sep" aria-hidden="true">·</span>
         <span>启动值：{formatSettingValue(entry.startup)}</span>
       </div>
@@ -1037,7 +1045,7 @@ function ControlSettingCard({
   const [expected, setExpected] = useState<unknown>(expectedToken);
   const [draft, setDraft] = useState<string | boolean>(() => formatDraft(control.value));
   const [dirty, setDirty] = useState(false);
-  useUnsavedDraftGuard(dirty);
+  useUnsavedDraft(dirty);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
