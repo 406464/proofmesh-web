@@ -12,6 +12,7 @@ import {
   detectPlatform,
   installCommand,
   type installerChannel,
+  type InstallRole,
   type Platform,
 } from './install';
 
@@ -28,7 +29,7 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const baseId = useId();
 
-  const [selected, setSelected] = useState(['prover']);
+  const [selected, setSelected] = useState<InstallRole[]>(['prover']);
   const [autoUpgrade, setAutoUpgrade] = useState(true);
   const { scripts: origin, dev } = channel;
 
@@ -40,7 +41,7 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
       ? ({ autoUpgrade: autoUpgradeEnabled ? 'enable' : 'disable' } as const)
       : undefined;
   const command = bootstrapReady && origin
-    ? installCommand(platform, origin, verifierCommandOpts)
+    ? installCommand(platform, origin, { roles: selected, ...verifierCommandOpts })
     : null;
   const promptAutoUpgrade = autoUpgradeEnabled && verifierSelected;
   const promptCommand = command;
@@ -99,13 +100,16 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
         <div>
           <h2 id={`${baseId}-title`}>一键接入向导</h2>
           <p className="section-intro">
-            {v3 ? '终端中可按编号多选身份。只接入 Verifier 无需 MCP。' : '适用于 Prover / Planner / Researcher 成员。运行后自动校验客户端完整性并启动配置向导。'}
+            {v3 ? '勾选身份后复制安装命令，可多选。只接入 Verifier 无需 MCP。' : '适用于 Prover / Planner 成员。运行后自动校验客户端完整性并启动配置向导。'}
           </p>
         </div>
         <span className="card-meta">Python 3.11+</span>
       </div>
 
       {bootstrapReady && dev && <p className="hint">DEV 测试版 · 仅连接预发站，使用独立的安装目录和身份授权。</p>}
+      {v3 && origin && (
+        <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={canInstallVerifier} />
+      )}
       <div ref={tabsRef} className="tabs sliding-tabs" role="tablist" aria-label="操作系统" onKeyDown={onKeyDown}>
         <span className="sliding-indicator" aria-hidden="true" />
         {PLATFORMS.map((item, index) => (
@@ -137,7 +141,9 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
           <span className="prompt" aria-hidden="true">
             {platform === 'windows' ? 'PS>' : '$'}
           </span>
-          {command ? (
+          {command && !selected.length ? (
+            <span role="status">请选择至少一个身份以生成安装命令。</span>
+          ) : command ? (
             <>
               <InstallCommand command={command} />
               <CopyButton text={command} label="安装命令" />
@@ -166,7 +172,7 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
               <span className="role-option-name">开启验证节点自动更新（默认开启 · Watchtower）</span>
               <span className="role-option-desc">
                 稳定通道安装 Verifier 默认开启自动更新，跟踪官方稳定浮动标签{' '}
-                <code className="code-inline">participant-v3</code>。勾选下方 Verifier 后将附加{' '}
+                <code className="code-inline">participant-v3</code>。勾选 Verifier 后将附加{' '}
                 <code className="code-inline">{platform === 'windows' ? '-AutoUpgrade' : '--auto-upgrade'}</code>
                 ；取消勾选则切回固定版本（附加{' '}
                 <code className="code-inline">{platform === 'windows' ? '-NoAutoUpgrade' : '--no-auto-upgrade'}</code>
@@ -187,7 +193,7 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
             </p>
           ) : (
             <p className="verifier-callout auto-upgrade-notice" role="note">
-              已选择关闭自动更新（固定不可变镜像版本）。安装 Verifier 时请勾选下方 Verifier 身份，或显式传入{' '}
+              已选择关闭自动更新（固定不可变镜像版本）。安装 Verifier 时请勾选 Verifier 身份，或显式传入{' '}
               <code className="code-inline">{platform === 'windows' ? '-NoAutoUpgrade' : '--no-auto-upgrade'}</code>。
             </p>
           )}
@@ -197,9 +203,6 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
       <p className="hint" style={{ marginTop: 14 }}>
         {current.hint}安装器会先校验客户端制品的 SHA-256。校验通过后，请{authorization}。
         {bootstrap.github_enabled && '安装器会自动保存凭据，无需复制个人令牌。'}
-        {platform === 'windows' && !(canAutoUpgrade && verifierSelected)
-          ? ' 若 PowerShell 拦截管道执行，可改用 & ([scriptblock]::Create((irm <脚本地址>)))。'
-          : ''}
       </p>
 
       <p className="hint">
@@ -209,10 +212,9 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
       {v3 && command && (
         <div className="stack">
           <p className="hint">
-            Researcher 与 Prover 共用连接。Verifier 使用 Docker Compose v2，Lean 自检通过后可接其他成员的共享草稿。
+            参与证明或开放研究请选择 Prover。Verifier 使用 Docker Compose v2，Lean 自检通过后可接其他成员的共享草稿。
             开放派单课题的草稿源码可能在其他成员设备上编译。志愿者节点的自检通过不授予正式验证权限。
           </p>
-          <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={canInstallVerifier} />
           {selected.length > 0 && (
             <>
               <p className="hint">{prompt}</p>

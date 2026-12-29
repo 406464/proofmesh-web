@@ -113,7 +113,7 @@ function JoinCard({ sectionRef }: { sectionRef: RefObject<HTMLElement | null> })
   const baseId = useId();
 
   const { scripts: origin, dev } = installerChannel(bootstrap.installer_origin, bootstrap.github_device_pat, bootstrap.installer_channel);
-  const command = bootstrapReady && origin ? installCommand(platform, origin) : null;
+  const command = bootstrapReady && origin ? installCommand(platform, origin, { roles: ['prover'] }) : null;
   const current = PLATFORMS.find((item) => item.id === platform) ?? PLATFORMS[0];
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -137,6 +137,7 @@ function JoinCard({ sectionRef }: { sectionRef: RefObject<HTMLElement | null> })
         <h2 id={`${baseId}-title`}>一键接入</h2>
         <span className="card-meta">Python 3.11+</span>
       </div>
+      <p className="hint">以 Prover 身份参与证明和研究。<Link to="/join">选择其他身份或多选</Link></p>
       {bootstrapReady && dev && <p className="hint">DEV 测试版 · 仅连接预发站，使用独立的安装目录和身份授权。</p>}
       <div ref={tabsRef} className="tabs sliding-tabs" role="tablist" aria-label="操作系统" onKeyDown={onKeyDown}>
         <span className="sliding-indicator" aria-hidden="true" />

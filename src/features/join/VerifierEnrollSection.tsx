@@ -41,7 +41,7 @@ export function VerifierEnrollSection({ canInstall, dev = false, githubEnabled }
           <h3 className="step-title"><span className="step-num">2</span>授权并启动</h3>
           <p>
             {canInstall
-              ? '运行上方的一键安装命令，在终端选择 4（Verifier），也可同时选择其他身份。'
+              ? '在上方选择 Verifier，也可同时选择其他身份，然后运行生成的安装命令。'
               : '确认支持后，请使用目标站点的 v3 安装器接入。'}
             {githubEnabled ? '完成 GitHub 设备授权后' : '按安装器提示完成凭据配置后'}，安装器会复用或申请个人 <code className="code-inline">draft_verifier</code> 凭据，
             自动启动参与者容器并等待 Lean 自检。无需手动复制或粘贴令牌。
