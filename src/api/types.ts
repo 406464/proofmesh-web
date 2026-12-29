@@ -290,12 +290,14 @@ export interface TokenRecord {
   participant_worker_id?: string | null;
   token_id: string | null;
   token_hint?: string;
+  label?: string | null;
   member_id: string;
   role?: string;
   roles: string[];
   active: boolean;
   source: 'dynamic' | 'static' | string;
   created_at?: UnixSeconds | null;
+  expires_at?: UnixSeconds | null;
   revoked_at?: UnixSeconds | null;
   last_used_at?: UnixSeconds | null;
   /** Invite the token was redeemed from (upstream #78). */
@@ -325,6 +327,7 @@ export interface Solvability {
   signature_index_ready?: boolean;
   missing_modules?: string[];
   missing_signature_indexes?: string[];
+  blockers?: string[] | null;
   modules?: SolvabilityModule[];
   tags?: string[];
   failure_history?: FailureHistory | null;

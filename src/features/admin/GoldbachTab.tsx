@@ -50,7 +50,6 @@ export function GoldbachTab({ overview, onRefreshOverview }: GoldbachTabProps) {
   const [newTaskId, setNewTaskId] = useState('');
   const [newModule, setNewModule] = useState('');
   const [newStatement, setNewStatement] = useState('');
-  const [newPrelude, setNewPrelude] = useState('');
   const [newPriority, setNewPriority] = useState('20');
   const [newTags, setNewTags] = useState('goldbach');
   const [newDispatch, setNewDispatch] = useState(true);
@@ -115,7 +114,6 @@ export function GoldbachTab({ overview, onRefreshOverview }: GoldbachTabProps) {
     setNewTaskId('');
     setNewModule('');
     setNewStatement('');
-    setNewPrelude('');
     setNewPriority('20');
     setNewTags('goldbach');
     setNewDispatch(true);
@@ -159,7 +157,6 @@ export function GoldbachTab({ overview, onRefreshOverview }: GoldbachTabProps) {
         ...(trimmedId ? { task_id: trimmedId } : {}),
         module_name: trimmedModule,
         frozen_statement: trimmedStatement,
-        ...(newPrelude.trim() ? { shared_prelude: newPrelude.trim() } : {}),
         priority: prio,
         tags: parsedTags,
         dispatch_enabled: newDispatch,
@@ -613,18 +610,6 @@ export function GoldbachTab({ overview, onRefreshOverview }: GoldbachTabProps) {
                 value={newStatement}
                 onChange={(event) => setNewStatement(event.target.value)}
               />
-            </label>
-            <label className="field field-wide">
-              <span className="field-label">共享前导（shared_prelude，可选）</span>
-              <textarea
-                className="textarea admin-mono-textarea"
-                rows={3}
-                placeholder="原生任务请留空"
-                disabled={createBusy}
-                value={newPrelude}
-                onChange={(event) => setNewPrelude(event.target.value)}
-              />
-              <span className="field-hint">原生任务请留空（v4 服务端不支持非空 shared_prelude）。</span>
             </label>
             <label className="checkbox-row">
               <input

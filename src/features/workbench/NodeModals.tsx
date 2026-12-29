@@ -503,6 +503,20 @@ export function DispatchModal({
 
 type ReplanMode = 'reopen' | 'decompose';
 
+interface ReopenAttempt {
+  nodeId: string;
+  version?: number;
+  operationId: string;
+}
+
+function createReopenOperationId(): string {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `web-reopen-${suffix}`;
+}
+
 export function ReplanModal({
   open,
   node,
@@ -527,10 +541,29 @@ export function ReplanModal({
   const [sharedChildIdsRaw, setSharedChildIdsRaw] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [reopenAttempt, setReopenAttempt] = useState<ReopenAttempt | null>(null);
+  const reopenAttemptRef = useRef<ReopenAttempt | null>(null);
 
   const nodeId = node?.node_id;
+  const nodeVersion = node?.version;
+  const liveVersion =
+    typeof nodeVersion === 'number' && Number.isInteger(nodeVersion) && nodeVersion > 0
+      ? nodeVersion
+      : undefined;
+
   useEffect(() => {
-    if (!open || !node) return;
+    if (!open || !node) {
+      reopenAttemptRef.current = null;
+      setReopenAttempt(null);
+      return;
+    }
+    const nextAttempt: ReopenAttempt = {
+      nodeId: node.node_id,
+      version: liveVersion,
+      operationId: createReopenOperationId(),
+    };
+    reopenAttemptRef.current = nextAttempt;
+    setReopenAttempt(nextAttempt);
     setMode('reopen');
     setChildSpecsJson('[\n  { "node_id": "", "statement": "" }\n]');
     setGlueProof('');
@@ -539,9 +572,18 @@ export function ReplanModal({
     setSharedChildIdsRaw('');
     setBusy(false);
     setError('');
-    // Initialize form only when opening or switching target node.
+    // Initialize form, pinned version, and idempotency key ONLY when explicitly opening
+    // or switching target node. Background refreshes must not rotate operation_id/expected_version
+    // or wipe in-progress decompose drafts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, nodeId]);
+
+  const pinnedVersion = reopenAttempt?.nodeId === nodeId ? reopenAttempt?.version : liveVersion;
+  const versionChanged =
+    Boolean(open && node && reopenAttempt?.nodeId === node.node_id) &&
+    pinnedVersion !== undefined &&
+    liveVersion !== undefined &&
+    liveVersion !== pinnedVersion;
 
   useUnsavedDraftGuard(
     open &&
@@ -563,7 +605,24 @@ export function ReplanModal({
 
     const payload: Json = {};
 
-    if (mode === 'decompose') {
+    if (mode === 'reopen') {
+      // Bare reset only: keep the exact operation_id and expected_version pinned when
+      // this modal opened. Never rotate them on background version refreshes so a retry
+      // after a client timeout cannot trigger a second prune on a newer version.
+      if (!reopenAttemptRef.current || reopenAttemptRef.current.nodeId !== node.node_id) {
+        const fallbackAttempt: ReopenAttempt = {
+          nodeId: node.node_id,
+          version: liveVersion,
+          operationId: createReopenOperationId(),
+        };
+        reopenAttemptRef.current = fallbackAttempt;
+        setReopenAttempt(fallbackAttempt);
+      }
+      payload.operation_id = reopenAttemptRef.current.operationId;
+      if (reopenAttemptRef.current.version !== undefined) {
+        payload.expected_version = reopenAttemptRef.current.version;
+      }
+    } else if (mode === 'decompose') {
       let parsedSpecs: unknown;
       try {
         parsedSpecs = JSON.parse(childSpecsJson);
@@ -596,6 +655,8 @@ export function ReplanModal({
         ...payload,
       });
       mcpToolResult(reply);
+      reopenAttemptRef.current = null;
+      setReopenAttempt(null);
       toast.show(`节点 ${node.node_id} 重规划已提交`, { tone: 'success' });
       onSaved();
       onClose();
@@ -646,9 +707,25 @@ export function ReplanModal({
           </select>
         </div>
 
+        {versionChanged ? (
+          <p className="notice" role="alert">
+            {mode === 'reopen'
+              ? `节点版本已从打开弹窗时的 v${pinnedVersion} 变为 v${liveVersion}（可能已被其他操作更新，或上次超时请求已在服务端生效）。继续重试将沿用原 v${pinnedVersion} 与原幂等 ID，不会对新版本发起第二次剪枝；如需针对最新 v${liveVersion} 发起新操作，请关闭弹窗后重新打开。`
+              : `节点版本已从打开弹窗时的 v${pinnedVersion} 变为 v${liveVersion}，已保留当前拆解草稿；提交前请确认是否需要核对最新节点状态。`}
+          </p>
+        ) : null}
+
         {mode === 'reopen' ? (
           <p className="hint">
-            将剪除节点 <code className="wb-mono">{node?.node_id}</code> 的既有后代子树并将其重置为开放状态（OPEN），供后续重新认领或拆解。如需直接提交叶子证明，请使用认领 + 提交证明流程；如需修改子命题陈述，请重规划其父节点。
+            将剪除节点 <code className="wb-mono">{node?.node_id}</code> 的既有后代子树并将其重置为开放状态（OPEN），供后续重新认领或拆解。
+            {pinnedVersion !== undefined ? (
+              <>
+                {' '}本次重开已锁定版本校验 <code className="wb-mono">v{pinnedVersion}</code> 与幂等请求 ID，网络超时后重试将复用同一请求，不会重复执行或覆盖更新后的状态。
+              </>
+            ) : (
+              ' 本次重开将附带幂等请求 ID，网络超时后重试不会重复执行。'
+            )}
+            {' '}如需直接提交叶子证明，请使用认领 + 提交证明流程；如需修改子命题陈述，请重规划其父节点。
           </p>
         ) : (
           <>

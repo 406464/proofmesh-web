@@ -74,9 +74,21 @@ export function formatDateTime(unixSeconds: number | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+const SOLVABILITY_TAG_LABELS: Record<string, string> = {
+  no_open_nodes: '无开放节点',
+  solvable: '可解',
+  not_solvable: '暂不可解',
+  imports_ready: '导入就绪',
+  imports_unavailable: '导入不可用',
+  signature_index_ready: '签名索引就绪',
+  signature_index_unavailable: '签名索引不可用',
+  dependencies_ready: '前置依赖就绪',
+  dependencies_waiting: '等待前置依赖',
+};
+
 /** A finished task with no open leaves does not indicate an environment failure. */
 export function formatSolvabilityTag(tag: string): string {
-  return tag === 'no_open_nodes' ? '无开放节点' : tag;
+  return SOLVABILITY_TAG_LABELS[tag] ?? tag;
 }
 
 function trim(value: number, digits: number): string {

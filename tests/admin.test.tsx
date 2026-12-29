@@ -718,6 +718,113 @@ describe('Tab 2: Member tokens (web#78, invites retired in v4)', () => {
       expect(calls.some((c) => c.method === 'POST' && c.path === '/api/admin/tokens/tok_dyn1/revoke')).toBe(true);
     });
   });
+
+  it('displays label and expires_at, separates active vs historical tokens, distinguishes expired/inactive from revoked, and filters by role and member (#291)', async () => {
+    const richTokens: TokenRecord[] = [
+      {
+        token_id: 'tok_active_1',
+        token_hint: 'pmt_a1…1111',
+        label: '主力工作站',
+        member_id: 'alice',
+        role: 'planner',
+        roles: ['planner'],
+        active: true,
+        source: 'pat',
+        created_at: NOW - 3600,
+        expires_at: null,
+        revoked_at: null,
+      },
+      {
+        token_id: 'tok_active_2',
+        token_hint: 'pmt_b2…2222',
+        label: '验证容器',
+        member_id: 'bob',
+        role: 'verifier',
+        roles: ['verifier'],
+        active: true,
+        source: 'pat',
+        created_at: NOW - 1800,
+        expires_at: NOW + 86400,
+        revoked_at: null,
+      },
+      {
+        token_id: 'tok_expired',
+        token_hint: 'pmt_e3…3333',
+        label: '短期测试令牌',
+        member_id: 'alice',
+        role: 'prover',
+        roles: ['prover'],
+        active: false,
+        source: 'pat',
+        created_at: NOW - 90000,
+        expires_at: NOW - 600,
+        revoked_at: null,
+      },
+      {
+        token_id: 'tok_revoked',
+        token_hint: 'pmt_r4…4444',
+        label: '已撤回旧令牌',
+        member_id: 'bob',
+        role: 'prover',
+        roles: ['prover'],
+        active: false,
+        source: 'pat',
+        created_at: NOW - 100000,
+        expires_at: null,
+        revoked_at: NOW - 1200,
+      },
+      {
+        token_id: 'tok_inactive',
+        token_hint: 'pmt_i5…5555',
+        label: '替代令牌',
+        member_id: 'carol',
+        role: 'prover',
+        roles: ['prover'],
+        active: false,
+        source: 'pat',
+        created_at: NOW - 50000,
+        expires_at: null,
+        revoked_at: null,
+      },
+    ];
+
+    mockHost(adminBaseRoutes({ '/api/admin/tokens': { body: richTokens } }));
+    renderAdmin('/admin?tab=access');
+
+    const activeRegion = await screen.findByRole('region', { name: '成员令牌列表' });
+    expect(await within(activeRegion).findByText('备注 主力工作站')).toBeVisible();
+    expect(within(activeRegion).getByText('永不过期')).toBeVisible();
+    expect(within(activeRegion).getByText('备注 验证容器')).toBeVisible();
+    // Inactive tokens belong in the historical section, not mixed ahead of active ones.
+    expect(within(activeRegion).queryByText('pmt_e3…3333')).toBeNull();
+    expect(within(activeRegion).queryByText('pmt_r4…4444')).toBeNull();
+
+    // Expand historical tokens and check truthful status badges (never falsely "已吊销").
+    fireEvent.click(screen.getByText(/历史 \/ 已失效令牌/));
+    const historyRegion = screen.getByRole('region', { name: '历史成员令牌列表' });
+    const expiredRow = within(historyRegion).getByText('pmt_e3…3333').closest('tr')!;
+    expect(within(expiredRow).getByText('已过期')).toBeVisible();
+    expect(within(expiredRow).queryByText('已吊销')).toBeNull();
+
+    const revokedRow = within(historyRegion).getByText('pmt_r4…4444').closest('tr')!;
+    expect(within(revokedRow).getByText('已吊销')).toBeVisible();
+
+    const inactiveRow = within(historyRegion).getByText('pmt_i5…5555').closest('tr')!;
+    expect(within(inactiveRow).getByText('已失效')).toBeVisible();
+    expect(within(inactiveRow).queryByText('已吊销')).toBeNull();
+
+    // Role filter narrows to verifier tokens only.
+    fireEvent.change(screen.getByLabelText('按角色筛选令牌'), { target: { value: 'verifier' } });
+    expect(within(activeRegion).getByText('bob')).toBeVisible();
+    expect(within(activeRegion).queryByText('alice')).toBeNull();
+
+    // Clear role filter, then select member "alice" via quick-pick pills.
+    fireEvent.change(screen.getByLabelText('按角色筛选令牌'), { target: { value: '' } });
+    const memberGroup = screen.getByRole('group', { name: '按成员查看 PAT' });
+    fireEvent.click(within(memberGroup).getByRole('button', { name: /alice/ }));
+    expect(within(activeRegion).getByText('alice')).toBeVisible();
+    expect(within(activeRegion).queryByText('bob')).toBeNull();
+  });
 });
 
 describe('Tab 3: Notices & settings (409 conflict, contract-only payloads)', () => {

@@ -549,6 +549,7 @@ describe('WorkbenchPage · task directory & creation', () => {
     /* Create task modal */
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByLabelText(/shared_prelude|共享前置/)).toBeNull();
     fireEvent.change(within(dialog).getByLabelText(/模块名/), { target: { value: 'Conjectures.New.Demo' } });
     fireEvent.change(within(dialog).getByLabelText(/任务 ID/), { target: { value: 'L-new-demo' } });
     fireEvent.change(within(dialog).getByLabelText(/冻结根命题/), {
@@ -569,6 +570,7 @@ describe('WorkbenchPage · task directory & creation', () => {
         priority: 10,
         dispatch_enabled: true,
       });
+      expect((post?.body as Record<string, unknown>)?.shared_prelude).toBeUndefined();
     });
 
     /* Navigates to newly created task detail */
@@ -2860,5 +2862,236 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getAllByText('权威广播')).toHaveLength(1);
     const kindSelect = screen.getByLabelText('笔记类型') as HTMLSelectElement;
     expect(Array.from(kindSelect.options).map((option) => option.value)).not.toContain('handoff');
+  });
+
+  it('sends operation_id and expected_version on reopen, reuses them after timeout retry, and omits them on decompose (#291)', async () => {
+    const task = makeDeepTaskDetail();
+    const replanArgs: Array<Record<string, unknown>> = [];
+    let attempt = 0;
+
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', {
+      ...overviewRoutes(task),
+      'POST /mcp': (init) => {
+        const body = JSON.parse(String(init?.body)) as { id?: number; params?: { name?: string; arguments?: Record<string, unknown> } };
+        if (body.params?.name === 'replan_node') {
+          const args = body.params.arguments ?? {};
+          replanArgs.push(args);
+          attempt += 1;
+          if (attempt === 1) {
+            return { status: 504, body: { error: 'gateway timeout' } };
+          }
+          return {
+            body: {
+              jsonrpc: '2.0',
+              id: body.id ?? 1,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify({ node_id: args.node_id, status: 'OPEN', version: 4 }) }],
+                isError: false,
+              },
+            },
+          };
+        }
+        return { body: { jsonrpc: '2.0', id: body.id ?? 1, result: { content: [{ type: 'text', text: '{}' }] } } };
+      },
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-2-side');
+    const inspector = await screen.findByLabelText('节点详检 deep-2-side');
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const dialog = await screen.findByRole('dialog');
+
+    // First attempt times out with 504; second click retries with the exact same operation_id and expected_version.
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+    expect(await within(dialog).findByText(/gateway timeout/)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+
+    await waitFor(() => expect(replanArgs).toHaveLength(2));
+    expect(typeof replanArgs[0].operation_id).toBe('string');
+    expect((replanArgs[0].operation_id as string).length).toBeGreaterThan(0);
+    expect(replanArgs[0].expected_version).toBe(3);
+    expect(replanArgs[1].operation_id).toBe(replanArgs[0].operation_id);
+    expect(replanArgs[1].expected_version).toBe(3);
+
+    // Decompose mode must NOT include operation_id or expected_version (rejected by Rust Host).
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const decomposeDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(decomposeDialog).getByLabelText('重规划方式'), { target: { value: 'decompose' } });
+    fireEvent.change(within(decomposeDialog).getByLabelText(/子节点规格/), {
+      target: { value: '[{"node_id":"sub-1","statement":"lemma s1 : True := trivial"}]' },
+    });
+    fireEvent.change(within(decomposeDialog).getByLabelText(/胶水证明/), { target: { value: 'exact s1' } });
+    fireEvent.click(within(decomposeDialog).getByRole('button', { name: '执行重规划' }));
+
+    await waitFor(() => expect(replanArgs).toHaveLength(3));
+    expect(replanArgs[2].operation_id).toBeUndefined();
+    expect(replanArgs[2].expected_version).toBeUndefined();
+  });
+
+  it('shows concise readiness when healthy and expandable reasons when abnormal (#291)', async () => {
+    const readyTask = makeDeepTaskDetail();
+    readyTask.solvability = {
+      ready: true,
+      dependencies_ready: true,
+      environment_ready: true,
+      signature_index_ready: true,
+      tags: ['solvable', 'imports_ready', 'signature_index_ready', 'dependencies_ready'],
+    };
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', overviewRoutes(readyTask)));
+    const first = renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-0');
+    const readyAside = await screen.findByLabelText('节点详检 deep-0');
+    expect(within(readyAside).getByText('就绪正常')).toBeVisible();
+    expect(within(readyAside).queryByText('imports_ready')).toBeNull();
+    first.unmount();
+
+    const blockedTask = makeDeepTaskDetail();
+    blockedTask.solvability = {
+      ready: false,
+      dependencies_ready: true,
+      environment_ready: false,
+      signature_index_ready: false,
+      missing_modules: ['Mathlib.NumberTheory.Goldbach'],
+      missing_signature_indexes: ['Mathlib.NumberTheory.Goldbach'],
+      tags: ['not_solvable', 'imports_unavailable'],
+    };
+    mockHost(authRoutes('admin', overviewRoutes(blockedTask)));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-0');
+    const blockedAside = await screen.findByLabelText('节点详检 deep-0');
+    expect(within(blockedAside).getByText('就绪异常')).toBeVisible();
+    fireEvent.click(within(blockedAside).getByText('展开查看原因'));
+    expect(within(blockedAside).getByText(/缺失模块：Mathlib\.NumberTheory\.Goldbach/)).toBeVisible();
+    expect(within(blockedAside).getByText('导入不可用')).toBeVisible();
+  });
+
+  it('pins reopen operation_id and expected_version across background version refreshes, preserves decompose drafts, and avoids truncating long node IDs (#305 review)', async () => {
+    const longNodeId = `node-${'x'.repeat(119)}`;
+    let currentVersion = 3;
+    const makeTaskSnapshot = () => {
+      const base = makeDeepTaskDetail();
+      base.nodes = base.nodes.map((n) =>
+        n.node_id === 'deep-2-side'
+          ? { ...n, node_id: longNodeId, version: currentVersion }
+          : n,
+      );
+      return base;
+    };
+    const replanArgs: Array<Record<string, unknown>> = [];
+    let callCount = 0;
+
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => ({ body: makeTaskSnapshot() }),
+      [`GET /api/tasks/L-deep-tree-069/nodes/${longNodeId}`]: () => ({
+        body: {
+          task_id: 'L-deep-tree-069',
+          node_id: longNodeId,
+          version: currentVersion,
+          status: 'NEEDS_REPLAN',
+          planner_guidance: '',
+          pause_reason: '',
+          pause_category: '',
+          imports: [],
+          verified_body: null,
+          verified_helpers: null,
+        },
+      }),
+      'POST /mcp': (init) => {
+        const body = JSON.parse(String(init?.body)) as { id?: number; params?: { name?: string; arguments?: Record<string, unknown> } };
+        if (body.params?.name === 'replan_node') {
+          const args = body.params.arguments ?? {};
+          replanArgs.push(args);
+          callCount += 1;
+          if (callCount === 1) {
+            // Simulate server committing v3 -> v4 while client sees a timeout.
+            currentVersion = 4;
+            return { status: 504, body: { error: 'gateway timeout' } };
+          }
+          return {
+            body: {
+              jsonrpc: '2.0',
+              id: body.id ?? 1,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify({ node_id: args.node_id, status: 'OPEN', version: currentVersion }) }],
+                isError: false,
+              },
+            },
+          };
+        }
+        return { body: { jsonrpc: '2.0', id: body.id ?? 1, result: { content: [{ type: 'text', text: '{}' }] } } };
+      },
+    }));
+
+    renderWorkbench(`/workbench/L-deep-tree-069?tab=tree&node=${encodeURIComponent(longNodeId)}`);
+    const inspector = await screen.findByLabelText(`节点详检 ${longNodeId}`);
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const dialog = await screen.findByRole('dialog');
+
+    // First reopen attempt times out after server advances node to v4.
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+    expect(await within(dialog).findByText(/gateway timeout/)).toBeVisible();
+
+    // Background summary refresh updates live node version to v4 while modal remains open.
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(dialog).findByText(/已从打开弹窗时的 v3 变为 v4/)).toBeVisible();
+    // Original timeout error must remain visible rather than silently resetting the modal.
+    expect(within(dialog).getByText(/gateway timeout/)).toBeVisible();
+
+    // Retrying inside the same open modal MUST reuse the original v3 and operation_id.
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+    await waitFor(() => expect(replanArgs).toHaveLength(2));
+    expect(replanArgs[0].expected_version).toBe(3);
+    expect(replanArgs[1].expected_version).toBe(3);
+    expect(replanArgs[1].operation_id).toBe(replanArgs[0].operation_id);
+    expect(String(replanArgs[0].operation_id)).toMatch(/^web-reopen-/);
+    expect(String(replanArgs[0].operation_id).length).toBeLessThanOrEqual(128);
+    expect(String(replanArgs[0].operation_id)).not.toContain(longNodeId);
+
+    // Explicitly reopening the modal on v4 generates a fresh operation_id and expected_version=4.
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const secondDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(secondDialog).getByRole('button', { name: '执行重规划' }));
+    await waitFor(() => expect(replanArgs).toHaveLength(3));
+    expect(replanArgs[2].expected_version).toBe(4);
+    expect(replanArgs[2].operation_id).not.toBe(replanArgs[0].operation_id);
+
+    // Decompose draft must survive a background version bump (v4 -> v5).
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const thirdDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(thirdDialog).getByLabelText('重规划方式'), { target: { value: 'decompose' } });
+    fireEvent.change(within(thirdDialog).getByLabelText(/胶水证明/), { target: { value: 'exact preserved_draft' } });
+    currentVersion = 5;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(thirdDialog).findByText(/已从打开弹窗时的 v4 变为 v5/)).toBeVisible();
+    expect(within(thirdDialog).getByLabelText('重规划方式')).toHaveValue('decompose');
+    expect(within(thirdDialog).getByLabelText(/胶水证明/)).toHaveValue('exact preserved_draft');
+  });
+
+  it('treats Rust Host no_open_nodes terminal payload with all false flags as neutral instead of faulty (#305 review)', async () => {
+    const finishedTask = makeDeepTaskDetail();
+    finishedTask.status = 'MERGED';
+    finishedTask.solvability = {
+      ready: false,
+      open_nodes: 0,
+      ready_open_nodes: 0,
+      dependencies_ready: false,
+      environment_ready: false,
+      signature_index_ready: false,
+      missing_modules: [],
+      missing_signature_indexes: [],
+      blockers: [],
+      tags: ['no_open_nodes'],
+    };
+    finishedTask.solvability_tags = ['no_open_nodes'];
+
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', overviewRoutes(finishedTask)));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-0');
+    const aside = await screen.findByLabelText('节点详检 deep-0');
+    expect(within(aside).getByText('无开放节点')).toHaveAttribute('data-tone', 'muted');
+    expect(within(aside).queryByText('就绪异常')).toBeNull();
+    expect(within(aside).queryByText(/前置依赖尚未就绪/)).toBeNull();
+    expect(within(aside).queryByText(/导入或验证环境未就绪/)).toBeNull();
+    expect(within(aside).queryByText(/签名索引未就绪/)).toBeNull();
   });
 });

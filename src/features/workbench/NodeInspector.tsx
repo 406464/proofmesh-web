@@ -39,6 +39,37 @@ const HYPOTHESIS_LABELS: Record<string, string> = {
   weakened: '弱化父级条件',
 };
 
+const STANDARD_READY_TAGS = new Set([
+  'solvable',
+  'imports_ready',
+  'signature_index_ready',
+  'dependencies_ready',
+]);
+
+function buildReadinessReasons(solvability: Solvability | null | undefined, tags: readonly string[]): string[] {
+  const reasons: string[] = [];
+  if (solvability?.dependencies_ready === false) reasons.push('前置依赖尚未就绪');
+  if (solvability?.environment_ready === false) reasons.push('导入或验证环境未就绪');
+  if (solvability?.signature_index_ready === false) reasons.push('签名索引未就绪');
+  if (solvability?.missing_modules?.length) {
+    reasons.push(`缺失模块：${solvability.missing_modules.join(', ')}`);
+  }
+  if (solvability?.missing_signature_indexes?.length) {
+    reasons.push(`缺失签名索引：${solvability.missing_signature_indexes.join(', ')}`);
+  }
+  for (const blocker of solvability?.blockers ?? []) {
+    const trimmed = blocker.trim();
+    if (trimmed && !reasons.includes(trimmed)) reasons.push(trimmed);
+  }
+  if (reasons.length === 0 && solvability?.ready === false) {
+    const extraTags = tags.filter((tag) => tag !== 'no_open_nodes' && !STANDARD_READY_TAGS.has(tag));
+    if (extraTags.length > 0) {
+      reasons.push(`异常标记：${extraTags.map(formatSolvabilityTag).join('、')}`);
+    }
+  }
+  return reasons;
+}
+
 function HandoffNotes({ taskId, nodeId }: { taskId: string; nodeId: string }) {
   const { client, authEpoch } = useSessionAccess();
   const [requested, setRequested] = useState(false);
@@ -166,6 +197,7 @@ export function NodeInspector({
   const current = detail.error ? null : detail.data;
   const node = current ? {
     ...item.node,
+    version: current.version,
     // A formal submission can arrive between the path and detail reads.
     status: current.status === 'VERIFYING' ? current.status : item.node.status,
     statement: current.statement ?? item.node.statement,
@@ -190,6 +222,19 @@ export function NodeInspector({
     verified.verified_body,
   ].filter(Boolean).join('\n\n') : null;
   const tags = solvability?.tags?.length ? solvability.tags : solvabilityTags ?? [];
+  // Host (`pm-service/src/workbench/mod.rs`) emits `tags: ["no_open_nodes"]` with
+  // `ready/dependencies_ready/environment_ready/signature_index_ready = false` when
+  // no open leaves exist; check this terminal state before treating false flags as faults.
+  const isNoOpenNodesTerminal =
+    tags.length > 0 &&
+    tags.every((tag) => tag === 'no_open_nodes') &&
+    !(solvability?.missing_modules?.length) &&
+    !(solvability?.missing_signature_indexes?.length) &&
+    !(solvability?.blockers?.length);
+  const readinessReasons = isNoOpenNodesTerminal ? [] : buildReadinessReasons(solvability, tags);
+  const hasReadinessAnomaly =
+    !isNoOpenNodesTerminal && (readinessReasons.length > 0 || solvability?.ready === false);
+  const hasReadinessBlock = Boolean(solvability || tags.length);
   const canReplanStatus = ['OPEN', 'LEASED', 'NEEDS_REPLAN', 'DECOMPOSED'].includes(node.status);
 
   const epoch = releaseEpoch(node);
@@ -367,15 +412,48 @@ export function NodeInspector({
             </>
           ) : null}
 
-          {tags.length ? (
+          {hasReadinessBlock ? (
             <>
-              <dt>可解性标签</dt>
-              <dd className="cluster" style={{ gap: 6 }}>
-                {tags.map((tag) => (
-                  <Badge key={tag} tone={solvability?.ready === false && tag !== 'no_open_nodes' ? 'pit' : 'muted'}>
-                    {formatSolvabilityTag(tag)}
-                  </Badge>
-                ))}
+              <dt>就绪检查</dt>
+              <dd>
+                {hasReadinessAnomaly ? (
+                  <details className="wb-readiness-details">
+                    <summary className="cluster" style={{ gap: 6, cursor: 'pointer' }}>
+                      <Badge tone="pit">就绪异常</Badge>
+                      <span className="hint">展开查看原因</span>
+                    </summary>
+                    <div className="stack" data-gap="xs" style={{ marginTop: 6 }}>
+                      {readinessReasons.length > 0 ? (
+                        <ul className="hint" style={{ margin: 0, paddingLeft: 18 }}>
+                          {readinessReasons.map((reason) => (
+                            <li key={reason}>{reason}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {tags.length > 0 ? (
+                        <div className="cluster" style={{ gap: 6 }}>
+                          {tags.map((tag) => (
+                            <Badge key={tag} tone={tag === 'no_open_nodes' ? 'muted' : 'pit'}>
+                              {formatSolvabilityTag(tag)}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  </details>
+                ) : (
+                  <div className="cluster" style={{ gap: 6 }}>
+                    {solvability?.ready === true ? <Badge tone="flesh">就绪正常</Badge> : null}
+                    {(solvability?.ready === true
+                      ? tags.filter((tag) => !STANDARD_READY_TAGS.has(tag))
+                      : tags
+                    ).map((tag) => (
+                      <Badge key={tag} tone="muted">
+                        {formatSolvabilityTag(tag)}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
               </dd>
             </>
           ) : null}

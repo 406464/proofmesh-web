@@ -499,14 +499,24 @@ function seedNotices() {
 }
 
 function tokenRecord(fields) {
-  return { token_hint: 'pm_…', created_at: STARTED - 86400, revoked_at: null, last_used_at: null, active: true, source: 'dynamic', ...fields };
+  return {
+    token_hint: 'pm_…',
+    label: '',
+    created_at: STARTED - 86400,
+    expires_at: null,
+    revoked_at: null,
+    last_used_at: null,
+    active: true,
+    source: 'dynamic',
+    ...fields,
+  };
 }
 
 function seedTokens() {
   return [
-    tokenRecord({ token_id: 'tok_dyn1', token_hint: 'pm_…c0d1', member_id: 'chen', role: 'prover', roles: ['prover'], last_used_at: STARTED - 120 }),
-    tokenRecord({ token_id: 'tok_dyn2', token_hint: 'pm_…e2f3', member_id: 'eli', role: 'verifier', roles: ['verifier'], last_used_at: STARTED - 600 }),
-    tokenRecord({ token_id: 'tok_dyn3', token_hint: 'pm_…a4b5', member_id: 'dana', role: 'prover', roles: ['prover'], revoked_at: STARTED - 3600, active: false }),
+    tokenRecord({ token_id: 'tok_dyn1', token_hint: 'pm_…c0d1', label: '主力机 CLI', member_id: 'chen', role: 'prover', roles: ['prover'], expires_at: STARTED + 30 * 86400, last_used_at: STARTED - 120 }),
+    tokenRecord({ token_id: 'tok_dyn2', token_hint: 'pm_…e2f3', label: '验证节点', member_id: 'eli', role: 'verifier', roles: ['verifier'], expires_at: null, last_used_at: STARTED - 600 }),
+    tokenRecord({ token_id: 'tok_dyn3', token_hint: 'pm_…a4b5', label: '旧脚本令牌', member_id: 'dana', role: 'prover', roles: ['prover'], revoked_at: STARTED - 3600, active: false }),
   ];
 }
 
@@ -2636,6 +2646,10 @@ function createTask(ctx, { catalogue }) {
     });
     if (typeof body.glue_proof !== 'string' || !body.glue_proof.trim()) fail(400, 'decomposed task creation requires glue_proof');
   }
+  const sharedPrelude = optString(body, 'shared_prelude', { max: 65536 }) ?? '';
+  if (sharedPrelude.trim()) {
+    fail(400, "shared_prelude requires an upstream that checks it through the task's verification backend before storing it");
+  }
   const task = {
     seed: 1000 + STATE.nextTaskSerial,
     task_id: taskId,
@@ -2648,7 +2662,7 @@ function createTask(ctx, { catalogue }) {
     dispatch_enabled: dispatchEnabled,
     tags: [...new Set(tags.filter((tag) => tag !== CATALOGUE_PAUSE_TAG)), ...(paused ? [CATALOGUE_PAUSE_TAG] : [])],
     frozen_statement: frozen,
-    shared_prelude: optString(body, 'shared_prelude', { max: 65536 }) ?? '',
+    shared_prelude: '',
     imports: optStringList(body, 'imports') ?? [],
     allowed_imports: optStringList(body, 'allowed_imports') ?? ['Mathlib'],
     merge_version: 0,
@@ -3647,6 +3661,9 @@ function callTool(ctx, me, tool, args) {
       if (!['OPEN', 'LEASED', 'NEEDS_REPLAN', 'DECOMPOSED'].includes(node.status)) fail(400, `cannot replan a ${node.status} node`);
       const keep = optStringList(args, 'keep_children') ?? [];
       if (args.child_specs != null) {
+        if (args.operation_id !== undefined || args.expected_version !== undefined) {
+          fail(400, 'operation_id and expected_version only apply to bare replan resets');
+        }
         if (!Array.isArray(args.child_specs) || args.child_specs.length > 8) fail(400, 'child_specs must be a list of up to 8 children');
         if (args.child_specs.length + keep.length < 1) fail(400, 'replan requires at least one retained or new child');
         if (typeof args.glue_proof !== 'string' || !args.glue_proof.trim()) fail(400, 'child_specs require glue_proof');
@@ -3659,6 +3676,26 @@ function callTool(ctx, me, tool, args) {
         const created = addChildren(task, node, specs, keep);
         return toolResult({ node_id: node.node_id, status: node.status, version: node.version, children: created, kept_children: keep });
       }
+      /* reopen mode: optional operation_id + expected_version matching Rust Host bare reset */
+      const operationId = args.operation_id !== undefined ? reqString(args, 'operation_id', { max: 128 }).trim() : null;
+      const expectedVersion = args.expected_version !== undefined
+        ? optInt(args, 'expected_version', { min: 1, max: 2147483647 })
+        : null;
+      if (args.expected_version !== undefined && expectedVersion === null) {
+        fail(400, 'expected_version must be a positive integer');
+      }
+      const opKey = operationId ? `${task.task_id}:${node.node_id}:${operationId}` : null;
+      if (!STATE.replanOps) STATE.replanOps = new Map();
+      if (opKey && STATE.replanOps.has(opKey)) {
+        const previous = STATE.replanOps.get(opKey);
+        if (expectedVersion !== null && previous.expectedVersion !== expectedVersion) {
+          fail(409, `replan operation_id '${operationId}' already used with a different expected_version`);
+        }
+        return toolResult({ ...previous.result, idempotent_replay: true });
+      }
+      if (expectedVersion !== null && node.version !== expectedVersion) {
+        fail(409, `version conflict for ${node.node_id}: expected v${expectedVersion}, actual v${node.version}`);
+      }
       /* reopen mode: prune non-kept children and reopen node as OPEN leaf */
       for (const child of nodesFor(task)) {
         if (child.parent_node_id === node.node_id && !keep.includes(child.node_id) && child.status !== 'PRUNED') {
@@ -3670,7 +3707,9 @@ function callTool(ctx, me, tool, args) {
       node.claimed_by = null;
       node.lease_expires_at = null;
       node.leaf_check = 'UNVERIFIED';
-      return toolResult({ node_id: node.node_id, status: node.status, version: node.version, children: [], kept_children: keep });
+      const result = { node_id: node.node_id, status: node.status, version: node.version, children: [], kept_children: keep };
+      if (opKey) STATE.replanOps.set(opKey, { expectedVersion, result });
+      return toolResult(result);
     }
     default:
       return rpcError(-32602, `Unknown tool: ${tool.name}`);
