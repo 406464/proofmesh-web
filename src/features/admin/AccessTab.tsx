@@ -373,15 +373,20 @@ export function AccessTab() {
                     : '暂无成员令牌'
               }
             />
-            {historyTokens.length > 0 ? (
-              <details
-                className="admin-details"
-                open={activeTokens.length === 0}
-              >
-                <summary>
-                  <span>历史 / 已失效令牌（过期、吊销或停用）</span>
-                  <span className="card-meta">{historyTokens.length} 条</span>
-                </summary>
+            <details
+              className="admin-details"
+              data-empty={historyTokens.length === 0 ? 'true' : undefined}
+              open={activeTokens.length === 0 && historyTokens.length > 0}
+            >
+              <summary>
+                <span>历史 / 已失效令牌（过期、吊销或停用）</span>
+                <span className="card-meta">{historyTokens.length} 条</span>
+              </summary>
+              {historyTokens.length === 0 ? (
+                <p className="muted" style={{ padding: '12px 16px', margin: 0 }}>
+                  暂无过期、已吊销或已失效的历史令牌记录。
+                </p>
+              ) : (
                 <DataTable
                   rows={historyTokens}
                   filterKey={filterKey}
@@ -390,8 +395,8 @@ export function AccessTab() {
                   label="历史成员令牌列表"
                   pageSize={10}
                 />
-              </details>
-            ) : null}
+              )}
+            </details>
           </>
         )}
       </section>

@@ -243,18 +243,24 @@ export function TasksTab({
             empty={statusFilter === 'ALL' ? '暂无任务' : '当前筛选状态下暂无任务'}
             toolbar={
               <div className="filter-pills" role="group" aria-label="按状态筛选任务">
-                {STATUS_FILTERS.map((filter) => (
-                  <button
-                    key={filter.id}
-                    type="button"
-                    className="filter-pill"
-                    aria-pressed={statusFilter === filter.id}
-                    onClick={() => setStatusFilter(filter.id)}
-                  >
-                    <span>{filter.label}</span>
-                    <span className="filter-pill-count">{formatInteger(filterCounts[filter.id])}</span>
-                  </button>
-                ))}
+                {STATUS_FILTERS.map((filter) => {
+                  const count = filterCounts[filter.id];
+                  const isEmpty = filter.id !== 'ALL' && count === 0 && statusFilter !== filter.id;
+                  return (
+                    <button
+                      key={filter.id}
+                      type="button"
+                      className="filter-pill"
+                      data-empty={isEmpty ? 'true' : undefined}
+                      title={isEmpty ? `当前暂无「${filter.label}」任务` : undefined}
+                      aria-pressed={statusFilter === filter.id}
+                      onClick={() => setStatusFilter(filter.id)}
+                    >
+                      <span>{filter.label}</span>
+                      <span className="filter-pill-count">{formatInteger(count)}</span>
+                    </button>
+                  );
+                })}
               </div>
             }
           />

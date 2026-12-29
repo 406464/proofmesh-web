@@ -188,7 +188,23 @@ export function mergeWorkers(
       hardware: w.hardware,
     });
   }
-  return [...byId.values()];
+  return [...byId.values()]
+    .map((worker, index) => ({ worker, index }))
+    .sort((a, b) => {
+      const onlineDelta = Number(isWorkerOnline(b.worker)) - Number(isWorkerOnline(a.worker));
+      if (onlineDelta !== 0) return onlineDelta;
+      const quarantinedDelta = Number(Boolean(a.worker.quarantined)) - Number(Boolean(b.worker.quarantined));
+      if (quarantinedDelta !== 0) return quarantinedDelta;
+      const aCompleted = typeof a.worker.jobs_completed === 'number' && Number.isFinite(a.worker.jobs_completed)
+        ? a.worker.jobs_completed
+        : -1;
+      const bCompleted = typeof b.worker.jobs_completed === 'number' && Number.isFinite(b.worker.jobs_completed)
+        ? b.worker.jobs_completed
+        : -1;
+      if (bCompleted !== aCompleted) return bCompleted - aCompleted;
+      return a.index - b.index;
+    })
+    .map(({ worker }) => worker);
 }
 
 export interface VerifiersTabProps {
@@ -429,7 +445,7 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
               }
               loading={verifiersQuery.loading && !verifiersQuery.data && workers.length === 0}
               empty={workers.length === 0 ? EMPTY_VERIFIER_POOL_HINT : undefined}
-              pageSize={20}
+              pageSize={10}
             />
           )}
         </div>
