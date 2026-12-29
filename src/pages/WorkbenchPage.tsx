@@ -97,13 +97,13 @@ export function WorkbenchPage() {
   const navigate = useNavigate();
   const session = useSessionAccess();
 
-  const showVerification = hasVerifierPool(session.bootstrap);
   const hasMcp = hasMcpCapability(session.bootstrap);
+  const showDraft = hasVerifierPool(session.bootstrap) || (hasMcp && session.bootstrap.remote_verifier === true);
   const selectedTab = parseWorkbenchTab(searchParams.get('tab'));
   const { verifierOnly, canCreateTask } = session;
   const canLoadWorkbench =
     session.bootstrapReady && session.canOpenWorkbench && session.rolesReady && !verifierOnly;
-  const canVerifyDraft = showVerification && hasMcp && session.connected && session.rolesReady && !verifierOnly;
+  const canVerifyDraft = showDraft && hasMcp && session.connected && session.rolesReady && !verifierOnly;
 
   const [createOpen, setCreateOpen] = useState(false);
   const editorKey = JSON.stringify([taskId, session.memberId, session.authEpoch]);
@@ -116,7 +116,7 @@ export function WorkbenchPage() {
       return next;
     }, { replace });
   }, [setSearchParams]);
-  const hiddenTab = selectedTab === 'draft' && !showVerification;
+  const hiddenTab = selectedTab === 'draft' && !showDraft;
   const activeTab = hiddenTab ? 'tree' : selectedTab;
   useEffect(() => {
     setVisitedTabs(new Set());
@@ -134,6 +134,9 @@ export function WorkbenchPage() {
   } = useWorkbenchReads(taskId, canLoadWorkbench, needsNodes);
   const tasks: TaskListItem[] = tasksQuery.data ?? [];
   const task = taskQuery.data?.task_id === taskId ? taskQuery.data : null;
+  // Anchor the Host clock when the task arrives, even if the draft tab opens much later.
+  const serverTime = task?.server_time;
+  const clockOffsetMs = useMemo(() => serverTime == null ? 0 : serverTime * 1000 - Date.now(), [serverTime]);
   const policySaveSequenceRef = useRef(0);
   const latestPolicySaveRef = useRef<PolicySaveToken | null>(null);
 
@@ -275,7 +278,7 @@ export function WorkbenchPage() {
     { id: 'proposals', label: '提案与策略', count: pendingProposals?.length },
     { id: 'verifications', label: '任务贡献' },
   ];
-  if (showVerification) subTabs.push({ id: 'draft', label: '草稿验证' });
+  if (showDraft) subTabs.push({ id: 'draft', label: '草稿验证' });
 
   /* Wait for bootstrap before showing auth gate to avoid flashing (#66). */
   if (!session.bootstrapReady) {
@@ -453,10 +456,11 @@ export function WorkbenchPage() {
                       </ErrorBoundary>
                     </div>
                   )}
-                  {showVerification && (activeTab === 'draft' || visitedTabs.has('draft')) && (
+                  {showDraft && (activeTab === 'draft' || visitedTabs.has('draft')) && (
                     <div hidden={activeTab !== 'draft'}>
                       <ErrorBoundary key={editorKey} label="草稿验证">
                         <DraftVerifyTab
+                          clockOffsetMs={clockOffsetMs}
                           task={task}
                           initialNodeId={selectedNodeId}
                           onNodeChange={selectNode}

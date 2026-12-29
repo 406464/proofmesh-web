@@ -132,6 +132,7 @@ function makeDeepNodes(): NodeRow[] {
       difficulty: 'chore',
       claimed_by: 'bob:prover-1-5e1f0c2a',
       lease_epoch: 7,
+      draft_lease_matches: true,
       lease_expires_at: Math.floor(Date.now() / 1000) + 1200,
       model_id: 'kimi-k3.1-pro',
       harness: 'codex',
@@ -2329,7 +2330,85 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(calls.some((call) => call.path.endsWith('/verifications'))).toBe(false);
   });
 
-  it('checks a pending Host job by ID without enqueueing the draft twice (canonical submit_proof mode=draft)', async () => {
+  function draftRoutes(extra: Record<string, MockRoute>) {
+    const task = makeDeepTaskDetail();
+    const leased = task.nodes!.find(node => node.status === 'LEASED')!;
+    leased.claimed_by = 'bob';
+    delete leased.draft_lease_matches;
+    return authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+      ...extra,
+    });
+  }
+
+  it('keeps the editor available but refuses an unmatched agent lease on MCP-only remote hosts', async () => {
+    writeStoredToken('tok-prover');
+    const task = makeDeepTaskDetail();
+    delete task.nodes!.find(node => node.status === 'LEASED')!.draft_lease_matches;
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'mcp'], remote_verifier: true } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft');
+    const select = await screen.findByLabelText(/目标节点/);
+    fireEvent.change(select, { target: { value: 'deep-8-alt' } });
+    expect(screen.getByText(/租约属于其他成员或代理/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    expect(screen.getByRole('button', { name: '提交草稿验证' })).toBeDisabled();
+    expect(calls.some(c => c.path === '/mcp')).toBe(false);
+  });
+
+  it.each([
+    ['bob', false, 1200, /租约属于其他成员或代理/],
+    ['bob:prover-1', true, -1, /租约已到期/],
+  ] as const)('blocks a lease for %s when match=%s and remaining seconds=%i', async (claimed_by, draft_lease_matches, seconds, hint) => {
+    writeStoredToken('tok-prover');
+    const task = makeDeepTaskDetail();
+    Object.assign(task.nodes!.find(node => node.status === 'LEASED')!, {
+      claimed_by, draft_lease_matches, lease_expires_at: task.server_time! + seconds,
+    });
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft&node=deep-8-alt');
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(screen.getByRole('button', { name: '提交草稿验证' })).toBeDisabled();
+    expect(calls.some(c => c.path === '/mcp')).toBe(false);
+  });
+
+  it('allows job lookup after lease expiry and displays the Lean digest when diagnostics are absent', async () => {
+    writeStoredToken('tok-prover');
+    const task = makeDeepTaskDetail();
+    const leased = task.nodes!.find(node => node.status === 'LEASED')!;
+    leased.lease_expires_at = task.server_time! - 1;
+    const job = { job_id: 'prior_job', result: { ok: false, lean_error_digest: 'unsolved goals' } };
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+      'POST /mcp': { body: { result: { structuredContent: job } } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft&node=deep-8-alt');
+    fireEvent.change(await screen.findByLabelText('查询已有作业 ID'), { target: { value: job.job_id } });
+    expect(screen.getByRole('button', { name: '提交草稿验证' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '查询作业' }));
+    expect(await screen.findByText('unsolved goals')).toBeVisible();
+    expect(calls.filter(c => c.path === '/mcp').map(c => c.body)).toMatchObject([
+      { params: { name: 'get_verification_job', arguments: { job_id: job.job_id } } },
+    ]);
+  });
+
+  it('shows the native compiler error once when both error fields carry it', async () => {
+    writeStoredToken('tok-prover');
+    const diagnostic = 'proof.lean:8:4: error: type mismatch';
+    const job = { status: 'DONE', result: { ok: false, execution_class: 'PROOF_REJECTED', errors: [diagnostic], diagnostic } };
+    mockHost(draftRoutes({ 'POST /mcp': { body: { result: { structuredContent: job } } } }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft');
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
+    expect(await screen.findByText(diagnostic)).toBeVisible();
+  });
+
+  it('submits for a Host-matched agent distinct from the member and checks a pending job without re-enqueueing', async () => {
     writeStoredToken('tok-prover');
     const requests: Array<{ name: string; arguments: Record<string, unknown> }> = [];
     mockHost(authRoutes('prover', {
@@ -2415,7 +2494,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
   it('routes a late submission response back to its original draft without interrupting the new editor', async () => {
     writeStoredToken('tok-prover');
     const task = makeDeepTaskDetail();
-    Object.assign(task.nodes!.find((item) => item.node_id === 'deep-8')!, { status: 'LEASED', claimed_by: 'bob' });
+    Object.assign(task.nodes!.find((item) => item.node_id === 'deep-8')!, { status: 'LEASED', claimed_by: 'bob', lease_expires_at: Math.floor(Date.now() / 1000) + 1200 });
     const { fetchMock } = mockHost(authRoutes('prover', {
       'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
       'POST /mcp': { body: { result: { structuredContent: { ok: false } } } },
@@ -2488,7 +2567,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
   it('submits draft Lean code via canonical MCP submit_proof(mode: draft) and renders diagnostics', async () => {
     writeStoredToken('tok-prover');
     const { calls } = mockHost(
-      authRoutes('prover', {
+      draftRoutes({
         'POST /mcp': (init) => {
           const parsed = JSON.parse(String(init?.body ?? '{}')) as { params?: { arguments?: { proof_body?: string } } };
           const code = parsed.params?.arguments?.proof_body ?? '';
@@ -2542,7 +2621,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     'volunteer draft verifier submit failed with HTTP 503',
   ])('shows an external-service wait state for %s', async (message) => {
     writeStoredToken('tok-prover');
-    mockHost(authRoutes('prover', {
+    mockHost(draftRoutes({
       'POST /mcp': { body: { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: message }] } } },
     }));
     renderWorkbench('/workbench/L-deep-tree-069');
@@ -2559,7 +2638,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     [503, 'host_maintenance', false],
   ] as const)('distinguishes a gateway outage from explicit Host errors (%d %s)', async (status, error, waiting) => {
     writeStoredToken('tok-prover');
-    mockHost(authRoutes('prover', { 'POST /mcp': { status, body: { error } } }));
+    mockHost(draftRoutes({ 'POST /mcp': { status, body: { error } } }));
     renderWorkbench('/workbench/L-deep-tree-069');
     fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
     fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
@@ -2588,7 +2667,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
   ] as const)('matches the panel and toast for draft result %j', async (fields, label) => {
     writeStoredToken('tok-prover');
     const job = { status: 'completed', pending: false, result: { ok: false, ...fields } };
-    mockHost(authRoutes('prover', {
+    mockHost(draftRoutes({
       'POST /mcp': { body: { result: { structuredContent: job } } },
     }));
     renderWorkbench('/workbench/L-deep-tree-069');
