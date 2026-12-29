@@ -163,7 +163,14 @@ export function NodeInspector({
   const [replanOpen, setReplanOpen] = useState(false);
   const [reviewingCe, setReviewingCe] = useState<CountCounterexample | null>(null);
   const [viewingCe, setViewingCe] = useState<CountCounterexample | null>(null);
+  const [statementOpen, setStatementOpen] = useState(false);
+  const [verifiedOpen, setVerifiedOpen] = useState(false);
   const [releasing, setReleasing] = useState(false);
+
+  useEffect(() => {
+    setStatementOpen(false);
+    setVerifiedOpen(false);
+  }, [selected?.node_id]);
 
   const [clockOffsetMs, setClockOffsetMs] = useState(() =>
     typeof serverTime === 'number' && Number.isFinite(serverTime)
@@ -562,47 +569,68 @@ export function NodeInspector({
           <p className="hint">仅任务负责 Planner、协作者或管理员可执行节点管理操作。</p>
         ) : null}
 
-        {/* Frozen statement */}
+        {/* Frozen statement — collapsed by default; expand or download on demand */}
         <section className="wb-section" aria-label="节点命题">
+          <div className="wb-section-bar">
+            <h3>冻结命题</h3>
+            {!(bootstrap.task_tree_pages === true && !current) && node.statement ? (
+              <button
+                type="button"
+                className="button button-small button-quiet"
+                onClick={() => downloadLeanFile(`${node.node_id}-statement.lean`, node.statement!)}
+              >
+                下载命题 (.lean)
+              </button>
+            ) : null}
+          </div>
           {bootstrap.task_tree_pages === true && !current ? (
             <p className="hint">{detail.error ? '未读取完整命题' : '正在读取完整命题…'}</p>
           ) : (
-            <LeanCode
-              code={node.statement || ''}
-              title={`${node.node_id} · 冻结命题`}
-              maxHeight={260}
-              expandable
-              onDownload={node.statement ? () => downloadLeanFile(`${node.node_id}-statement.lean`, node.statement!) : undefined}
-              downloadLabel="下载命题 (.lean)"
-            />
+            <details
+              key={`stmt:${node.node_id}`}
+              className="wb-disclosure"
+              onToggle={(event) => setStatementOpen(event.currentTarget.open)}
+            >
+              <summary>查看完整冻结命题</summary>
+              {statementOpen ? (
+                <div style={{ marginTop: 10 }}>
+                  <LeanCode
+                    code={node.statement || ''}
+                    title={`${node.node_id} · 冻结命题`}
+                    maxHeight={320}
+                    expandable
+                  />
+                </div>
+              ) : null}
+            </details>
           )}
         </section>
 
         {verified && (fragment ? (
           <section className="wb-section" aria-label="已验证证明代码">
-            <details className="wb-disclosure">
-              <summary>查看已验证证明代码</summary>
-              <div className="stack" data-gap="sm" style={{ marginTop: 10 }}>
-                <LeanCode
-                  code={fragment}
-                  title="已验证证明片段"
-                  maxHeight={280}
-                  expandable
-                  onDownload={() => downloadLeanFile(`${node.node_id}.lean`, fragment)}
-                  downloadLabel="下载证明片段 (.lean)"
-                />
-                <p className="hint">按顺序导出已保存的导入、辅助引理和证明体；片段依赖任务上下文，不能代替合并证明。</p>
-              </div>
-            </details>
-            <div>
+            <div className="wb-section-bar">
+              <h3>已验证证明代码</h3>
               <button
                 type="button"
-                className="button button-small"
+                className="button button-small button-quiet"
                 onClick={() => downloadLeanFile(`${node.node_id}.lean`, fragment)}
               >
                 下载证明片段 (.lean)
               </button>
             </div>
+            <details
+              key={`verified:${node.node_id}`}
+              className="wb-disclosure"
+              onToggle={(event) => setVerifiedOpen(event.currentTarget.open)}
+            >
+              <summary>查看已验证证明代码</summary>
+              {verifiedOpen ? (
+                <div className="stack" data-gap="sm" style={{ marginTop: 10 }}>
+                  <LeanCode code={fragment} title="已验证证明片段" maxHeight={280} expandable />
+                  <p className="hint">按顺序导出已保存的导入、辅助引理和证明体；片段依赖任务上下文，不能代替合并证明。</p>
+                </div>
+              ) : null}
+            </details>
           </section>
         ) : <p className="hint">此节点未保存证明体。</p>)}
 

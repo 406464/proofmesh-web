@@ -370,10 +370,12 @@ export function hasFailureHistory(node: NodeRow): boolean | null {
   return Boolean(cache?.length || counterexamples?.length);
 }
 
+const PURE_DELIMITER_LINE = /^[()[\]{}:;,.\-|/\\\s]+$/;
+
 function cleanPreviewLine(raw: string): string {
   let text = raw.trim();
   if (!text) return '';
-  // Remove trailing proof-starter boilerplate (`:= by`, `:= by sorry`, `:= sorry`, standalone `by`).
+  // Remove standalone or trailing proof-starter boilerplate (`:= by`, `:= by sorry`, `:= sorry`, `by`, `sorry`).
   text = text
     .replace(/\s*:=\s*(?:by(?:\s+sorry)?|sorry)\s*$/i, '')
     .replace(/^(?::=\s*)?(?:by(?:\s+sorry)?|sorry)\s*$/i, '')
@@ -384,14 +386,19 @@ function cleanPreviewLine(raw: string): string {
     prev = text;
     text = text.replace(/\(\s*\)|\{\s*\}|\[\s*\]/g, '');
   } while (text !== prev);
-  return text
+  // Strip a dangling line-ending opener when arguments wrap to the next line.
+  text = text
+    .replace(/\s+[([{]\s*$/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+  if (!text || PURE_DELIMITER_LINE.test(text)) return '';
+  return text;
 }
 
 export function statementFirstLine(statement: string): string {
   const rawLines = statement.split('\n').map((part) => part.trim()).filter(Boolean);
   if (rawLines.length === 0) return '';
-  const cleaned = rawLines.map(cleanPreviewLine).find(Boolean) ?? rawLines[0];
+  const cleaned = rawLines.map(cleanPreviewLine).find(Boolean) ?? '';
+  if (!cleaned) return '';
   return cleaned.length > 92 ? `${cleaned.slice(0, 91)}…` : cleaned;
 }

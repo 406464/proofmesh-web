@@ -91,6 +91,16 @@ afterEach(() => {
   localStorage.clear();
 });
 
+async function expandFullStatement(nodeId: string) {
+  const aside = await screen.findByRole('complementary', { name: `节点详检 ${nodeId}` });
+  const summary = await within(aside).findByText('查看完整冻结命题');
+  const details = summary.closest('details')!;
+  if (!details.open) fireEvent.click(summary);
+  const region = await within(aside).findByRole('region', { name: new RegExp(`${nodeId} · 冻结命题`) });
+  expect(region).toHaveTextContent(`Full ${nodeId}`);
+  return region;
+}
+
 describe('paged proof tree on the workbench route', () => {
   it('reads exactly one page without row details, uses global counts, and defers context, directory and merged source', async () => {
     const { taskReads } = open({
@@ -245,7 +255,7 @@ describe('paged proof tree on the workbench route', () => {
       [`${nodes}/parent`]: detail(parent),
       [branch('parent')]: page([target]),
     }, '?node=deep');
-    await screen.findByText('Full deep');
+    await expandFullStatement('deep');
     const inspector = within(screen.getByRole('complementary', { name: '节点详检 deep' }));
     expect(inspector.getByText('L≥2')).toBeVisible();
     expect(taskReads().filter((s) => s.includes('/path'))).toEqual([path('deep')]);
@@ -254,7 +264,7 @@ describe('paged proof tree on the workbench route', () => {
     await screen.findByText('L3');
     expect(taskReads().filter((s) => s.includes('/path'))).toEqual([path('deep'), path('high')]);
     fireEvent.click(inspector.getByRole('button', { name: 'parent' }));
-    await screen.findByText('Full parent');
+    await expandFullStatement('parent');
     expect(router.state.location.search).toBe('?node=parent');
     const list = screen.getByRole('region', { name: '证明树列表' });
     fireEvent.scroll(list, { target: { scrollTop: 120 } });
@@ -262,9 +272,9 @@ describe('paged proof tree on the workbench route', () => {
     await screen.findByText('Preview deep');
     expect(list.scrollTop).toBe(0);
     fireEvent.click(screen.getByText('Preview deep'));
-    await screen.findByText('Full deep');
+    await expandFullStatement('deep');
     fireEvent.click(screen.getByRole('button', { name: 'dep' }));
-    await screen.findByText('Full dep');
+    await expandFullStatement('dep');
     expect(router.state.location.search).toBe('?node=dep');
     fireEvent.click(screen.getByRole('button', { name: '返回根节点' }));
     expect(list.scrollTop).toBe(120);
@@ -295,7 +305,7 @@ describe('paged proof tree on the workbench route', () => {
     await act(async () => delayed.resolve(page([row('obsolete', 'root')]).body));
     expect(screen.queryByText('obsolete')).toBeNull();
     fireEvent.click(screen.getByText('Preview unseen'));
-    await screen.findByText('Full unseen');
+    await expandFullStatement('unseen');
     fireEvent.click(pager('', '下一页'));
     await screen.findByText('second');
     expect(screen.getByText('Full unseen')).toBeVisible();
@@ -419,7 +429,7 @@ describe('paged proof tree on the workbench route', () => {
     expect(lookup).toHaveBeenCalledTimes(1);
     changed = true;
     fireEvent.click(pager('root', '下一页'));
-    await screen.findByText('Full kept');
+    await expandFullStatement('kept');
     expect(lookup.mock.calls[0][3]?.aborted).toBe(true);
     await act(async () => {
       if (outcome === 'resolve') delayed.resolve(segment([row('kept', 'left'), left, root]).body);
@@ -451,7 +461,7 @@ describe('paged proof tree on the workbench route', () => {
     expect(request.mock.calls[0][1]).toBe(taskId);
     expect(lookup.mock.calls[0][1]).toBe(taskId);
     await act(async () => { await router.navigate('/workbench/' + other + '?node=right'); });
-    await screen.findByText('Full right');
+    await expandFullStatement('right');
     await act(async () => {
       delayedPage.resolve(page([left], 'old').body);
       delayedPath.reject(new ApiError('missing', { status: 404, path: path('right') }));
@@ -477,7 +487,7 @@ describe('paged proof tree on the workbench route', () => {
       [path('kept')]: segment([kept, right, root]),
       [`${nodes}/kept`]: detail(kept),
     }, '?node=kept');
-    await screen.findByText('Full kept');
+    await expandFullStatement('kept');
     toggle('right');
     toggle('left');
     await screen.findByText('Preview stale');
@@ -486,7 +496,7 @@ describe('paged proof tree on the workbench route', () => {
     replanned = true;
     fireEvent.click(pager('left', '下一页'));
     await screen.findByText('全题 8,663 节点');
-    await screen.findByText('Full kept');
+    await expandFullStatement('kept');
     expect(await screen.findByText('Preview kept')).toBeVisible();
     expect(screen.queryByRole('button', { name: '展开 left 的子节点' })).toBeNull();
     expect(screen.queryByRole('button', { name: '折叠 left 的子节点' })).toBeNull();
@@ -523,7 +533,7 @@ describe('paged proof tree on the workbench route', () => {
       [`${nodes}/left`]: detail(left),
       [branch('left')]: () => pruned ? missing : page([row('to-prune', 'left')]),
     }, '?node=left');
-    await screen.findByText('Full left');
+    await expandFullStatement('left');
     await screen.findByText('right');
     fireEvent.click(screen.getByRole('button', { name: '浏览此分支' }));
     await screen.findByText('Preview to-prune');
@@ -545,17 +555,20 @@ describe('paged proof tree on the workbench route', () => {
       [path('off-page')]: segment([target, right, root]),
       [`${nodes}/off-page`]: detail(target),
     }, '?node=off-page');
-    expect(await screen.findByRole('region', { name: /off-page · 冻结命题/ })).toHaveTextContent('Full off-page');
+    await expandFullStatement('off-page');
+    expect(screen.getByRole('region', { name: /off-page · 冻结命题/ })).toHaveTextContent('Full off-page');
     expect(taskReads()).not.toContain(summary);
     fireEvent.click(screen.getByRole('tab', { name: '草稿验证' }));
     const editor = await screen.findByLabelText(/草稿 Lean 代码/);
     fireEvent.change(editor, { target: { value: 'unsaved test draft' } });
     expect(screen.getByLabelText(/目标节点/)).toHaveValue('off-page');
     fireEvent.click(screen.getByRole('tab', { name: /证明树/ }));
-    expect(await screen.findByRole('region', { name: /off-page · 冻结命题/ })).toHaveTextContent('Full off-page');
+    await expandFullStatement('off-page');
+    expect(screen.getByRole('region', { name: /off-page · 冻结命题/ })).toHaveTextContent('Full off-page');
     fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
     await waitFor(() => expect(taskReads().filter((p) => p === tree)).toHaveLength(2));
-    expect(await screen.findByRole('region', { name: /off-page · 冻结命题/ })).toHaveTextContent('Full off-page');
+    await expandFullStatement('off-page');
+    expect(screen.getByRole('region', { name: /off-page · 冻结命题/ })).toHaveTextContent('Full off-page');
     expect(taskReads().filter((p) => p === summary)).toHaveLength(1);
     fireEvent.click(screen.getByRole('tab', { name: '草稿验证' }));
     expect(await screen.findByLabelText(/草稿 Lean 代码/)).toHaveValue('unsaved test draft');
@@ -613,7 +626,7 @@ describe('paged proof tree on the workbench route', () => {
     expect(taskReads()).toEqual([tree, branch('root')]);
     expect(previews).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Preview right'));
-    await screen.findByText('Full right');
+    await expandFullStatement('right');
     expect(previews.mock.calls.map(([line]) => line)).toEqual(['Preview right']);
   });
 

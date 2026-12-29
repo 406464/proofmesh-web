@@ -3103,14 +3103,84 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(within(aside).queryByText(/签名索引未就绪/)).toBeNull();
   });
 
-  it('strips meaningless by/empty parens in tree previews and distinguishes hard/normal/chore in Chinese (#291)', () => {
+  it('strips meaningless by/empty parens/lone delimiters in tree previews and distinguishes hard/normal/chore in Chinese (#291)', () => {
     expect(treeUtils.statementFirstLine('theorem foo () (n : ℕ) : P n := by')).toBe('theorem foo (n : ℕ) : P n');
     expect(treeUtils.statementFirstLine('by\nlemma bar () {} [] : True := by sorry')).toBe('lemma bar : True');
     expect(treeUtils.statementFirstLine('lemma baz : True := by\n  trivial')).toBe('lemma baz : True');
+    // Original #291 screenshot regressions: pure `by`/`sorry` and lone `(` lines.
+    expect(treeUtils.statementFirstLine('by')).toBe('');
+    expect(treeUtils.statementFirstLine('  := by\n  sorry  ')).toBe('');
+    expect(treeUtils.statementFirstLine('()')).toBe('');
+    expect(treeUtils.statementFirstLine('(')).toBe('');
+    expect(treeUtils.statementFirstLine('(\n)')).toBe('');
+    expect(treeUtils.statementFirstLine('(\n  h : n ≥ 2\n) : P n := by')).toBe('h : n ≥ 2');
+    expect(treeUtils.statementFirstLine('theorem split_head (\n  n : ℕ\n) : True')).toBe('theorem split_head');
     expect(treeUtils.difficultyLabel('hard')).toBe('困难攻坚');
     expect(treeUtils.difficultyLabel('normal')).toBe('常规证明');
     expect(treeUtils.difficultyLabel('chore')).toBe('机械展开');
     expect(treeUtils.difficultyLabel('normal')).not.toBe(treeUtils.difficultyLabel('chore'));
+  });
+
+  it('omits tree preview row for boilerplate-only statements, collapses NodeInspector frozen statement by default, and renders one verified download button (#291 / #308 review)', async () => {
+    writeStoredToken('tok-admin');
+    const task = makeDeepTaskDetail();
+    task.nodes = [
+      {
+        ...task.nodes![0],
+        node_id: 'node-by-only',
+        parent_node_id: null,
+        status: 'OPEN',
+        statement: 'by',
+      },
+      {
+        ...task.nodes![0],
+        node_id: 'node-paren-line',
+        parent_node_id: 'node-by-only',
+        status: 'VERIFIED',
+        statement: '(\n  h : n ≥ 2\n) : P n := by',
+      },
+    ];
+    mockHost(authRoutes('admin', {
+      ...overviewRoutes(task),
+      'GET /api/tasks/L-deep-tree-069/nodes/node-by-only': {
+        body: {
+          ...task.nodes[0],
+          task_id: task.task_id,
+          imports: [],
+          planner_guidance: '',
+        },
+      },
+      'GET /api/tasks/L-deep-tree-069/nodes/node-paren-line': {
+        body: {
+          ...task.nodes[1],
+          task_id: task.task_id,
+          imports: ['Mathlib'],
+          planner_guidance: '',
+          verified_helpers: 'lemma helper_h : True := trivial',
+          verified_body: 'exact helper_h',
+        },
+      },
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=node-paren-line');
+    const byRow = (await screen.findByText('node-by-only', { selector: '.wb-node-id' })).closest('li')!;
+    expect(byRow.querySelector('.wb-tree-preview')).toBeNull();
+    const parenRow = screen.getByText('node-paren-line', { selector: '.wb-node-id' }).closest('li')!;
+    expect(parenRow.querySelector('.wb-tree-preview')).toHaveTextContent('h : n ≥ 2');
+
+    // NodeInspector collapses frozen statement by default (no 260px code box on load) and exposes download.
+    const inspector = await screen.findByLabelText('节点详检 node-paren-line');
+    expect(within(inspector).getByRole('button', { name: '下载命题 (.lean)' })).toBeInTheDocument();
+    expect(within(inspector).queryByRole('region', { name: /node-paren-line · 冻结命题/ })).toBeNull();
+    fireEvent.click(within(inspector).getByText('查看完整冻结命题'));
+    expect(await within(inspector).findByRole('region', { name: /node-paren-line · 冻结命题/ })).toHaveTextContent('h : n ≥ 2');
+
+    // Verified fragment keeps exactly ONE download button even after expanding code.
+    expect(await within(inspector).findAllByRole('button', { name: '下载证明片段 (.lean)' })).toHaveLength(1);
+    expect(within(inspector).queryByRole('region', { name: /已验证证明片段/ })).toBeNull();
+    fireEvent.click(within(inspector).getByText('查看已验证证明代码'));
+    expect(await within(inspector).findByRole('region', { name: /已验证证明片段/ })).toHaveTextContent('exact helper_h');
+    expect(within(inspector).getAllByRole('button', { name: '下载证明片段 (.lean)' })).toHaveLength(1);
   });
 
   it('renders single-copy attribution with Markdown/preview toggle, summarizes long notes, and simplifies task scope label (#291)', async () => {
