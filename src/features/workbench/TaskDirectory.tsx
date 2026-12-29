@@ -139,7 +139,7 @@ export function TaskDirectory({
     });
   }, [tasks, query, status, attentionOnly, leasedOnly, order]);
 
-  const pager = usePagination(filtered.length, 20);
+  const pager = usePagination(filtered.length, 10);
   const visible = filtered.slice(pager.start, pager.end);
   const isFiltered = query.trim().length > 0 || status !== 'ALL' || attentionOnly || leasedOnly;
 
@@ -199,13 +199,16 @@ export function TaskDirectory({
           <div className="wb-filter-groups">
             <div className="wb-pills" role="group" aria-label="按任务状态筛选">
               {STATUS_PILLS.map((pill) => {
-                if (pill.id !== 'ALL' && statusCounts[pill.id] === 0 && status !== pill.id) return null;
+                const count = statusCounts[pill.id];
                 const active = status === pill.id;
+                const isEmpty = pill.id !== 'ALL' && count === 0 && !active;
                 return (
                   <button
                     key={pill.id}
                     type="button"
                     className="wb-pill"
+                    data-empty={isEmpty ? 'true' : undefined}
+                    title={isEmpty ? `当前暂无「${pill.label}」任务` : undefined}
                     aria-pressed={active}
                     onClick={() => {
                       setFilter({ status: pill.id });
@@ -213,7 +216,7 @@ export function TaskDirectory({
                     }}
                   >
                     <span>{pill.label}</span>
-                    <span className="wb-pill-count">{formatInteger(statusCounts[pill.id])}</span>
+                    <span className="wb-pill-count">{formatInteger(count)}</span>
                   </button>
                 );
               })}
@@ -221,6 +224,8 @@ export function TaskDirectory({
             <button
               type="button"
               className="wb-pill wb-pill-attention"
+              data-empty={attentionCount === 0 && !attentionOnly ? 'true' : undefined}
+              title={attentionCount === 0 ? '当前暂无需要关注的任务（待重规划、待审提案或已暂停）' : undefined}
               aria-pressed={attentionOnly}
               onClick={() => {
                 setFilter({ attention: !attentionOnly });
@@ -366,7 +371,7 @@ export function TaskDirectory({
               );
             })}
           </ul>
-          {filtered.length > pager.pageSize ? (
+          {filtered.length > 0 ? (
             <Pager
               page={pager.page}
               pageCount={pager.pageCount}

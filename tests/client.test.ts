@@ -310,9 +310,47 @@ describe('ApiClient', () => {
 });
 
 describe('error helpers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('never returns undefined messages', () => {
     expect(errorMessage(new Error('boom'))).toBe('boom');
     expect(errorMessage('text')).toBe('text');
     expect(errorMessage(undefined)).toBe('操作失败，请重试');
+  });
+
+  it('parses Retry-After header (seconds and HTTP-date) and JSON body fallback on HTTP 429 (#291)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T00:10:00Z'));
+
+    const httpDate = new Date('2026-12-30T00:10:25Z').toUTCString();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(respond(429, { error: 'query rate limit exceeded' }, { 'Retry-After': '12' }))
+      .mockResolvedValueOnce(respond(429, { error: 'rate limited' }, { 'Retry-After': httpDate }))
+      .mockResolvedValueOnce(respond(429, { error: 'query rate limit exceeded', retry_after_seconds: 8 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = new ApiClient(() => 'tok', undefined, () => '');
+
+    const fromSeconds = (await api.get('/api/tasks').catch((e) => e)) as ApiError;
+    expect(fromSeconds).toBeInstanceOf(ApiError);
+    expect(fromSeconds.rateLimited).toBe(true);
+    expect(fromSeconds.retryAfterSeconds).toBe(12);
+    expect(fromSeconds.retryAfterAt).toBe(Date.now() + 12_000);
+    expect(errorMessage(fromSeconds)).toContain('12 秒后');
+
+    const fromDate = (await api.post('/mcp', {}).catch((e) => e)) as ApiError;
+    expect(fromDate.rateLimited).toBe(true);
+    expect(fromDate.retryAfterSeconds).toBe(25);
+    expect(errorMessage(fromDate)).toContain('25 秒后');
+
+    const fromBody = (await api.get('/api/tasks').catch((e) => e)) as ApiError;
+    expect(fromBody.retryAfterSeconds).toBe(8);
+    expect(errorMessage(fromBody)).toContain('8 秒后');
+
+    vi.advanceTimersByTime(9_000);
+    expect(errorMessage(fromBody)).toContain('现在可以重试');
   });
 });

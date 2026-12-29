@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ApiError, errorMessage } from '@/api/client';
 import { reads } from '@/api/endpoints';
 import type { TreeFilter, TreeRow, TreeScope } from '@/api/taskTree';
-import { useQuery } from '@/core/hooks';
+import { useQuery, useRetryCountdown } from '@/core/hooks';
 import { useSessionAccess } from '@/core/session';
 import { NodeInspector, type NodeInspectorProps } from './NodeInspector';
 import { ProofTreeRow } from './ProofTreeRow';
@@ -258,6 +258,8 @@ function NodePage({
   const { view, loading, error, retry, request } = useTreePage(
     tree.taskId, revision, scope, tree.memory.pages, () => tree.invalidate(parent, branch), branch,
   );
+  const rateLimit = useRetryCountdown(error);
+  const pagingDisabled = loading || rateLimit.blocked;
   useEffect(() => {
     if (!branch || !parent || !loading) return;
     tree.memory.activePages.set(branch, parent);
@@ -285,18 +287,20 @@ function NodePage({
         <span className="hint" role="status">
           {loading ? '加载中…' : view ? `第 ${history.length + 1} 页 · 本页 ${items.length} 条` : '读取失败'}
         </span>
-        <button type="button" className="button button-small button-quiet" disabled={loading || !history.length}
+        <button type="button" className="button button-small button-quiet" disabled={pagingDisabled || !history.length}
           onClick={() => request(history.slice(0, -1))}>上一页</button>
-        <button type="button" className="button button-small button-quiet" disabled={loading || !next}
+        <button type="button" className="button button-small button-quiet" disabled={pagingDisabled || !next}
           onClick={() => next && request([...history, next])}>下一页</button>
-        <button type="button" className="button button-small button-quiet" disabled={loading}
+        <button type="button" className="button button-small button-quiet" disabled={pagingDisabled}
           onClick={() => request(history, true)}>刷新</button>
       </div>
       {view?.reset && <p className="hint" role="status">分页位置已失效，已重新读取第一页。</p>}
       {error && (
         <div role="alert" className="notice">
           读取节点失败：{errorMessage(error)}
-          <button type="button" className="button button-small" onClick={retry}>重试</button>
+          <button type="button" className="button button-small" disabled={rateLimit.blocked} onClick={retry}>
+            {rateLimit.blocked ? `请等待 ${rateLimit.remainingSeconds} 秒后重试` : '重试'}
+          </button>
         </div>
       )}
       {view && !items.length && (

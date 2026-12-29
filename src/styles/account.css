@@ -224,6 +224,10 @@
   background: var(--well);
 }
 
+.account-work-group[data-empty='true'] {
+  opacity: 0.72;
+}
+
 .account-work-group-head {
   display: flex;
   align-items: baseline;
@@ -236,10 +240,13 @@
 .account-work-list {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   gap: 6px;
   margin: 0;
-  padding: 0;
+  padding: 0 4px 0 0;
   list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
 }
 
 .account-work-chip {

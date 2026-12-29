@@ -183,8 +183,8 @@ function JoinCard({ sectionRef }: { sectionRef: RefObject<HTMLElement | null> })
         </div>
       </div>
       <p className="hint card-foot">
-        {current.hint}安装器会先校验 client.pyz 的 SHA-256，再由向导完成 GitHub 设备授权，并按角色接入
-        Agent 客户端。
+        {current.hint} 复制上方命令并粘贴运行，按提示完成 GitHub 设备授权即可接入。{' '}
+        <Link to="/join">查看分步指引与 AI 代装提示词 →</Link>
       </p>
     </section>
   );

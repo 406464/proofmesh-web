@@ -568,17 +568,15 @@ function TaskHeroCard({ task }: { task: TaskDetail & { tree?: TreeOverview } }) 
   return (
     <section className="card wb-hero-card" aria-label="任务概览">
       <div className="stack" data-gap="sm">
+        <h1 className="wb-hero-title">{task.module_name}</h1>
         <div className="wb-hero-top">
-          <div className="stack" data-gap="sm">
-            <div className="cluster" style={{ gap: 8 }}>
-              <span className="wb-mono wb-task-id">{task.task_id}</span>
-              <CopyButton text={task.task_id} label="任务 ID" />
-              <Badge tone={status.tone}>{status.label}</Badge>
-              {task.catalogue_paused ? <Badge tone="pit">目录暂停</Badge> : null}
-              {dispatchOff ? <Badge tone="muted">已停派</Badge> : null}
-              <Badge tone="muted">优先级 {task.priority}</Badge>
-            </div>
-            <h1 className="wb-hero-title">{task.module_name}</h1>
+          <div className="cluster wb-hero-badges" style={{ gap: 8 }}>
+            <span className="wb-mono wb-task-id">{task.task_id}</span>
+            <CopyButton text={task.task_id} label="任务 ID" />
+            <Badge tone={status.tone}>{status.label}</Badge>
+            {task.catalogue_paused ? <Badge tone="pit">目录暂停</Badge> : null}
+            {dispatchOff ? <Badge tone="muted">已停派</Badge> : null}
+            <Badge tone="muted">优先级 {task.priority}</Badge>
           </div>
 
           <div className="wb-hero-progress">
