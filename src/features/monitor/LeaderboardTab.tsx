@@ -27,7 +27,12 @@ interface RankedMember extends CreditMember {
   proverState?: LiveProverState;
 }
 
-export function LeaderboardTab({ snapshot, active }: { snapshot: LiveSnapshot | null; active: boolean }) {
+export function LeaderboardTab({ snapshot, active, failed, retry }: {
+  snapshot: LiveSnapshot | null;
+  active: boolean;
+  failed: boolean;
+  retry: () => void;
+}) {
   const { client, authEpoch, bootstrap, bootstrapReady, canOpenWorkbench } = useSession();
   const canReadBoard = bootstrapReady && canOpenWorkbench;
   const githubUnbound = githubBindingState(bootstrap) === 'unbound';
@@ -438,6 +443,7 @@ export function LeaderboardTab({ snapshot, active }: { snapshot: LiveSnapshot | 
               label="贡献者排行榜"
               searchable
               searchPlaceholder="搜索成员…"
+              searchText={(row) => row.member}
               loading={leaderboardLoading}
               pageSize={10}
               filterKey={onlineFilterActive ? 'online' : 'all'}
@@ -471,7 +477,14 @@ export function LeaderboardTab({ snapshot, active }: { snapshot: LiveSnapshot | 
         )}
       </section>
 
-      {snapshot && (
+      {!snapshot ? (
+        failed ? (
+          <div className="card empty-state" role="alert">
+            <p>模型和客户端效率、近期活动读取失败。</p>
+            <button type="button" className="button button-small" onClick={retry}>重试读取模型与近期活动</button>
+          </div>
+        ) : <p role="status">正在读取模型和客户端效率、近期活动…</p>
+      ) : (
         <>
           {/* 3. Model & Harness efficiency */}
           <section className="card" aria-labelledby="model-efficiency-heading">

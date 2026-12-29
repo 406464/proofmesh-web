@@ -1,10 +1,10 @@
 /* Sub-tab 7: Draft Lean proof verification via canonical MCP `submit_proof(mode="draft")`. */
 
-import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
 import { commands, mcpToolResult } from '@/api/endpoints';
-import type { Json, TaskDetail } from '@/api/types';
+import type { Json, NodeRow, TaskDetail } from '@/api/types';
 import { Badge, LeanCode, useToast } from '@/components/ui';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { formatMillis } from '@/core/format';
@@ -82,39 +82,40 @@ function identifyJob(job: DraftJob, payload: JobIdentity): DraftJob {
 
 export interface DraftVerifyTabProps {
   task: TaskDetail;
+  clockOffsetMs: number;
   initialNodeId?: string | null;
   onNodeChange?: (nodeId: string) => void;
   onVerified?: () => void;
 }
 
-/** Matches bare member leases (`alice`) as well as CLI/Prover agent leases (`alice:codex`). */
-function isMemberOwnedLease(claimedBy: string | null | undefined, memberId: string | null): boolean {
-  if (!claimedBy || !memberId) return false;
-  return claimedBy === memberId || claimedBy.startsWith(`${memberId}:`);
+function leaseProblem(node: NodeRow | null, memberId: string | null, clockOffsetMs: number) {
+  if (!node) return '请选择目标证明节点';
+  if (node.status !== 'LEASED') return '请先通过客户端认领节点，再刷新工作台。';
+  if (!(node.draft_lease_matches ?? (memberId && node.claimed_by === memberId))) {
+    return '租约属于其他成员或代理，请使用认领节点的身份验证草稿。';
+  }
+  if (!node.lease_expires_at || node.lease_expires_at * 1000 <= Date.now() + clockOffsetMs) {
+    return '租约已到期或期限未知，请刷新工作台确认。';
+  }
+  return '';
 }
 
-export function DraftVerifyTab({ task, initialNodeId, onNodeChange, onVerified }: DraftVerifyTabProps) {
+export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChange, onVerified }: DraftVerifyTabProps) {
   const { client, connected, memberId, roles, rolesReady, bootstrap } = useSession();
   const toast = useToast();
   const nodes = task.nodes ?? [];
   const hasMcp = hasMcpCapability(bootstrap);
   const canVerify = connected && rolesReady && !isVerifierOnlyRoles(roles) && hasMcp;
 
-  const ownLeasedNodes = useMemo(
-    () => nodes.filter((node) => node.status === 'LEASED' && isMemberOwnedLease(node.claimed_by, memberId)),
-    [nodes, memberId],
-  );
-
   const nodeId = useMemo(() => {
     if (initialNodeId && nodes.some((node) => node.node_id === initialNodeId)) return initialNodeId;
-    if (ownLeasedNodes[0]) return ownLeasedNodes[0].node_id;
     return (
-      nodes.find((node) => node.status === 'OPEN' || node.status === 'LEASED' || node.status === 'NEEDS_REPLAN')
-        ?.node_id ??
+      nodes.find((node) => !leaseProblem(node, memberId, clockOffsetMs))?.node_id ??
+      nodes.find((node) => node.status === 'OPEN' && !node.dispatch_paused)?.node_id ??
       nodes[0]?.node_id ??
       ''
     );
-  }, [initialNodeId, nodes, ownLeasedNodes]);
+  }, [initialNodeId, nodes, memberId, clockOffsetMs]);
 
   const [draftByNode, setDraftByNode] = useState<Record<string, typeof emptyDraft>>({});
   const { proofBody, helpers, importsRaw, revision } = draftByNode[nodeId] ?? emptyDraft;
@@ -143,12 +144,18 @@ export function DraftVerifyTab({ task, initialNodeId, onNodeChange, onVerified }
     [nodes, nodeId],
   );
 
-  const selectedNodeOwnedLease = Boolean(
-    selectedNode
-    && selectedNode.status === 'LEASED'
-    && isMemberOwnedLease(selectedNode.claimed_by, memberId),
-  );
-  const leaseAgentId = selectedNodeOwnedLease ? selectedNode?.claimed_by ?? null : null;
+  // Re-render when this lease expires, without polling or changing the draft target.
+  const [, setExpiredAt] = useState(0);
+  const expiry = selectedNode?.lease_expires_at;
+  useEffect(() => {
+    if (!expiry) return;
+    const delay = expiry * 1000 - Date.now() - clockOffsetMs;
+    if (delay <= 0 || delay > 2147483647) return;
+    const timer = window.setTimeout(() => setExpiredAt(expiry), delay);
+    return () => window.clearTimeout(timer);
+  }, [expiry, clockOffsetMs]);
+  const unavailable = leaseProblem(selectedNode, memberId, clockOffsetMs);
+  const leaseAgentId = selectedNode?.claimed_by ?? null;
   const leaseEpoch = selectedNode && 'lease_epoch' in selectedNode && typeof selectedNode.lease_epoch === 'number'
     ? selectedNode.lease_epoch : undefined;
   // Older task summaries omit lease_epoch. Invalidate conservatively on a
@@ -208,12 +215,9 @@ export function DraftVerifyTab({ task, initialNodeId, onNodeChange, onVerified }
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canVerify || busy || claiming || pendingJob) return;
-    if (!nodeId) {
-      setError('请选择目标证明节点');
-      return;
-    }
-    if (!selectedNodeOwnedLease) {
-      setError('草稿验证要求当前账号持有该节点的活跃租约，请先认领节点或选择自己已认领的节点');
+    const problem = leaseProblem(selectedNode, memberId, clockOffsetMs);
+    if (problem) {
+      setError(problem);
       return;
     }
     if (!proofBody.trim()) {
@@ -348,7 +352,7 @@ export function DraftVerifyTab({ task, initialNodeId, onNodeChange, onVerified }
                   onChange={(event) => onNodeChange?.(event.target.value)}
                 >
                   {nodes.map((node) => {
-                    const owned = node.status === 'LEASED' && isMemberOwnedLease(node.claimed_by, memberId);
+                    const owned = !leaseProblem(node, memberId, clockOffsetMs);
                     const leaseTag = owned
                       ? ` · 本人租约 (${node.claimed_by})`
                       : node.status === 'LEASED' && node.claimed_by
@@ -361,7 +365,7 @@ export function DraftVerifyTab({ task, initialNodeId, onNodeChange, onVerified }
                     );
                   })}
                 </select>
-                {selectedNodeOwnedLease && leaseAgentId ? (
+                {!unavailable && leaseAgentId ? (
                   <div className="cluster" style={{ marginTop: 6 }}>
                     <Badge tone="skin">使用租约 {leaseAgentId}</Badge>
                   </div>
@@ -373,7 +377,7 @@ export function DraftVerifyTab({ task, initialNodeId, onNodeChange, onVerified }
                           ? '该节点已暂停派发，当前无法认领或提交草稿验证。'
                           : '草稿验证需要先持有节点租约。'
                         : selectedNode.status === 'LEASED'
-                          ? `当前由 ${selectedNode.claimed_by ?? '其他成员'} 持有租约，仅租约持有者可运行草稿验证。`
+                          ? unavailable
                           : `当前节点状态为 ${selectedNode.status}，无法直接运行草稿验证。`}
                     </span>
                     {canClaimSelected ? (
@@ -481,7 +485,7 @@ export function DraftVerifyTab({ task, initialNodeId, onNodeChange, onVerified }
                 <button
                   type="submit"
                   className="button button-small button-primary"
-                  disabled={busy || claiming || !selectedNodeOwnedLease}
+                  disabled={busy || claiming || Boolean(unavailable)}
                 >
                   {busy ? '请求中…' : '提交草稿验证'}
                 </button>
@@ -573,9 +577,14 @@ function DraftResultPanel({ result, historical }: { result: DraftVerifyResult | 
 
   const verdict = draftVerdict(result);
   const diagnostics = Array.isArray(result.diagnostics) ? result.diagnostics : [];
-  const rawOutput = [result.error, result.stderr, result.stdout, result.output]
+  const errors = Array.isArray(result.errors) ? result.errors : [];
+  const messages = [result.error, result.stderr, result.stdout, result.output, ...errors, result.diagnostic]
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
-    .join('\n\n');
+    .filter((part) => !diagnostics.some((diag) => diag.message === part));
+  if (!messages.length && !diagnostics.length && typeof result.lean_error_digest === 'string') {
+    messages.push(result.lean_error_digest);
+  }
+  const rawOutput = [...new Set(messages)].join('\n\n');
 
   return (
     <section className="card stack" aria-label={label}>

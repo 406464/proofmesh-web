@@ -790,6 +790,12 @@ describe('Tab 3: Notices & settings (409 conflict, contract-only payloads)', () 
     const settingCard = screen.getByText('planner_can_create_tasks').closest('article')!;
     const toggle = within(settingCard).getByRole('switch');
     fireEvent.click(toggle);
+    fireEvent.change(screen.getByLabelText('公告正文'), { target: { value: '未发布的通知' } });
+    fireEvent.click(screen.getByRole('tab', { name: /GitHub 团队/ }));
+    expect(await screen.findByText(/2 项未保存/)).toBeVisible();
+    fireEvent.click(screen.getByRole('tab', { name: '公告与设置' }));
+    expect(screen.getByLabelText('公告正文')).toHaveValue('未发布的通知');
+    expect(toggle).not.toBeChecked();
     fireEvent.click(within(settingCard).getByRole('button', { name: '保存设置' }));
 
     await waitFor(() => {
@@ -2498,6 +2504,7 @@ describe('Tab 5: GitHub team management', () => {
 describe('Tab 6: Goldbach sync & catalogue', () => {
   it.each([
     ['generic non-Goldbach core+admin-control Host', ['health', 'runtime', 'live', 'tiers', 'notices', 'tasks', 'metrics', 'mcp', 'planner', 'admin-control']],
+    ['sync health without admin control', ['tasks', 'planner', 'sync-health']],
     ['missing capabilities manifest', undefined],
   ])('hides Goldbach tab and clamps ?tab=goldbach to overview on %s (X02 SEAM-04)', async (_label, capabilities) => {
     const { calls } = mockHost(

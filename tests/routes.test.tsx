@@ -156,12 +156,18 @@ describe('routes', () => {
       '监控',
       '工作台',
       '研究项目',
-      '公告',
       '接入',
+      '文档',
     ]);
+    const docsLink = within(nav).getByRole('link', { name: '文档' });
+    expect(docsLink.tagName).toBe('A');
+    expect(docsLink).toHaveAttribute('href', '/docs/');
+    expect(docsLink).not.toHaveAttribute('target');
+    expect(docsLink).not.toHaveAttribute('aria-current');
     expect(nav.querySelector('[aria-current="page"]')).toHaveTextContent('监控');
     expect(within(nav).queryByRole('link', { name: '管理' })).not.toBeInTheDocument();
-    expect(within(nav).getByRole('link', { name: '公告' })).toHaveAttribute('href', '/notices');
+    expect(within(nav).queryByRole('link', { name: '公告' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '公告' })).toHaveAttribute('href', '/notices');
     expect(screen.queryByRole('link', { name: '管理' })).not.toBeInTheDocument();
     await screen.findByText('2,251');
   });
@@ -193,7 +199,7 @@ describe('routes', () => {
     expect(document.activeElement).toBe(document.getElementById('content'));
   });
 
-  it('shows 管理 back in the original main-navigation position only for admins', async () => {
+  it('keeps the admin navigation free of retired bench routes even when the host advertises them', async () => {
     mockHost({
       'GET /api/web/bootstrap': {
         body: {
@@ -201,6 +207,7 @@ describe('routes', () => {
           github_username: 'ada_gh',
           github_bound: true,
           version: '3.0.0',
+          capabilities: ['admin-control', 'goldbach', 'patrol', 'parity-lab', 'projects'],
         },
       },
       '/api/health': { body: { ok: true, role: 'admin', roles: ['admin', 'planner'], member_id: 'ada' } },
@@ -221,16 +228,37 @@ describe('routes', () => {
     const nav = screen.getByRole('navigation', { name: '主导航' });
     const adminLink = await within(nav).findByRole('link', { name: '管理' });
     expect(adminLink).toHaveAttribute('href', '/admin');
-    expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      '首页',
-      '监控',
-      '工作台',
-      '研究项目',
-      '公告',
-      '接入',
-      '管理',
-    ]);
+    for (const link of within(nav).getAllByRole('link')) {
+      expect(new URL(link.getAttribute('href')!, document.baseURI).pathname).not.toMatch(/^\/(?:patrol|parity-lab)(?:\/|$)/);
+    }
     expect(adminLink).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('renders 文档 as a native same-tab anchor to /docs/ outside React Router SPA interception', async () => {
+    host();
+    renderAt('/monitor');
+    expect(await screen.findByRole('heading', { level: 1, name: '集群监控' })).toBeInTheDocument();
+
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    const docsLink = within(nav).getByRole('link', { name: '文档' });
+    expect(docsLink.tagName).toBe('A');
+    expect(docsLink).toHaveAttribute('href', '/docs/');
+    expect(docsLink).not.toHaveAttribute('target');
+
+    let interceptedByRouter: boolean | null = null;
+    const onWindowClick = (event: MouseEvent) => {
+      interceptedByRouter = event.defaultPrevented;
+      event.preventDefault();
+    };
+    window.addEventListener('click', onWindowClick);
+    try {
+      fireEvent.click(docsLink);
+    } finally {
+      window.removeEventListener('click', onWindowClick);
+    }
+
+    expect(interceptedByRouter).toBe(false);
+    expect(location.pathname).toBe('/monitor');
   });
 
   it('highlights the account capsule on personal-center pages without inventing a primary tab', async () => {

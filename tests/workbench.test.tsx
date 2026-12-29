@@ -132,6 +132,7 @@ function makeDeepNodes(): NodeRow[] {
       difficulty: 'chore',
       claimed_by: 'bob:prover-1-5e1f0c2a',
       lease_epoch: 7,
+      draft_lease_matches: true,
       lease_expires_at: Math.floor(Date.now() / 1000) + 1200,
       model_id: 'kimi-k3.1-pro',
       harness: 'codex',
@@ -476,6 +477,44 @@ describe('WorkbenchPage · auth gate & role boundaries', () => {
 });
 
 describe('WorkbenchPage · task directory & creation', () => {
+  it('clears leased-only and combined empty filters without losing the chosen order', async () => {
+    writeStoredToken('tok-prover');
+    mockHost(authRoutes('prover', { 'GET /api/tasks': { body: SAMPLE_TASKS.slice(1) } }));
+    renderWorkbench('/workbench?sort=leased-desc');
+    expect(await screen.findByText('L-task-010')).toBeVisible();
+    const leased = screen.getByLabelText('仅显示证明中的任务');
+    for (const combined of [false, true]) {
+      if (combined) {
+        fireEvent.change(screen.getByLabelText('搜索任务'), { target: { value: 'Collatz' } });
+        fireEvent.click(screen.getByRole('button', { name: /需关注/ }));
+      }
+      fireEvent.click(leased);
+      expect(await screen.findByText('没有匹配当前筛选条件的任务')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+      expect(await screen.findByText('L-task-010')).toBeVisible();
+      expect(leased).not.toBeChecked();
+      expect(screen.getByLabelText('搜索任务')).toHaveValue('');
+      expect(screen.getByLabelText('任务排序')).toHaveValue('leased-desc');
+    }
+  });
+
+  it('sorts leased counts numerically across pages and breaks ties by task ID', async () => {
+    writeStoredToken('tok-prover');
+    const tasks = Array.from({ length: 23 }, (_, i) => ({
+      ...SAMPLE_TASKS[0], task_id: 'T-' + (99 - i), module_name: 'Case' + i,
+      leased_nodes: i > 20 ? 10 : i === 0 ? 2 : 0,
+    }));
+    mockHost(authRoutes('prover', { 'GET /api/tasks': { body: tasks } }));
+    renderWorkbench('/workbench');
+    expect(await screen.findByText('T-99')).toBeVisible();
+    expect(screen.queryByText('T-77')).toBeNull();
+    fireEvent.change(screen.getByLabelText('任务排序'), { target: { value: 'leased-desc' } });
+    const list = within(screen.getByRole('list', { name: '任务列表' }));
+    expect(list.getAllByRole('link')[0]).toHaveTextContent('Case22');
+    fireEvent.click(screen.getByLabelText('仅显示证明中的任务'));
+    expect(list.getAllByRole('link').map((link) => link.textContent)).toEqual(['Case22', 'Case21', 'Case0']);
+  });
+
   it('filters tasks by status and query, and allows Planner/Admin to create a task with CreateTaskBody', async () => {
     writeStoredToken('tok-admin');
     const createdTask: TaskDetail = {
@@ -692,6 +731,13 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     renderWorkbench('/workbench/L-deep-tree-069');
     expect(await screen.findByText('无开放节点')).toHaveAttribute('data-tone', 'muted');
     expect(screen.queryByText('no_open_nodes')).toBeNull();
+  });
+
+  it('opens the node selected in the dispatch queue', async () => {
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin'));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-8');
+    expect(await screen.findByLabelText('节点详检 deep-8')).toBeVisible();
   });
 
   it('caps visual indentation at level 4 for L-deep-tree-069 (depth 8), shows +N/L<depth> badges, and renders unknown FAILED status neutrally', async () => {
@@ -1222,6 +1268,80 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
   });
 });
 
+describe('WorkbenchPage · community relay', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(['/', '/team/', '/workbench/'])('copies a clean link under %s and current node metadata without loading other tabs', async (base) => {
+    vi.stubEnv('BASE_URL', base);
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(authRoutes('prover'));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }));
+    renderWorkbench('/workbench/L-deep-tree-069?node=deep-1&private=hide#private');
+    fireEvent.click(await screen.findByText('交接节点'));
+    fireEvent.click(screen.getByRole('button', { name: '复制接手信息' }));
+    await screen.findByText('接手信息已复制');
+    expect(writeText).toHaveBeenCalledWith([
+      window.location.origin + base + 'workbench/L-deep-tree-069?node=deep-1',
+      '任务 L-deep-tree-069 · 节点 deep-1 · v1 · DECOMPOSED',
+      '直接依赖　无',
+      '接手前请核对当前版本、租约和节点笔记。',
+    ].join('\n'));
+    expect(calls.some(({ path }) => /\/notes|\/mcp/.test(path))).toBe(false);
+  });
+
+  it('loads only the current node notes on demand and rejects a mismatched response', async () => {
+    writeStoredToken('tok-prover');
+    const task_id = 'L-deep-tree-069';
+    const path = '/api/tasks/L-deep-tree-069/notes?node_id=deep-1&limit=5';
+    const note = { task_id, node_id: 'deep-1', note_id: 3, content: '仅对正整数成立', author_member: 'Ada' };
+    const { calls } = mockHost(authRoutes('prover', {
+      ['GET ' + path]: () => ({ body: { task_id, notes: [note] } }),
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?node=deep-1');
+    fireEvent.click(await screen.findByText('交接节点'));
+    fireEvent.click(screen.getByRole('button', { name: /查看节点笔记/ }));
+    expect(await screen.findByText('仅对正整数成立')).toBeVisible();
+    expect(calls.filter((call) => call.path.includes('/notes')).map((call) => call.path)).toEqual([path]);
+    note.node_id = 'deep-2';
+    fireEvent.click(screen.getByRole('button', { name: '刷新节点笔记' }));
+    expect(await screen.findByText(/笔记与当前节点不匹配/)).toBeVisible();
+    expect(screen.queryByText('仅对正整数成立')).toBeNull();
+  });
+
+  it('offers a versioned template only in an empty node note and preserves edits', async () => {
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(authRoutes('prover'));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=notes');
+    const select = await screen.findByLabelText(/关联节点/);
+    expect(screen.queryByText('填写交接模板')).toBeNull();
+    fireEvent.change(select, { target: { value: 'deep-1' } });
+    const template = screen.getByRole('button', { name: '填写交接模板' });
+    fireEvent.click(template);
+    const editor = screen.getByLabelText(/内容/);
+    expect((editor as HTMLTextAreaElement).value).toContain('deep-1 v1');
+    expect(template).toBeDisabled();
+    fireEvent.change(editor, { target: { value: '进行中的工作' } });
+    fireEvent.click(template);
+    expect(editor).toHaveValue('进行中的工作');
+    expect(calls.some(({ path }) => path === '/mcp')).toBe(false);
+  });
+
+  it('asks a different member to review even when the author has admin privileges', async () => {
+    writeStoredToken('tok-admin');
+    const task = makeDeepTaskDetail();
+    task.pending_proposals![0].proposer_member = 'ADA';
+    mockHost(authRoutes('admin', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069');
+    fireEvent.click(await screen.findByRole('tab', { name: /提案与策略/ }));
+    expect(await screen.findByText(/你提交的提案需由其他/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: '批准提案' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '驳回提案' })).toBeNull();
+  });
+});
+
 describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, explorations, verifications, draft, toolkit)', () => {
   it('loads planner source only when opening the proof tab on an overview-only Host', async () => {
     writeStoredToken('tok-admin');
@@ -1274,8 +1394,8 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     const { calls } = mockHost(authRoutes('prover', {
       ...overviewRoutes({ ...task, recent_notes: [] }),
       ...overviewRoutes(next),
-      'GET /api/tasks/L-deep-tree-069/notes': () => ({ body: { notes } }),
-      'GET /api/tasks/L-task-010/notes': { body: [] },
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50': () => ({ body: { notes } }),
+      'GET /api/tasks/L-task-010/notes?limit=50': { body: [] },
     }));
 
     renderWorkbench('/workbench/L-deep-tree-069');
@@ -1293,12 +1413,12 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
     expect(await screen.findByText('时间线（18）')).toBeVisible();
     expect(tab).toHaveAccessibleName('笔记与公告 18');
-    expect(calls.filter(({ path }) => path.endsWith('/notes'))).toHaveLength(3);
+    expect(calls.filter(({ path }) => path.endsWith('/notes?limit=50'))).toHaveLength(3);
 
     fireEvent.change(screen.getByLabelText('快速切换任务'), { target: { value: next.task_id } });
     expect(await screen.findByRole('heading', { name: next.module_name })).toBeVisible();
     expect(screen.getByRole('tab', { name: '提案与策略' })).toBeVisible();
-    expect(calls.some(({ path }) => path.endsWith('L-task-010/notes') || path === '/mcp')).toBe(false);
+    expect(calls.some(({ path }) => path.endsWith('L-task-010/notes?limit=50') || path === '/mcp')).toBe(false);
     fireEvent.click(screen.getByRole('tab', { name: '笔记与公告' }));
     expect(await screen.findByText('时间线（0）')).toBeVisible();
     expect(screen.getByRole('tab', { name: '笔记与公告 0' })).toBeVisible();
@@ -1310,7 +1430,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
       'GET /api/web/bootstrap': { body: { github_enabled: false, tokenless_workbench: true } },
       'GET /api/tasks': { body: SAMPLE_TASKS },
       ...overviewRoutes({ ...task, pending_proposals: undefined }),
-      'GET /api/tasks/L-deep-tree-069/notes': { status: 503, body: { error: 'unavailable' } },
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50': { status: 503, body: { error: 'unavailable' } },
     });
     renderWorkbench('/workbench/L-deep-tree-069');
     const notes = await screen.findByRole('tab', { name: '笔记与公告' });
@@ -1323,12 +1443,87 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(calls.some(({ path }) => path === '/mcp')).toBe(false);
   });
 
-  it('displays the timeline and posts new notes via canonical MCP task_notes(action: post)', async () => {
+  it('retains earlier notes on a failed cursor, retries with the page delimiter and keeps the draft', async () => {
+    writeStoredToken('tok-prover');
+    const note = makeDeepTaskDetail().recent_notes![0];
+    const first = Array.from({ length: 50 }, (_, i) => ({
+      ...note, note_id: i + 1, content: '<first>\n记录 ' + (i + 1) + '\n</first>',
+    }));
+    let attempts = 0;
+    mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50': { body: [note] },
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50&since_id=0': {
+        body: { notes: first, untrusted_data_delimiter: 'first' },
+      },
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50&since_id=50': () => ++attempts === 1
+        ? { status: 503, body: { error: 'unavailable' } }
+        : { body: { notes: [{ ...note, note_id: 51, content: '<last>\n记录 51\n</last>' }], untrusted_data_delimiter: 'last' } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=notes');
+    expect(await screen.findByText('时间线（1）')).toBeVisible();
+    fireEvent.change(screen.getByLabelText(/内容/), { target: { value: '未发表' } });
+    fireEvent.click(screen.getByRole('button', { name: '从最早记录浏览' }));
+    fireEvent.click(await screen.findByRole('button', { name: '继续读取记录' }));
+    expect(await screen.findByText(/读取笔记失败/)).toBeVisible();
+    expect(screen.getByText('记录 1')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('记录 51')).toBeVisible();
+    expect(screen.getByText('记录 1')).toBeVisible();
+    expect(screen.getByRole('tab', { name: '笔记与公告 51' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '继续读取记录' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '返回最新记录' }));
+    expect(await screen.findByText('时间线（1）')).toBeVisible();
+    expect(screen.getByLabelText(/内容/)).toHaveValue('未发表');
+  });
+
+  it('reloads the latest notes when a history post finishes after returning to latest', async () => {
+    writeStoredToken('tok-prover');
+    const template = makeDeepTaskDetail().recent_notes![0];
+    const notes = [{ ...template, note_id: 2, content: '发布前的最新记录' }];
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50': () => ({ body: { notes } }),
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50&since_id=0': {
+        body: { notes: [{ ...template, note_id: 1, content: '历史记录' }] },
+      },
+    }));
+    let finishPost!: () => void;
+    const post = vi.spyOn(commands, 'callMcpTool').mockImplementationOnce(() => new Promise((resolve) => {
+      finishPost = () => resolve({ jsonrpc: '2.0', id: 1, result: { content: [], structuredContent: { ok: true } } });
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=notes');
+    expect(await screen.findByText('发布前的最新记录')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '从最早记录浏览' }));
+    expect(await screen.findByText('历史记录')).toBeVisible();
+    fireEvent.change(screen.getByLabelText(/内容/), { target: { value: '延迟发布的笔记' } });
+    fireEvent.click(screen.getByRole('button', { name: '发布笔记' }));
+    expect(post).toHaveBeenCalledWith(expect.anything(), 'task_notes', expect.objectContaining({
+      action: 'post', content: '延迟发布的笔记',
+    }));
+    fireEvent.click(screen.getByRole('button', { name: '返回最新记录' }));
+    expect(await screen.findByText('发布前的最新记录')).toBeVisible();
+    expect(screen.getByLabelText(/内容/)).toHaveValue('延迟发布的笔记');
+    expect(screen.getByLabelText(/内容/)).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('笔记类型')).toBeDisabled();
+    expect(screen.getByLabelText(/关联节点/)).toBeDisabled();
+
+    notes.push({ ...template, note_id: 3, content: '延迟发布的笔记' });
+    await act(async () => finishPost());
+    expect(await screen.findByText('时间线（2）')).toBeVisible();
+    expect(screen.getByText('延迟发布的笔记')).toBeVisible();
+    expect(screen.getByLabelText(/内容/)).not.toHaveAttribute('readonly');
+    expect(screen.getByLabelText('笔记类型')).toBeEnabled();
+    expect(screen.getByLabelText(/关联节点/)).toBeEnabled();
+    expect(screen.getByLabelText(/内容/)).toHaveValue('');
+    expect(calls.filter(({ path }) => path.endsWith('/notes?limit=50'))).toHaveLength(3);
+  });
+
+  it.each(['latest', 'history'])('displays the %s timeline and posts new notes via canonical MCP task_notes(action: post)', async (mode) => {
     writeStoredToken('tok-prover');
     const notes = makeDeepTaskDetail().recent_notes!;
     const { calls } = mockHost(
       authRoutes('prover', {
-        'GET /api/tasks/L-deep-tree-069/notes': () => ({ body: { untrusted_data_delimiter: 'untrusted_peer_data', notes } }),
+        'GET /api/tasks/L-deep-tree-069/notes?limit=50': () => ({ body: { untrusted_data_delimiter: 'untrusted_peer_data', notes } }),
+        'GET /api/tasks/L-deep-tree-069/notes?limit=50&since_id=0': { body: [{ ...notes[0], content: '最早的记录' }] },
         'POST /mcp': () => {
           const note = {
             note_id: 'n2',
@@ -1356,6 +1551,10 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     fireEvent.click(await screen.findByRole('tab', { name: /笔记与公告/ }));
 
     expect(await screen.findByText('统一使用 Mathlib 4.36.0')).toBeInTheDocument();
+    if (mode === 'history') {
+      fireEvent.click(screen.getByRole('button', { name: '从最早记录浏览' }));
+      expect(await screen.findByText('最早的记录')).toBeVisible();
+    }
     /* Prover must not see planner_broadcast or retired handoff options */
     const kindSelect = screen.getByLabelText('笔记类型');
     expect(within(kindSelect).queryByRole('option', { name: /planner_broadcast/ })).not.toBeInTheDocument();
@@ -1388,14 +1587,14 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getByLabelText(/内容/)).toHaveValue('');
     expect(await screen.findByText('时间线（2）')).toBeVisible();
     expect(screen.getByRole('tab', { name: '笔记与公告 2' })).toBeVisible();
-    expect(calls.filter(({ method, path }) => method === 'GET' && path.endsWith('/notes'))).toHaveLength(2);
+    expect(calls.filter(({ method, path }) => method === 'GET' && path.endsWith('/notes?limit=50'))).toHaveLength(2);
   });
 
   it('preserves an unsent note draft when switching to another workbench tab and back', async () => {
     writeStoredToken('tok-prover');
     const notes = makeDeepTaskDetail().recent_notes!;
     mockHost(authRoutes('prover', {
-      'GET /api/tasks/L-deep-tree-069/notes': () => ({ body: notes }),
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50': () => ({ body: notes }),
     }));
 
     renderWorkbench('/workbench/L-deep-tree-069');
@@ -1467,7 +1666,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
           proposals: [
             {
               proposal_id: 'prop_deep_1',
-              proposer_member: 'lin',
+              proposer_member: 'chen',
               target_node_id: 'deep-1',
               target_version: 1,
               rationale: '按奇偶拆分',
@@ -1956,14 +2155,15 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getByText('站点暂不支持审批')).toBeVisible();
   });
 
-  it('gates catalogue_paused on hasGoldbachAdmin(bootstrap) rather than generic planner/admin-control (X02 SEAM-04)', async () => {
+  it('only offers catalogue pause on enabled hosts and sends the selected policy', async () => {
     writeStoredToken('tok-admin');
     const goldbachTask: TaskDetail = {
       ...makeDeepTaskDetail(),
       task_id: 'L-task-001',
       catalogue_paused: false,
     };
-    mockHost(authRoutes('admin', {
+    const { calls: genericCalls } = mockHost(authRoutes('admin', {
+      'POST /api/tasks/L-task-001/policy': { body: { ...goldbachTask, priority: 73 } },
       'GET /api/web/bootstrap': {
         body: { github_enabled: false, capabilities: ['tasks', 'planner', 'admin-control'] },
       },
@@ -1973,9 +2173,17 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     const first = renderWorkbench('/workbench/L-task-001?tab=proposals');
     expect(await screen.findByText('任务策略与派发配置')).toBeVisible();
     expect(screen.queryByLabelText(/目录级暂停/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/优先级/), { target: { value: '73' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    await waitFor(() => {
+      const write = genericCalls.find((call) => call.method === 'POST' && call.path === '/api/tasks/L-task-001/policy');
+      expect(write?.body).toMatchObject({ priority: 73 });
+      expect(write?.body).not.toHaveProperty('catalogue_paused');
+    });
     first.unmount();
 
-    mockHost(authRoutes('admin', {
+    const { calls } = mockHost(authRoutes('admin', {
+      'POST /api/tasks/L-task-001/policy': { body: { ...goldbachTask, catalogue_paused: true } },
       'GET /api/web/bootstrap': {
         body: { github_enabled: false, capabilities: ['tasks', 'planner', 'admin-control', 'goldbach'] },
       },
@@ -1983,7 +2191,14 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
       'GET /api/tasks/L-task-001?include_proofs=0': { body: goldbachTask },
     }));
     renderWorkbench('/workbench/L-task-001?tab=proposals');
-    expect(await screen.findByLabelText(/目录级暂停/)).toBeInTheDocument();
+    const pause = await screen.findByLabelText(/目录级暂停/);
+    expect(pause).not.toBeChecked();
+    fireEvent.click(pause);
+    fireEvent.click(screen.getByRole('button', { name: '保存任务策略' }));
+    await waitFor(() => {
+      const write = calls.find((call) => call.method === 'POST' && call.path === '/api/tasks/L-task-001/policy');
+      expect(write?.body).toMatchObject({ catalogue_paused: true });
+    });
   });
 
   it('shows attribution without scores and skips unavailable workbench endpoints', async () => {
@@ -2115,7 +2330,85 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(calls.some((call) => call.path.endsWith('/verifications'))).toBe(false);
   });
 
-  it('checks a pending Host job by ID without enqueueing the draft twice (canonical submit_proof mode=draft)', async () => {
+  function draftRoutes(extra: Record<string, MockRoute>) {
+    const task = makeDeepTaskDetail();
+    const leased = task.nodes!.find(node => node.status === 'LEASED')!;
+    leased.claimed_by = 'bob';
+    delete leased.draft_lease_matches;
+    return authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+      ...extra,
+    });
+  }
+
+  it('keeps the editor available but refuses an unmatched agent lease on MCP-only remote hosts', async () => {
+    writeStoredToken('tok-prover');
+    const task = makeDeepTaskDetail();
+    delete task.nodes!.find(node => node.status === 'LEASED')!.draft_lease_matches;
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['tasks', 'mcp'], remote_verifier: true } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft');
+    const select = await screen.findByLabelText(/目标节点/);
+    fireEvent.change(select, { target: { value: 'deep-8-alt' } });
+    expect(screen.getByText(/租约属于其他成员或代理/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    expect(screen.getByRole('button', { name: '提交草稿验证' })).toBeDisabled();
+    expect(calls.some(c => c.path === '/mcp')).toBe(false);
+  });
+
+  it.each([
+    ['bob', false, 1200, /租约属于其他成员或代理/],
+    ['bob:prover-1', true, -1, /租约已到期/],
+  ] as const)('blocks a lease for %s when match=%s and remaining seconds=%i', async (claimed_by, draft_lease_matches, seconds, hint) => {
+    writeStoredToken('tok-prover');
+    const task = makeDeepTaskDetail();
+    Object.assign(task.nodes!.find(node => node.status === 'LEASED')!, {
+      claimed_by, draft_lease_matches, lease_expires_at: task.server_time! + seconds,
+    });
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft&node=deep-8-alt');
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(screen.getByRole('button', { name: '提交草稿验证' })).toBeDisabled();
+    expect(calls.some(c => c.path === '/mcp')).toBe(false);
+  });
+
+  it('allows job lookup after lease expiry and displays the Lean digest when diagnostics are absent', async () => {
+    writeStoredToken('tok-prover');
+    const task = makeDeepTaskDetail();
+    const leased = task.nodes!.find(node => node.status === 'LEASED')!;
+    leased.lease_expires_at = task.server_time! - 1;
+    const job = { job_id: 'prior_job', result: { ok: false, lean_error_digest: 'unsolved goals' } };
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
+      'POST /mcp': { body: { result: { structuredContent: job } } },
+    }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft&node=deep-8-alt');
+    fireEvent.change(await screen.findByLabelText('查询已有作业 ID'), { target: { value: job.job_id } });
+    expect(screen.getByRole('button', { name: '提交草稿验证' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '查询作业' }));
+    expect(await screen.findByText('unsolved goals')).toBeVisible();
+    expect(calls.filter(c => c.path === '/mcp').map(c => c.body)).toMatchObject([
+      { params: { name: 'get_verification_job', arguments: { job_id: job.job_id } } },
+    ]);
+  });
+
+  it('shows the native compiler error once when both error fields carry it', async () => {
+    writeStoredToken('tok-prover');
+    const diagnostic = 'proof.lean:8:4: error: type mismatch';
+    const job = { status: 'DONE', result: { ok: false, execution_class: 'PROOF_REJECTED', errors: [diagnostic], diagnostic } };
+    mockHost(draftRoutes({ 'POST /mcp': { body: { result: { structuredContent: job } } } }));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=draft');
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
+    expect(await screen.findByText(diagnostic)).toBeVisible();
+  });
+
+  it('submits for a Host-matched agent distinct from the member and checks a pending job without re-enqueueing', async () => {
     writeStoredToken('tok-prover');
     const requests: Array<{ name: string; arguments: Record<string, unknown> }> = [];
     mockHost(authRoutes('prover', {
@@ -2201,7 +2494,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
   it('routes a late submission response back to its original draft without interrupting the new editor', async () => {
     writeStoredToken('tok-prover');
     const task = makeDeepTaskDetail();
-    Object.assign(task.nodes!.find((item) => item.node_id === 'deep-8')!, { status: 'LEASED', claimed_by: 'bob' });
+    Object.assign(task.nodes!.find((item) => item.node_id === 'deep-8')!, { status: 'LEASED', claimed_by: 'bob', lease_expires_at: Math.floor(Date.now() / 1000) + 1200 });
     const { fetchMock } = mockHost(authRoutes('prover', {
       'GET /api/tasks/L-deep-tree-069?include_proofs=0': { body: task },
       'POST /mcp': { body: { result: { structuredContent: { ok: false } } } },
@@ -2274,7 +2567,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
   it('submits draft Lean code via canonical MCP submit_proof(mode: draft) and renders diagnostics', async () => {
     writeStoredToken('tok-prover');
     const { calls } = mockHost(
-      authRoutes('prover', {
+      draftRoutes({
         'POST /mcp': (init) => {
           const parsed = JSON.parse(String(init?.body ?? '{}')) as { params?: { arguments?: { proof_body?: string } } };
           const code = parsed.params?.arguments?.proof_body ?? '';
@@ -2328,7 +2621,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     'volunteer draft verifier submit failed with HTTP 503',
   ])('shows an external-service wait state for %s', async (message) => {
     writeStoredToken('tok-prover');
-    mockHost(authRoutes('prover', {
+    mockHost(draftRoutes({
       'POST /mcp': { body: { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: message }] } } },
     }));
     renderWorkbench('/workbench/L-deep-tree-069');
@@ -2345,7 +2638,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     [503, 'host_maintenance', false],
   ] as const)('distinguishes a gateway outage from explicit Host errors (%d %s)', async (status, error, waiting) => {
     writeStoredToken('tok-prover');
-    mockHost(authRoutes('prover', { 'POST /mcp': { status, body: { error } } }));
+    mockHost(draftRoutes({ 'POST /mcp': { status, body: { error } } }));
     renderWorkbench('/workbench/L-deep-tree-069');
     fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
     fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'by trivial' } });
@@ -2374,7 +2667,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
   ] as const)('matches the panel and toast for draft result %j', async (fields, label) => {
     writeStoredToken('tok-prover');
     const job = { status: 'completed', pending: false, result: { ok: false, ...fields } };
-    mockHost(authRoutes('prover', {
+    mockHost(draftRoutes({
       'POST /mcp': { body: { result: { structuredContent: job } } },
     }));
     renderWorkbench('/workbench/L-deep-tree-069');
@@ -2519,7 +2812,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
   it('strips untrusted_data_delimiter in NotesTab, scopes authority badge, and omits retired handoff kind (T04 C-011)', async () => {
     writeStoredToken('tok-planner');
     mockHost(authRoutes('planner', {
-      'GET /api/tasks/L-deep-tree-069/notes': {
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50': {
         body: {
           untrusted_data_delimiter: 'PM_UNTRUSTED_9f3a',
           notes: [

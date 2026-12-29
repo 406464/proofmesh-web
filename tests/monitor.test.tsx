@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { POLL_INTERVAL_MS } from '../src/api/config';
@@ -967,6 +967,48 @@ describe('monitor models & dispatch tab', () => {
     );
   });
 
+  it('syncs the dispatch model input when the applied URL filter changes in place', async () => {
+    const queue = (task_id: string) => ({
+      caller_tier: 'U',
+      blocked_by_min_tier: 0,
+      paused_count: 0,
+      queue: [{ task_id, node_id: 'n1', priority: 1, deps_ready: true, active_leased_in_task: 0 }],
+    });
+    mockHost(authenticatedHost({ body: sampleSnapshot() }, {
+      '/api/models/tiers': { body: { tiers: {}, labels: {} } },
+      '/api/dispatch/queue?model_id=first-model': { body: queue('L-first') },
+      '/api/dispatch/queue?model_id=second-model': { body: queue('L-second') },
+      '/api/verifiers': { body: { verifier_mode: 'remote', jobs: {}, workers: [] } },
+    }));
+    function QueueUrlControls() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => navigate('/monitor?tab=models&queue_model=second-model')}>
+          切换历史筛选
+        </button>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={['/monitor?tab=models&queue_model=first-model']}>
+        <SessionProvider>
+          <ToastProvider>
+            <ConfirmProvider>
+              <Routes>
+                <Route path="/monitor" element={<><MonitorPage /><QueueUrlControls /></>} />
+              </Routes>
+            </ConfirmProvider>
+          </ToastProvider>
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+    const input = (await screen.findByLabelText('模拟模型 ID（留空按 unknown 查询）')) as HTMLInputElement;
+    expect(await screen.findByText('L-first')).toBeVisible();
+    expect(input.value).toBe('first-model');
+    fireEvent.click(screen.getByRole('button', { name: '切换历史筛选' }));
+    expect(await screen.findByText('L-second')).toBeVisible();
+    expect(input.value).toBe('second-model');
+  });
+
   it('deduplicates redundant dependency tags and prevents popover clicks from navigating the queue row', async () => {
     mockHost(
       authenticatedHost(
@@ -1453,6 +1495,17 @@ describe('monitor leaderboard tab', () => {
     expect(calls.some((call) => call.path === '/api/leaderboard')).toBe(true);
   });
 
+  it('keeps member results but does not show empty activity when the snapshot fails', async () => {
+    mockHost(authenticatedHost({ status: 503, body: { error: 'offline' } }, {
+      '/api/leaderboard': { body: { members: [{ member: 'independent' }] } },
+    }));
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByRole('button', { name: '重试读取模型与近期活动' })).toBeEnabled();
+    expect(await screen.findByText('independent')).toBeVisible();
+    expect(screen.queryByText('暂无模型效率统计')).toBeNull();
+    expect(screen.queryByText('暂无近期验证记录')).toBeNull();
+  });
+
   it('renders canonical leaderboard members, formula and efficiency tables when authorized', async () => {
     const snap = sampleSnapshot();
     (snap as Record<string, unknown>).tokens = {
@@ -1501,6 +1554,11 @@ describe('monitor leaderboard tab', () => {
     expect(container.innerHTML).not.toContain('DESKTOP-SECRET-4569e074');
     expect(container.innerHTML).not.toContain('secret-completion-frank');
     expect(container.innerHTML).not.toContain('secret-node-x');
+    const search = screen.getByRole('searchbox', { name: '搜索成员…' });
+    fireEvent.change(search, { target: { value: '610' } });
+    expect(screen.queryByText('ada')).toBeNull();
+    fireEvent.change(search, { target: { value: 'ADA' } });
+    expect(screen.getByText('ada')).toBeVisible();
   });
 
   it('merges snapshot presence into leaderboard member names with a text fallback', async () => {
