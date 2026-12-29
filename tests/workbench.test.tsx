@@ -2963,4 +2963,135 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(within(blockedAside).getByText(/缺失模块：Mathlib\.NumberTheory\.Goldbach/)).toBeVisible();
     expect(within(blockedAside).getByText('导入不可用')).toBeVisible();
   });
+
+  it('pins reopen operation_id and expected_version across background version refreshes, preserves decompose drafts, and avoids truncating long node IDs (#305 review)', async () => {
+    const longNodeId = `node-${'x'.repeat(119)}`;
+    let currentVersion = 3;
+    const makeTaskSnapshot = () => {
+      const base = makeDeepTaskDetail();
+      base.nodes = base.nodes.map((n) =>
+        n.node_id === 'deep-2-side'
+          ? { ...n, node_id: longNodeId, version: currentVersion }
+          : n,
+      );
+      return base;
+    };
+    const replanArgs: Array<Record<string, unknown>> = [];
+    let callCount = 0;
+
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', {
+      'GET /api/tasks/L-deep-tree-069?include_proofs=0': () => ({ body: makeTaskSnapshot() }),
+      [`GET /api/tasks/L-deep-tree-069/nodes/${longNodeId}`]: () => ({
+        body: {
+          task_id: 'L-deep-tree-069',
+          node_id: longNodeId,
+          version: currentVersion,
+          status: 'NEEDS_REPLAN',
+          planner_guidance: '',
+          pause_reason: '',
+          pause_category: '',
+          imports: [],
+          verified_body: null,
+          verified_helpers: null,
+        },
+      }),
+      'POST /mcp': (init) => {
+        const body = JSON.parse(String(init?.body)) as { id?: number; params?: { name?: string; arguments?: Record<string, unknown> } };
+        if (body.params?.name === 'replan_node') {
+          const args = body.params.arguments ?? {};
+          replanArgs.push(args);
+          callCount += 1;
+          if (callCount === 1) {
+            // Simulate server committing v3 -> v4 while client sees a timeout.
+            currentVersion = 4;
+            return { status: 504, body: { error: 'gateway timeout' } };
+          }
+          return {
+            body: {
+              jsonrpc: '2.0',
+              id: body.id ?? 1,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify({ node_id: args.node_id, status: 'OPEN', version: currentVersion }) }],
+                isError: false,
+              },
+            },
+          };
+        }
+        return { body: { jsonrpc: '2.0', id: body.id ?? 1, result: { content: [{ type: 'text', text: '{}' }] } } };
+      },
+    }));
+
+    renderWorkbench(`/workbench/L-deep-tree-069?tab=tree&node=${encodeURIComponent(longNodeId)}`);
+    const inspector = await screen.findByLabelText(`节点详检 ${longNodeId}`);
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const dialog = await screen.findByRole('dialog');
+
+    // First reopen attempt times out after server advances node to v4.
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+    expect(await within(dialog).findByText(/gateway timeout/)).toBeVisible();
+
+    // Background summary refresh updates live node version to v4 while modal remains open.
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(dialog).findByText(/已从打开弹窗时的 v3 变为 v4/)).toBeVisible();
+    // Original timeout error must remain visible rather than silently resetting the modal.
+    expect(within(dialog).getByText(/gateway timeout/)).toBeVisible();
+
+    // Retrying inside the same open modal MUST reuse the original v3 and operation_id.
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+    await waitFor(() => expect(replanArgs).toHaveLength(2));
+    expect(replanArgs[0].expected_version).toBe(3);
+    expect(replanArgs[1].expected_version).toBe(3);
+    expect(replanArgs[1].operation_id).toBe(replanArgs[0].operation_id);
+    expect(String(replanArgs[0].operation_id)).toMatch(/^web-reopen-/);
+    expect(String(replanArgs[0].operation_id).length).toBeLessThanOrEqual(128);
+    expect(String(replanArgs[0].operation_id)).not.toContain(longNodeId);
+
+    // Explicitly reopening the modal on v4 generates a fresh operation_id and expected_version=4.
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const secondDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(secondDialog).getByRole('button', { name: '执行重规划' }));
+    await waitFor(() => expect(replanArgs).toHaveLength(3));
+    expect(replanArgs[2].expected_version).toBe(4);
+    expect(replanArgs[2].operation_id).not.toBe(replanArgs[0].operation_id);
+
+    // Decompose draft must survive a background version bump (v4 -> v5).
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const thirdDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(thirdDialog).getByLabelText('重规划方式'), { target: { value: 'decompose' } });
+    fireEvent.change(within(thirdDialog).getByLabelText(/胶水证明/), { target: { value: 'exact preserved_draft' } });
+    currentVersion = 5;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(thirdDialog).findByText(/已从打开弹窗时的 v4 变为 v5/)).toBeVisible();
+    expect(within(thirdDialog).getByLabelText('重规划方式')).toHaveValue('decompose');
+    expect(within(thirdDialog).getByLabelText(/胶水证明/)).toHaveValue('exact preserved_draft');
+  });
+
+  it('treats Rust Host no_open_nodes terminal payload with all false flags as neutral instead of faulty (#305 review)', async () => {
+    const finishedTask = makeDeepTaskDetail();
+    finishedTask.status = 'MERGED';
+    finishedTask.solvability = {
+      ready: false,
+      open_nodes: 0,
+      ready_open_nodes: 0,
+      dependencies_ready: false,
+      environment_ready: false,
+      signature_index_ready: false,
+      missing_modules: [],
+      missing_signature_indexes: [],
+      blockers: [],
+      tags: ['no_open_nodes'],
+    };
+    finishedTask.solvability_tags = ['no_open_nodes'];
+
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', overviewRoutes(finishedTask)));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-0');
+    const aside = await screen.findByLabelText('节点详检 deep-0');
+    expect(within(aside).getByText('无开放节点')).toHaveAttribute('data-tone', 'muted');
+    expect(within(aside).queryByText('就绪异常')).toBeNull();
+    expect(within(aside).queryByText(/前置依赖尚未就绪/)).toBeNull();
+    expect(within(aside).queryByText(/导入或验证环境未就绪/)).toBeNull();
+    expect(within(aside).queryByText(/签名索引未就绪/)).toBeNull();
+  });
 });

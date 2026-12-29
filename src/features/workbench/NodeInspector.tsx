@@ -222,10 +222,18 @@ export function NodeInspector({
     verified.verified_body,
   ].filter(Boolean).join('\n\n') : null;
   const tags = solvability?.tags?.length ? solvability.tags : solvabilityTags ?? [];
-  const readinessReasons = buildReadinessReasons(solvability, tags);
-  const onlyNoOpenNodes = tags.length > 0 && tags.every((tag) => tag === 'no_open_nodes') && readinessReasons.length === 0;
+  // Host (`pm-service/src/workbench/mod.rs`) emits `tags: ["no_open_nodes"]` with
+  // `ready/dependencies_ready/environment_ready/signature_index_ready = false` when
+  // no open leaves exist; check this terminal state before treating false flags as faults.
+  const isNoOpenNodesTerminal =
+    tags.length > 0 &&
+    tags.every((tag) => tag === 'no_open_nodes') &&
+    !(solvability?.missing_modules?.length) &&
+    !(solvability?.missing_signature_indexes?.length) &&
+    !(solvability?.blockers?.length);
+  const readinessReasons = isNoOpenNodesTerminal ? [] : buildReadinessReasons(solvability, tags);
   const hasReadinessAnomaly =
-    readinessReasons.length > 0 || (solvability?.ready === false && !onlyNoOpenNodes);
+    !isNoOpenNodesTerminal && (readinessReasons.length > 0 || solvability?.ready === false);
   const hasReadinessBlock = Boolean(solvability || tags.length);
   const canReplanStatus = ['OPEN', 'LEASED', 'NEEDS_REPLAN', 'DECOMPOSED'].includes(node.status);
 
