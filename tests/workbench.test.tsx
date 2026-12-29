@@ -549,6 +549,7 @@ describe('WorkbenchPage · task directory & creation', () => {
     /* Create task modal */
     fireEvent.click(screen.getByRole('button', { name: '创建任务' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByLabelText(/shared_prelude|共享前置/)).toBeNull();
     fireEvent.change(within(dialog).getByLabelText(/模块名/), { target: { value: 'Conjectures.New.Demo' } });
     fireEvent.change(within(dialog).getByLabelText(/任务 ID/), { target: { value: 'L-new-demo' } });
     fireEvent.change(within(dialog).getByLabelText(/冻结根命题/), {
@@ -569,6 +570,7 @@ describe('WorkbenchPage · task directory & creation', () => {
         priority: 10,
         dispatch_enabled: true,
       });
+      expect((post?.body as Record<string, unknown>)?.shared_prelude).toBeUndefined();
     });
 
     /* Navigates to newly created task detail */
@@ -2860,5 +2862,105 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getAllByText('权威广播')).toHaveLength(1);
     const kindSelect = screen.getByLabelText('笔记类型') as HTMLSelectElement;
     expect(Array.from(kindSelect.options).map((option) => option.value)).not.toContain('handoff');
+  });
+
+  it('sends operation_id and expected_version on reopen, reuses them after timeout retry, and omits them on decompose (#291)', async () => {
+    const task = makeDeepTaskDetail();
+    const replanArgs: Array<Record<string, unknown>> = [];
+    let attempt = 0;
+
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', {
+      ...overviewRoutes(task),
+      'POST /mcp': (init) => {
+        const body = JSON.parse(String(init?.body)) as { id?: number; params?: { name?: string; arguments?: Record<string, unknown> } };
+        if (body.params?.name === 'replan_node') {
+          const args = body.params.arguments ?? {};
+          replanArgs.push(args);
+          attempt += 1;
+          if (attempt === 1) {
+            return { status: 504, body: { error: 'gateway timeout' } };
+          }
+          return {
+            body: {
+              jsonrpc: '2.0',
+              id: body.id ?? 1,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify({ node_id: args.node_id, status: 'OPEN', version: 4 }) }],
+                isError: false,
+              },
+            },
+          };
+        }
+        return { body: { jsonrpc: '2.0', id: body.id ?? 1, result: { content: [{ type: 'text', text: '{}' }] } } };
+      },
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-2-side');
+    const inspector = await screen.findByLabelText('节点详检 deep-2-side');
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const dialog = await screen.findByRole('dialog');
+
+    // First attempt times out with 504; second click retries with the exact same operation_id and expected_version.
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+    expect(await within(dialog).findByText(/gateway timeout/)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole('button', { name: '执行重规划' }));
+
+    await waitFor(() => expect(replanArgs).toHaveLength(2));
+    expect(typeof replanArgs[0].operation_id).toBe('string');
+    expect((replanArgs[0].operation_id as string).length).toBeGreaterThan(0);
+    expect(replanArgs[0].expected_version).toBe(3);
+    expect(replanArgs[1].operation_id).toBe(replanArgs[0].operation_id);
+    expect(replanArgs[1].expected_version).toBe(3);
+
+    // Decompose mode must NOT include operation_id or expected_version (rejected by Rust Host).
+    fireEvent.click(within(inspector).getByRole('button', { name: '重规划节点' }));
+    const decomposeDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(decomposeDialog).getByLabelText('重规划方式'), { target: { value: 'decompose' } });
+    fireEvent.change(within(decomposeDialog).getByLabelText(/子节点规格/), {
+      target: { value: '[{"node_id":"sub-1","statement":"lemma s1 : True := trivial"}]' },
+    });
+    fireEvent.change(within(decomposeDialog).getByLabelText(/胶水证明/), { target: { value: 'exact s1' } });
+    fireEvent.click(within(decomposeDialog).getByRole('button', { name: '执行重规划' }));
+
+    await waitFor(() => expect(replanArgs).toHaveLength(3));
+    expect(replanArgs[2].operation_id).toBeUndefined();
+    expect(replanArgs[2].expected_version).toBeUndefined();
+  });
+
+  it('shows concise readiness when healthy and expandable reasons when abnormal (#291)', async () => {
+    const readyTask = makeDeepTaskDetail();
+    readyTask.solvability = {
+      ready: true,
+      dependencies_ready: true,
+      environment_ready: true,
+      signature_index_ready: true,
+      tags: ['solvable', 'imports_ready', 'signature_index_ready', 'dependencies_ready'],
+    };
+    writeStoredToken('tok-admin');
+    mockHost(authRoutes('admin', overviewRoutes(readyTask)));
+    const first = renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-0');
+    const readyAside = await screen.findByLabelText('节点详检 deep-0');
+    expect(within(readyAside).getByText('就绪正常')).toBeVisible();
+    expect(within(readyAside).queryByText('imports_ready')).toBeNull();
+    first.unmount();
+
+    const blockedTask = makeDeepTaskDetail();
+    blockedTask.solvability = {
+      ready: false,
+      dependencies_ready: true,
+      environment_ready: false,
+      signature_index_ready: false,
+      missing_modules: ['Mathlib.NumberTheory.Goldbach'],
+      missing_signature_indexes: ['Mathlib.NumberTheory.Goldbach'],
+      tags: ['not_solvable', 'imports_unavailable'],
+    };
+    mockHost(authRoutes('admin', overviewRoutes(blockedTask)));
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-0');
+    const blockedAside = await screen.findByLabelText('节点详检 deep-0');
+    expect(within(blockedAside).getByText('就绪异常')).toBeVisible();
+    fireEvent.click(within(blockedAside).getByText('展开查看原因'));
+    expect(within(blockedAside).getByText(/缺失模块：Mathlib\.NumberTheory\.Goldbach/)).toBeVisible();
+    expect(within(blockedAside).getByText('导入不可用')).toBeVisible();
   });
 });

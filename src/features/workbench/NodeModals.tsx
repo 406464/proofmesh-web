@@ -503,6 +503,17 @@ export function DispatchModal({
 
 type ReplanMode = 'reopen' | 'decompose';
 
+const REOPEN_OP_MAX_LEN = 128;
+
+function createReopenOperationId(nodeId: string): string {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const raw = `web-reopen-${nodeId}-${suffix}`;
+  return raw.length > REOPEN_OP_MAX_LEN ? raw.slice(0, REOPEN_OP_MAX_LEN) : raw;
+}
+
 export function ReplanModal({
   open,
   node,
@@ -527,10 +538,20 @@ export function ReplanModal({
   const [sharedChildIdsRaw, setSharedChildIdsRaw] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const reopenAttemptRef = useRef<{ nodeId: string; version?: number; operationId: string } | null>(null);
 
   const nodeId = node?.node_id;
+  const nodeVersion = node?.version;
+  const expectedVersion =
+    typeof nodeVersion === 'number' && Number.isInteger(nodeVersion) && nodeVersion > 0
+      ? nodeVersion
+      : undefined;
+
   useEffect(() => {
-    if (!open || !node) return;
+    if (!open || !node) {
+      reopenAttemptRef.current = null;
+      return;
+    }
     setMode('reopen');
     setChildSpecsJson('[\n  { "node_id": "", "statement": "" }\n]');
     setGlueProof('');
@@ -539,9 +560,14 @@ export function ReplanModal({
     setSharedChildIdsRaw('');
     setBusy(false);
     setError('');
-    // Initialize form only when opening or switching target node.
+    reopenAttemptRef.current = {
+      nodeId: node.node_id,
+      version: expectedVersion,
+      operationId: createReopenOperationId(node.node_id),
+    };
+    // Initialize form and idempotency key only when opening or switching target node/version.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, nodeId]);
+  }, [open, nodeId, expectedVersion]);
 
   useUnsavedDraftGuard(
     open &&
@@ -563,7 +589,25 @@ export function ReplanModal({
 
     const payload: Json = {};
 
-    if (mode === 'decompose') {
+    if (mode === 'reopen') {
+      // Bare reset only: reuse the same operation_id and expected_version across
+      // retries (e.g. after timeout) so the Host deduplicates and blocks stale overwrites.
+      if (
+        !reopenAttemptRef.current ||
+        reopenAttemptRef.current.nodeId !== node.node_id ||
+        reopenAttemptRef.current.version !== expectedVersion
+      ) {
+        reopenAttemptRef.current = {
+          nodeId: node.node_id,
+          version: expectedVersion,
+          operationId: createReopenOperationId(node.node_id),
+        };
+      }
+      payload.operation_id = reopenAttemptRef.current.operationId;
+      if (reopenAttemptRef.current.version !== undefined) {
+        payload.expected_version = reopenAttemptRef.current.version;
+      }
+    } else if (mode === 'decompose') {
       let parsedSpecs: unknown;
       try {
         parsedSpecs = JSON.parse(childSpecsJson);
@@ -596,6 +640,7 @@ export function ReplanModal({
         ...payload,
       });
       mcpToolResult(reply);
+      reopenAttemptRef.current = null;
       toast.show(`节点 ${node.node_id} 重规划已提交`, { tone: 'success' });
       onSaved();
       onClose();
@@ -648,7 +693,15 @@ export function ReplanModal({
 
         {mode === 'reopen' ? (
           <p className="hint">
-            将剪除节点 <code className="wb-mono">{node?.node_id}</code> 的既有后代子树并将其重置为开放状态（OPEN），供后续重新认领或拆解。如需直接提交叶子证明，请使用认领 + 提交证明流程；如需修改子命题陈述，请重规划其父节点。
+            将剪除节点 <code className="wb-mono">{node?.node_id}</code> 的既有后代子树并将其重置为开放状态（OPEN），供后续重新认领或拆解。
+            {expectedVersion !== undefined ? (
+              <>
+                {' '}本次重开将附带版本校验 <code className="wb-mono">v{expectedVersion}</code> 与幂等请求 ID，网络超时后重试不会重复执行或覆盖更新后的状态。
+              </>
+            ) : (
+              ' 本次重开将附带幂等请求 ID，网络超时后重试不会重复执行。'
+            )}
+            {' '}如需直接提交叶子证明，请使用认领 + 提交证明流程；如需修改子命题陈述，请重规划其父节点。
           </p>
         ) : (
           <>

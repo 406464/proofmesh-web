@@ -1190,10 +1190,48 @@ describe('v2 · workbench writes', () => {
     const badProof = await api.post('/mcp', rpc('replan_node', { action: 'execute', task_id: task, node_id: 'deep-4-side', proof_body: 'trivial' }), 'dev-admin');
     assert.equal(badProof.body.result.isError, true);
 
-    const reopened = await api.post('/mcp', rpc('replan_node', { action: 'execute', task_id: task, node_id: 'deep-4-side' }), 'dev-admin');
+    const reopened = await api.post('/mcp', rpc('replan_node', {
+      action: 'execute',
+      task_id: task,
+      node_id: 'deep-4-side',
+      operation_id: 'op-reopen-deep-4-side',
+      expected_version: before.version,
+    }), 'dev-admin');
     assert.equal(reopened.body.result.isError, false);
     assert.equal(toolPayload(reopened).version, before.version + 1);
     assert.equal((await node('deep-4-side')).status, 'OPEN');
+
+    // Retrying with the same operation_id is idempotent and does not bump version again.
+    const replayed = await api.post('/mcp', rpc('replan_node', {
+      action: 'execute',
+      task_id: task,
+      node_id: 'deep-4-side',
+      operation_id: 'op-reopen-deep-4-side',
+      expected_version: before.version,
+    }), 'dev-admin');
+    assert.equal(replayed.body.result.isError, false);
+    assert.equal(toolPayload(replayed).version, before.version + 1);
+
+    // Stale expected_version with a new operation_id fails with conflict.
+    const staleReopen = await api.post('/mcp', rpc('replan_node', {
+      action: 'execute',
+      task_id: task,
+      node_id: 'deep-4-side',
+      operation_id: 'op-reopen-stale',
+      expected_version: before.version,
+    }), 'dev-admin');
+    assert.equal(staleReopen.body.result.isError, true);
+
+    // Passing operation_id/expected_version to decompose mode is rejected (matches Rust Host).
+    const badDecompose = await api.post('/mcp', rpc('replan_node', {
+      action: 'execute',
+      task_id: task,
+      node_id: 'deep-4-side',
+      operation_id: 'op-bad-decomp',
+      child_specs: [{ node_id: 'deep-4-side-sub0', statement: 'lemma sub0 : True := trivial' }],
+      glue_proof: 'exact sub0',
+    }), 'dev-admin');
+    assert.equal(badDecompose.body.result.isError, true);
 
     const decomposed = await api.post('/mcp', rpc('replan_node', {
       action: 'execute',
@@ -1205,6 +1243,14 @@ describe('v2 · workbench writes', () => {
     assert.equal(decomposed.body.result.isError, false);
     assert.deepEqual(toolPayload(decomposed).children, ['deep-4-side-sub1']);
     assert.equal((await node('deep-4-side')).status, 'DECOMPOSED');
+
+    // Non-empty shared_prelude on POST /api/tasks is rejected just like Rust Host.
+    const badPrelude = await api.post('/api/tasks', {
+      module_name: 'BadPrelude.Task',
+      frozen_statement: 'theorem bad_prelude : True := trivial',
+      shared_prelude: 'def forbidden : Nat := 1',
+    }, 'dev-admin');
+    assert.equal(badPrelude.status, 400);
 
     // Canonical MCP update_node(action: 'dispatch')
     const paused = await api.post('/mcp', rpc('update_node', { action: 'dispatch', task_id: task, node_ids: ['deep-6-side'], paused: true, reason: '等待复核', category: 'MANUAL', force_release: false }), 'dev-planner');

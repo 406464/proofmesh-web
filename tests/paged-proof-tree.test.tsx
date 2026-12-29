@@ -821,4 +821,60 @@ describe('VERIFYING locks in the paged and legacy workbench', () => {
     expect(screen.getByText('Preview waiting')).toBeVisible();
     expect(taskReads().some(p => p.includes('/nodes?'))).toBe(false);
   });
+
+  it('obeys Retry-After on HTTP 429 during manual paging and re-enables retry after cooldown (#291)', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-30T00:30:00Z'));
+      let pageTwoAttempts = 0;
+      open({
+        [branch('root')]: page([left], 'cursor-p2'),
+        [branch('root', 'cursor-p2')]: () => {
+          pageTwoAttempts += 1;
+          if (pageTwoAttempts === 1) {
+            return {
+              status: 429,
+              headers: { 'Retry-After': '4' },
+              body: { error: 'query rate limit exceeded', retry_after_seconds: 4 },
+            };
+          }
+          return page([right]);
+        },
+      });
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText('Preview left')).toBeVisible();
+
+      const pager = screen.getByRole('group', { name: 'root 的子节点分页' });
+      fireEvent.click(within(pager).getByRole('button', { name: '下一页' }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('429');
+      expect(alert).toHaveTextContent('4 秒后');
+      expect(within(alert).getByRole('button', { name: /请等待 4 秒后重试/ })).toBeDisabled();
+      expect(within(pager).getByRole('button', { name: '下一页' })).toBeDisabled();
+
+      // Advance past Retry-After cooldown -> retry button unlocks and succeeds.
+      await act(async () => {
+        vi.advanceTimersByTime(4_000);
+      });
+      const retryBtn = within(alert).getByRole('button', { name: '重试' });
+      expect(retryBtn).toBeEnabled();
+      fireEvent.click(retryBtn);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText('Preview right')).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

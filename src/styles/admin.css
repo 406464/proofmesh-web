@@ -186,6 +186,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+.admin-filter-select {
+  display: inline-flex;
+  align-items: center;
+}
+
+.admin-member-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
 /* Role checkboxes group */
 
 .admin-role-group {
