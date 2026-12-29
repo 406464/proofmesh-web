@@ -176,7 +176,7 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
                 label="贡献明细表"
                 searchable
                 searchPlaceholder="搜索贡献者、模型或 Harness…"
-                pageSize={15}
+                pageSize={10}
                 empty="暂无贡献记录"
               />
             ) : (
@@ -187,7 +187,7 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
                 label="贡献分明细表"
                 searchable
                 searchPlaceholder="搜索成员…"
-                pageSize={15}
+                pageSize={10}
                 loading={creditsQuery.loading && members.length === 0}
                 empty="暂无成员贡献统计"
               />

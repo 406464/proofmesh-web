@@ -92,6 +92,18 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
     void applyDesiredCount(parsedDraft);
   };
 
+  const stopAllSlots = async () => {
+    const ok = await confirm({
+      title: '停用全部并行 Prover 槽位',
+      body: `确认将期望并行数设为 0 并停止全部 ${report?.desired_count ?? 0} 个槽位？所有在线 Prover 实例将停止领取新节点，当前活跃租约会按规则释放或结束。`,
+      confirmLabel: '确认全部停止',
+      cancelLabel: '取消',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    await applyDesiredCount(0);
+  };
+
   const stopSlot = useCallback(
     async (slot: AgentSlot) => {
       setBusySlot(slot.slot);
@@ -397,9 +409,9 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
               {report.desired_count > 0 ? (
                 <button
                   type="button"
-                  className="button button-small button-quiet"
+                  className="button button-small button-danger"
                   disabled={submittingCount}
-                  onClick={() => void applyDesiredCount(0)}
+                  onClick={() => void stopAllSlots()}
                 >
                   全部停止
                 </button>
@@ -412,7 +424,8 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
             columns={columns}
             rowKey={(row) => `${row.slot}:${row.agent_id}`}
             label="在线 Prover 节点列表"
-            pageSize={report.agents.length > 10 ? 10 : 0}
+            pageSize={10}
+            maxHeight="360px"
             empty="暂无 Prover 节点槽位，可先调整上方并行数量或连接客户端。"
           />
         </>

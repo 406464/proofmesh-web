@@ -401,8 +401,8 @@ export function GoldbachTab({ overview, onRefreshOverview }: GoldbachTabProps) {
           </dl>
         )}
 
-        {gatewayJobs.length > 0 ? (
-          <div style={{ marginTop: 22 }}>
+        <div style={{ marginTop: 22 }}>
+          {gatewayJobs.length > 0 ? (
             <DataTable
               rows={gatewayJobs}
               columns={gatewayColumns}
@@ -410,8 +410,18 @@ export function GoldbachTab({ overview, onRefreshOverview }: GoldbachTabProps) {
               caption={overview?.gateway?.at ? `最近网关作业 · 更新于 ${formatTimestamp(overview.gateway.at)}` : '最近网关作业'}
               pageSize={0}
             />
-          </div>
-        ) : null}
+          ) : (
+            <details className="admin-details" data-empty="true">
+              <summary>
+                <span>最近网关作业</span>
+                <span className="card-meta">0 条</span>
+              </summary>
+              <p className="muted" style={{ padding: '12px 16px', margin: 0 }}>
+                当前暂无 Goldbach 主站同步网关作业记录。
+              </p>
+            </details>
+          )}
+        </div>
       </section>
 
       {/* Catalogue list */}
@@ -435,7 +445,7 @@ export function GoldbachTab({ overview, onRefreshOverview }: GoldbachTabProps) {
             searchText={(row) => `${row.task_id} ${row.tags.join(' ')} ${row.root ?? ''}`}
             loading={catalogueQuery.loading && !catalogueQuery.data}
             empty="暂无 Goldbach 目录项"
-            pageSize={20}
+            pageSize={10}
           />
         )}
       </section>

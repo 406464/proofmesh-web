@@ -89,6 +89,7 @@ export function SubTabs<T extends string>({
             aria-controls={idPrefix ? panelId(idPrefix, tab.id) : undefined}
             tabIndex={selected ? 0 : -1}
             className="subtab"
+            data-empty={!selected && tab.count === 0 ? 'true' : undefined}
             onPointerEnter={() => onPrefetch?.(tab.id)}
             onFocus={() => onPrefetch?.(tab.id)}
             onClick={() => {

@@ -2739,3 +2739,173 @@ describe('Tab 6: Goldbach sync & catalogue', () => {
     });
   });
 });
+
+describe('#291 Parts 1 & 2 admin enhancements', () => {
+  it('separates active vs historical notices, shows summary with full-text modal, offers clickable help tips, and confirms dangerous pause broadcasts', async () => {
+    const longBody = `${'这是一条超长维护公告说明，用于验证表格摘要截断并支持点开查看全文。'.repeat(3)}\n第二行补充细节。`;
+    const overview = sampleOverview({
+      broadcasts: {
+        schedule: { mode: 'normal', generation: 5, task_id: null, deadline: null },
+        notices: [
+          {
+            id: 6,
+            publisher: 'ada',
+            body: longBody,
+            audience: 'human',
+            level: 'warning',
+            public: true,
+            action: 'inform',
+            delivered: 12,
+            acknowledged: 8,
+            starts_at: NOW - 600,
+            expires_at: NOW + 86400,
+            revoked_at: null,
+          },
+          {
+            id: 4,
+            publisher: 'ada',
+            body: '已被替代的旧调度广播',
+            audience: 'agent',
+            level: 'info',
+            public: false,
+            action: 'focus',
+            delivered: 5,
+            acknowledged: 5,
+            starts_at: NOW - 7200,
+            expires_at: null,
+            revoked_at: null,
+          },
+          {
+            id: 3,
+            publisher: 'ada',
+            body: '已撤销的历史公告',
+            audience: 'human',
+            level: 'info',
+            public: false,
+            action: 'inform',
+            delivered: 3,
+            acknowledged: 2,
+            starts_at: NOW - 9000,
+            expires_at: null,
+            revoked_at: NOW - 1800,
+          },
+        ],
+        leases: [],
+      },
+    });
+
+    const { calls } = mockHost(
+      adminBaseRoutes({
+        '/api/admin/overview': { body: overview },
+        '/api/site-notices': { body: { notices: [] } },
+        '/api/admin/settings': {
+          body: { planner_can_create_tasks: { value: true, startup: true, overridden: false, version: 0 } },
+        },
+        'POST /api/admin/notices': { body: { id: 7 } },
+      }),
+    );
+
+    renderAdmin('/admin?tab=config');
+
+    const activeRegion = await screen.findByRole('region', { name: '现有公告列表' });
+    expect(await within(activeRegion).findByRole('button', { name: '查看全文' })).toBeVisible();
+    // Expired / revoked / superseded notices belong in the collapsible historical section.
+    expect(within(activeRegion).queryByText('已被替代的旧调度广播')).toBeNull();
+    expect(within(activeRegion).queryByText('已撤销的历史公告')).toBeNull();
+    // Destructive revoke button uses danger styling.
+    expect(within(activeRegion).getByRole('button', { name: '撤销' })).toHaveClass('button-danger');
+
+    // Clicking "查看全文" opens a modal containing the full notice text.
+    fireEvent.click(within(activeRegion).getByRole('button', { name: '查看全文' }));
+    const detailDialog = await screen.findByRole('dialog');
+    expect(within(detailDialog).getByText(/第二行补充细节/)).toBeVisible();
+    const closeBtns = within(detailDialog).getAllByRole('button', { name: '关闭' });
+    fireEvent.click(closeBtns[closeBtns.length - 1]);
+
+    // Historical section holds revoked & superseded notices.
+    fireEvent.click(screen.getByText(/历史公告（已过期 \/ 已撤销 \/ 已替代）/));
+    const historyRegion = screen.getByRole('region', { name: '历史公告列表' });
+    expect(within(historyRegion).getByText('已被替代的旧调度广播')).toBeVisible();
+    expect(within(historyRegion).getByText('已撤销的历史公告')).toBeVisible();
+
+    // Clickable explanation toggles explain setting and broadcast action effects.
+    const settingHelpBtn = screen.getByRole('button', { name: '查看允许 Planner 创建任务效果说明' });
+    expect(settingHelpBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(settingHelpBtn);
+    expect(settingHelpBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/可随时「恢复启动值」回退到服务启动配置/)).toBeVisible();
+
+    // Publishing a high-impact pause broadcast uses danger button and asks for confirmation.
+    fireEvent.change(screen.getByLabelText('动作'), { target: { value: 'pause' } });
+    fireEvent.change(screen.getByLabelText('公告正文'), { target: { value: '紧急暂停新接单' } });
+    const publishBtn = screen.getByRole('button', { name: '发布公告' });
+    expect(publishBtn).toHaveClass('button-danger');
+    fireEvent.click(publishBtn);
+
+    const pauseDialog = await screen.findByRole('dialog');
+    expect(within(pauseDialog).getByText(/暂停领取新的证明节点/)).toBeVisible();
+    fireEvent.click(within(pauseDialog).getByRole('button', { name: '确认发布暂停广播' }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.method === 'POST' &&
+            c.path === '/api/admin/notices' &&
+            (c.body as Record<string, unknown>).action === 'pause',
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('orders online verifiers before offline verifiers by default and retains muted 0-count audit entry in GithubTab', async () => {
+    const overview = sampleOverview({
+      live: {
+        ...sampleOverview().live,
+        workers: [
+          { worker_id: 'w-offline-1', status: 'OFFLINE', active_jobs: 0, max_concurrency: 4, trusted: true },
+          { worker_id: 'w-online-1', status: 'ONLINE', active_jobs: 1, max_concurrency: 4, trusted: true },
+        ],
+      },
+      github: {
+        deadline: null,
+        requests: [],
+        members: [{ github_id: 101, login: 'ada', member_id: 'ada', roles: ['admin'] }],
+        legacy: [],
+        audit: [],
+      },
+    });
+    mockHost(
+      adminBaseRoutes({
+        '/api/admin/overview': { body: overview },
+        '/api/verifiers': {
+          body: {
+            verifier_mode: 'remote',
+            online_workers: 1,
+            total_workers: 2,
+            workers: [
+              { worker_id: 'w-offline-1', status: 'OFFLINE', backend: 'lean', active_jobs: 0, max_concurrency: 4, jobs_completed: 99, jobs_failed: 0, trusted: true },
+              { worker_id: 'w-online-1', status: 'ONLINE', backend: 'lean', active_jobs: 1, max_concurrency: 4, jobs_completed: 5, jobs_failed: 0, trusted: true },
+            ],
+            jobs: { QUEUED: 0, CLAIMED: 1, DONE: 104, FAILED: 0 },
+          },
+        },
+      }),
+    );
+
+    renderAdmin('/admin?tab=verifiers');
+    const workersTable = await screen.findByRole('region', { name: '已登记验证节点' });
+    await within(workersTable).findByText('w-online-1');
+    const rows = within(workersTable).getAllByRole('row').slice(1);
+    expect(rows[0].textContent).toContain('w-online-1');
+    expect(rows[1].textContent).toContain('w-offline-1');
+
+    // Switch to GitHub tab: 0-count audit log remains visible & muted, and deactivate button uses danger styling.
+    fireEvent.click(screen.getByRole('tab', { name: 'GitHub 团队' }));
+    const auditSummary = await screen.findByText('最近团队管理审计日志');
+    const auditDetails = auditSummary.closest('details')!;
+    expect(auditDetails).toHaveAttribute('data-empty', 'true');
+    expect(within(auditDetails).getByText('0 条')).toBeVisible();
+    const membersRegion = screen.getByRole('region', { name: '已绑定 GitHub 成员' });
+    expect(within(membersRegion).getByRole('button', { name: '停用成员' })).toHaveClass('button-danger');
+  });
+});

@@ -101,6 +101,11 @@
   cursor: not-allowed;
 }
 
+.wb-pill[data-empty='true'] {
+  color: var(--subtle);
+  opacity: 0.65;
+}
+
 .wb-pill:enabled:hover {
   color: var(--text);
   border-color: var(--line-strong);

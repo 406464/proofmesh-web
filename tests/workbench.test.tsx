@@ -536,6 +536,10 @@ describe('WorkbenchPage · task directory & creation', () => {
 
     /* Status filter pill */
     const statusGroup = screen.getByRole('group', { name: '按任务状态筛选' });
+    // 0-count status pills stay visible and muted instead of disappearing (#291).
+    const archivedPill = within(statusGroup).getByRole('button', { name: /已归档/ });
+    expect(archivedPill).toBeVisible();
+    expect(archivedPill).toHaveAttribute('data-empty', 'true');
     fireEvent.click(within(statusGroup).getByRole('button', { name: /已合并/ }));
     expect(screen.getByText('L-task-010')).toBeInTheDocument();
     expect(screen.queryByText('L-deep-tree-069')).not.toBeInTheDocument();
