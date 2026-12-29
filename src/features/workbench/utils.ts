@@ -1,6 +1,7 @@
 /* Pure helpers, status metadata and tree flattening for the proof workbench. */
 
 import type {
+  NodeDetail,
   NodeRow,
   TaskDetail,
   TaskListItem,
@@ -125,6 +126,17 @@ export function taskStatusMeta(status?: string | null): { label: string; tone: B
   return TASK_STATUS_META[key] ?? { label: key === 'UNKNOWN' ? '未知状态' : '其他状态', tone: 'muted' };
 }
 
+/** True when a node is locked in formal Lean verification (`ProofMesh#1353`). */
+export function isNodeVerifying(status?: string | null): boolean {
+  return status === 'VERIFYING';
+}
+
+/** Only active, unpaused OPEN nodes are claimable; VERIFYING is strictly locked. */
+export function isNodeClaimable(
+  node: Pick<NodeRow, 'status' | 'dispatch_paused'> | null | undefined,
+): boolean {
+  return Boolean(node && node.status === 'OPEN' && !node.dispatch_paused);
+}
 const CHECK_LABELS: Record<string, string> = {
   LEAN_CHECKED: 'Lean 已核验',
   MOCK_CHECKED: 'Mock 已检查',
@@ -252,6 +264,101 @@ export function formatLeaseRemaining(expiresAt: number | null | undefined, nowMs
   const secs = diffSec % 60;
   if (mins < 60) return `剩余 ${mins} 分 ${secs} 秒`;
   return `剩余 ${(diffSec / 3600).toFixed(1)} 小时`;
+}
+
+/** Never derives an expired lease string for VERIFYING or other non-LEASED nodes. */
+export function formatNodeLeaseRemaining(
+  node: Pick<NodeRow, 'status' | 'lease_expires_at'> | null | undefined,
+  nowMs: number,
+): string | null {
+  if (!node || node.status !== 'LEASED') return null;
+  if (typeof node.lease_expires_at !== 'number' || !Number.isFinite(node.lease_expires_at)) return null;
+  return formatLeaseRemaining(node.lease_expires_at, nowMs);
+}
+
+/**
+ * Propagates a newer `NodeDetail` observed by `NodeInspector` back into the shared
+ * `TaskDetail` node list so `ProofTreeRow`, filter counts, and `DraftVerifyTab`
+ * never stay stale across tab switches. Returns the original `task` reference when
+ * nothing changed or the detail is older than the summary row.
+ */
+export function applyObservedNodeDetail(task: TaskDetail, detail: NodeDetail): TaskDetail {
+  if (task.task_id !== detail.task_id || !Array.isArray(task.nodes)) return task;
+  if (!Number.isInteger(detail.version) || !detail.status || detail.status === 'PRUNED') return task;
+
+  const index = task.nodes.findIndex((node) => node.node_id === detail.node_id);
+  if (index < 0) return task;
+
+  const existing = task.nodes[index];
+  if (typeof existing.version === 'number' && detail.version < existing.version) return task;
+
+  const nextStatus = detail.status;
+  const statusChanged = existing.status !== nextStatus;
+  const versionAdvanced = typeof existing.version === 'number' && detail.version > existing.version;
+  const clearingLease =
+    (nextStatus === 'VERIFYING' || (existing.status === 'LEASED' && nextStatus !== 'LEASED')) &&
+    Boolean(
+      existing.claimed_by != null ||
+        existing.lease_epoch != null ||
+        existing.lease_expires_at != null ||
+        existing.draft_lease_matches,
+    );
+
+  // Avoid mutating the full task tree when status, version, and lease state are unchanged.
+  if (!statusChanged && !versionAdvanced && !clearingLease) return task;
+
+  const nextStatement = detail.statement ?? existing.statement;
+  const nextDependsOn = detail.depends_on ?? existing.depends_on;
+  const nextPauseReason = detail.pause_reason;
+  const nextPauseCategory = detail.pause_category;
+  const nextGuidance = detail.planner_guidance;
+
+  const updatedNode: NodeRow = {
+    ...existing,
+    version: detail.version,
+    status: nextStatus,
+    statement: nextStatement,
+    depends_on: nextDependsOn,
+    pause_reason: nextPauseReason,
+    pause_category: nextPauseCategory,
+    planner_guidance: nextGuidance,
+    ...(nextStatus === 'VERIFYING' || (existing.status === 'LEASED' && nextStatus !== 'LEASED')
+      ? {
+          claimed_by: null,
+          lease_epoch: null,
+          lease_expires_at: null,
+          draft_lease_matches: false,
+        }
+      : {}),
+  };
+
+  const nextNodes = task.nodes.slice();
+  nextNodes[index] = updatedNode;
+
+  const patched: TaskDetail = { ...task, nodes: nextNodes };
+  if (existing.status !== nextStatus) {
+    const unpaused = !existing.dispatch_paused;
+    if (typeof patched.open_nodes === 'number') {
+      let open = patched.open_nodes;
+      if (existing.status === 'OPEN' && unpaused) open = Math.max(0, open - 1);
+      if (nextStatus === 'OPEN' && unpaused) open += 1;
+      patched.open_nodes = open;
+    }
+    if (typeof patched.leased_nodes === 'number') {
+      let leased = patched.leased_nodes;
+      if (existing.status === 'LEASED') leased = Math.max(0, leased - 1);
+      if (nextStatus === 'LEASED') leased += 1;
+      patched.leased_nodes = leased;
+    }
+    if (typeof patched.verifying_nodes === 'number') {
+      let verifying = patched.verifying_nodes;
+      if (existing.status === 'VERIFYING') verifying = Math.max(0, verifying - 1);
+      if (nextStatus === 'VERIFYING') verifying += 1;
+      patched.verifying_nodes = verifying;
+    }
+  }
+
+  return patched;
 }
 
 type TaskSummaryInput = Pick<
