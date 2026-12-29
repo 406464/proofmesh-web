@@ -8,7 +8,9 @@ import type {
   TaskNotesResponse,
 } from '@/api/types';
 import type { BadgeTone } from '@/components/ui';
+import { difficultyLabel, failureClassLabel, nodeStatusMeta } from '@/core/proofLabels';
 import type { SessionAccess } from '@/core/session';
+export { difficultyLabel, failureClassLabel, nodeStatusMeta };
 
 /** Upstream #69: visual indentation caps at level 4 so deep trees stay readable. */
 export const MAX_VISUAL_DEPTH = 4;
@@ -123,33 +125,6 @@ export function taskStatusMeta(status?: string | null): { label: string; tone: B
   return TASK_STATUS_META[key] ?? { label: key === 'UNKNOWN' ? '未知状态' : '其他状态', tone: 'muted' };
 }
 
-const NODE_STATUS_META: Record<string, { label: string; tone: BadgeTone }> = {
-  OPEN: { label: '待认领', tone: 'flesh' },
-  LEASED: { label: '证明中', tone: 'flesh' },
-  VERIFYING: { label: '核验中', tone: 'muted' },
-  VERIFIED: { label: '已验证', tone: 'skin' },
-  DECOMPOSED: { label: '已拆解', tone: 'skin' },
-  NEEDS_REPLAN: { label: '待重规划', tone: 'pit' },
-  PRUNED: { label: '已剪枝', tone: 'muted' },
-};
-
-/** Known statuses map to the avocado palette; unknown statuses render neutrally. */
-export function nodeStatusMeta(status?: string | null): { label: string; tone: BadgeTone } {
-  const key = status || 'UNKNOWN';
-  return NODE_STATUS_META[key] ?? { label: key === 'UNKNOWN' ? '未知状态' : '其他状态', tone: 'muted' };
-}
-
-const DIFFICULTY_LABELS: Record<string, string> = {
-  hard: '攻坚 hard',
-  normal: '常规 normal',
-  chore: '常规 chore',
-};
-
-export function difficultyLabel(difficulty?: string | null): string {
-  if (!difficulty) return '—';
-  return DIFFICULTY_LABELS[difficulty] ?? difficulty;
-}
-
 const CHECK_LABELS: Record<string, string> = {
   LEAN_CHECKED: 'Lean 已核验',
   MOCK_CHECKED: 'Mock 已检查',
@@ -178,11 +153,11 @@ export function pauseCategoryLabel(category?: string | null): string {
 }
 
 export const DISPATCH_PAUSE_CATEGORIES = [
-  { value: 'MANUAL', label: 'MANUAL · 手动暂停' },
-  { value: 'HARD_WALL', label: 'HARD_WALL · 难题瓶颈' },
-  { value: 'DUPLICATE_LEMMA', label: 'DUPLICATE_LEMMA · 重复引理' },
-  { value: 'COMPUTE_WALL', label: 'COMPUTE_WALL · 算力瓶颈' },
-  { value: 'MISSING_IMPORT', label: 'MISSING_IMPORT · 缺少导入' },
+  { value: 'MANUAL', label: '手动暂停' },
+  { value: 'HARD_WALL', label: '难题瓶颈' },
+  { value: 'DUPLICATE_LEMMA', label: '重复引理' },
+  { value: 'COMPUTE_WALL', label: '算力瓶颈' },
+  { value: 'MISSING_IMPORT', label: '缺少导入' },
 ] as const;
 
 const NOTE_KIND_META: Record<string, { label: string; tone: BadgeTone }> = {
@@ -200,11 +175,11 @@ export function noteKindMeta(kind?: string | null): { label: string; tone: Badge
 }
 
 export const NOTE_KIND_OPTIONS = [
-  { value: 'proof_idea', label: '证明思路 (proof_idea)', plannerOnly: false },
-  { value: 'blocker', label: '阻塞反馈 (blocker)', plannerOnly: false },
-  { value: 'mathlib_tip', label: 'Mathlib 提示 (mathlib_tip)', plannerOnly: false },
-  { value: 'question', label: '提问 (question)', plannerOnly: false },
-  { value: 'planner_broadcast', label: '规划广播 (planner_broadcast)', plannerOnly: true },
+  { value: 'proof_idea', label: '证明思路', plannerOnly: false },
+  { value: 'blocker', label: '阻塞反馈', plannerOnly: false },
+  { value: 'mathlib_tip', label: 'Mathlib 提示', plannerOnly: false },
+  { value: 'question', label: '提问', plannerOnly: false },
+  { value: 'planner_broadcast', label: '规划广播', plannerOnly: true },
 ] as const;
 
 const COUNTEREXAMPLE_DISPOSITION_META: Record<string, { label: string; tone: BadgeTone }> = {
@@ -395,7 +370,35 @@ export function hasFailureHistory(node: NodeRow): boolean | null {
   return Boolean(cache?.length || counterexamples?.length);
 }
 
+const PURE_DELIMITER_LINE = /^[()[\]{}:;,.\-|/\\\s]+$/;
+
+function cleanPreviewLine(raw: string): string {
+  let text = raw.trim();
+  if (!text) return '';
+  // Remove standalone or trailing proof-starter boilerplate (`:= by`, `:= by sorry`, `:= sorry`, `by`, `sorry`).
+  text = text
+    .replace(/\s*:=\s*(?:by(?:\s+sorry)?|sorry)\s*$/i, '')
+    .replace(/^(?::=\s*)?(?:by(?:\s+sorry)?|sorry)\s*$/i, '')
+    .replace(/\s+\bby\b\s*$/i, '');
+  // Remove empty parentheses/brackets that add visual noise in one-line tree previews.
+  let prev: string;
+  do {
+    prev = text;
+    text = text.replace(/\(\s*\)|\{\s*\}|\[\s*\]/g, '');
+  } while (text !== prev);
+  // Strip a dangling line-ending opener when arguments wrap to the next line.
+  text = text
+    .replace(/\s+[([{]\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!text || PURE_DELIMITER_LINE.test(text)) return '';
+  return text;
+}
+
 export function statementFirstLine(statement: string): string {
-  const line = statement.split('\n').map((part) => part.trim()).find(Boolean) ?? '';
-  return line.length > 92 ? `${line.slice(0, 91)}…` : line;
+  const rawLines = statement.split('\n').map((part) => part.trim()).filter(Boolean);
+  if (rawLines.length === 0) return '';
+  const cleaned = rawLines.map(cleanPreviewLine).find(Boolean) ?? '';
+  if (!cleaned) return '';
+  return cleaned.length > 92 ? `${cleaned.slice(0, 91)}…` : cleaned;
 }

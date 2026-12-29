@@ -383,7 +383,7 @@ describe('Admin node attribution', () => {
     renderAdmin();
     fireEvent.click(await screen.findByRole('tab', { name: '归属更正' }));
     await lookup();
-    for (const text of ['p375', 'VERIFIED', 'hard', 'Proxy:cli', 'Proxy', '暂无归属变更记录']) {
+    for (const text of ['p375', '已验证', '困难攻坚', 'Proxy:cli', 'Proxy', '暂无归属变更记录']) {
       expect(screen.getByText(text)).toBeInTheDocument();
     }
     const submit = screen.getByRole('button', { name: '提交更正' });
@@ -418,13 +418,35 @@ describe('Admin node attribution', () => {
     }));
     renderAdmin(tab);
     await lookup();
-    expect(screen.getByText(/仅 VERIFIED 和 DECOMPOSED/)).toBeInTheDocument();
+    expect(screen.getByText(/仅「已验证」和「已拆解」/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '提交更正' })).toBeDisabled();
     fireEvent.change(screen.getByLabelText('节点 ID'), { target: { value: 'gone' } });
     expect(screen.queryByText('Proxy:cli')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
     expect(await screen.findByText(/未找到节点/)).toBeInTheDocument();
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('summarizes long 1000-char attribution reasons with full-text modal and scroll-bounded history (#291)', async () => {
+    const longReason = `${'核对原始对话记录与代交提交哈希，确认该引理由原作者独立推导并委托提交。'.repeat(12)}[END_MARKER]`;
+    mockHost(adminBaseRoutes({
+      [path]: {
+        body: {
+          ...node,
+          history: [
+            { id: 88, at: 1744000100, actor: 'ops', old_contributor: 'Proxy:cli', new_contributor: 'Alice:claude', reason: longReason },
+          ],
+        },
+      },
+    }));
+    renderAdmin(tab);
+    await lookup();
+    const historyRegion = screen.getByRole('region', { name: '节点归属变更记录' });
+    expect(historyRegion).toHaveAttribute('data-scroll-y', 'true');
+    expect(within(historyRegion).queryByText(/\[END_MARKER\]/)).toBeNull();
+    fireEvent.click(within(historyRegion).getByRole('button', { name: '查看全文' }));
+    const dialog = await screen.findByRole('dialog', { name: '归属变更详情 #88' });
+    expect(within(dialog).getByText(/\[END_MARKER\]/)).toBeInTheDocument();
   });
 
   it('distinguishes a missing node from an unavailable route on 404', async () => {

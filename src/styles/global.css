@@ -2590,7 +2590,9 @@ main:focus {
 .lean-code-actions {
   grid-column: 2;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   padding: 6px 8px;
 }

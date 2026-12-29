@@ -7,10 +7,10 @@ import { commands, mcpToolResult } from '@/api/endpoints';
 import type { Json, NodeRow, TaskDetail } from '@/api/types';
 import { Badge, LeanCode, useToast } from '@/components/ui';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
-import { formatMillis } from '@/core/format';
+import { formatMillis, summarizeText } from '@/core/format';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
-import { parseListInput } from './utils';
+import { nodeStatusMeta, parseListInput } from './utils';
 
 interface DraftDiagnostic {
   severity?: string;
@@ -90,7 +90,7 @@ export interface DraftVerifyTabProps {
 
 function leaseProblem(node: NodeRow | null, memberId: string | null, clockOffsetMs: number) {
   if (!node) return '请选择目标证明节点';
-  if (node.status !== 'LEASED') return '请先通过客户端认领节点，再刷新工作台。';
+  if (node.status !== 'LEASED') return '请先认领节点后再验证草稿（可直接在下方点击「认领此节点」或通过客户端认领）。';
   if (!(node.draft_lease_matches ?? (memberId && node.claimed_by === memberId))) {
     return '租约属于其他成员或代理，请使用认领节点的身份验证草稿。';
   }
@@ -360,7 +360,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                         : '';
                     return (
                       <option key={node.node_id} value={node.node_id}>
-                        {node.node_id} · {node.status}{leaseTag}
+                        {node.node_id} · {nodeStatusMeta(node.status).label}{leaseTag}
                       </option>
                     );
                   })}
@@ -378,7 +378,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                           : '草稿验证需要先持有节点租约。'
                         : selectedNode.status === 'LEASED'
                           ? unavailable
-                          : `当前节点状态为 ${selectedNode.status}，无法直接运行草稿验证。`}
+                          : `当前节点状态为「${nodeStatusMeta(selectedNode.status).label}」，无法直接运行草稿验证。`}
                     </span>
                     {canClaimSelected ? (
                       <button
@@ -387,7 +387,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                         disabled={busy || claiming || Boolean(pendingJob)}
                         onClick={() => void handleClaimNode()}
                       >
-                        {claiming ? '认领中…' : '认领此节点（claim_node）'}
+                        {claiming ? '认领中…' : '认领此节点'}
                       </button>
                     ) : null}
                   </div>
@@ -504,6 +504,8 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
         )}
       </section>
 
+      {canVerify && parsedResult !== null ? <DraftResultPanel result={parsedResult} /> : null}
+
       {canVerify && (
         <form className="card stack" aria-label="查询验证作业" onSubmit={(event) => {
           event.preventDefault();
@@ -520,28 +522,30 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
             </button>
           </div>
           {recentJobs.length > 0 && (
-            <div className="cluster">
-              <span className="hint">最近作业</span>
-              {recentJobs.map((job) => (
-                <button
-                  key={job.job_id}
-                  type="button"
-                  className="button button-small button-quiet wb-mono"
-                  title={job.node_id && `节点 ${job.node_id}`}
-                  disabled={job.busy}
-                  onClick={() => {
-                    if (job !== currentJob && job.result && job.pending === false) {
-                      setHistory({ key: draftKey, id: job.job_id });
-                    } else lookupJob(job.job_id);
-                  }}
-                >
-                  {job.job_id}
-                </button>
-              ))}
+            <div className="stack" data-gap="xs">
+              <span className="hint">最近作业（{recentJobs.length}）</span>
+              <div className="cluster wb-history-scroll-sm" tabIndex={0} aria-label="最近验证作业列表">
+                {recentJobs.map((job) => (
+                  <button
+                    key={job.job_id}
+                    type="button"
+                    className="button button-small button-quiet wb-mono"
+                    title={job.node_id && `节点 ${job.node_id}`}
+                    disabled={job.busy}
+                    onClick={() => {
+                      if (job !== currentJob && job.result && job.pending === false) {
+                        setHistory({ key: draftKey, id: job.job_id });
+                      } else lookupJob(job.job_id);
+                    }}
+                  >
+                    {job.job_id}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           {historicalJob && (
-            <section className="wb-subcard stack" aria-label="历史作业结果">
+            <section className="wb-subcard stack wb-history-scroll" aria-label="历史作业结果" tabIndex={0}>
               <strong>历史作业 {historicalJob.job_id} · 不代表当前草稿</strong>
               <span className="hint">
                 节点 {historicalJob.node_id ?? '未提供'}
@@ -557,7 +561,6 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
           )}
         </form>
       )}
-      {canVerify && parsedResult !== null ? <DraftResultPanel result={parsedResult} /> : null}
     </div>
   );
 }
@@ -585,6 +588,12 @@ function DraftResultPanel({ result, historical }: { result: DraftVerifyResult | 
     messages.push(result.lean_error_digest);
   }
   const rawOutput = [...new Set(messages)].join('\n\n');
+  const rawLines = rawOutput ? rawOutput.split(/\r?\n/) : [];
+  const collapseRawOutput =
+    Boolean(rawOutput) && (diagnostics.length > 0 || rawLines.length > 4 || rawOutput.length > 240);
+  const rawSummary = rawOutput && collapseRawOutput && diagnostics.length === 0
+    ? summarizeText(rawOutput, 180, 3)
+    : null;
 
   return (
     <section className="card stack" aria-label={label}>
@@ -607,7 +616,7 @@ function DraftResultPanel({ result, historical }: { result: DraftVerifyResult | 
             <div key={idx} className="wb-subcard wb-diagnostic" role="listitem">
               <div className="cluster" style={{ gap: 6 }}>
                 <Badge tone={diag.severity === 'warning' ? 'flesh' : 'pit'}>
-                  {diag.severity || 'error'}
+                  {diag.severity === 'warning' ? '警告' : diag.severity === 'info' ? '提示' : '错误'}
                 </Badge>
                 {typeof diag.line === 'number' ? (
                   <span className="wb-mono hint">
@@ -621,7 +630,19 @@ function DraftResultPanel({ result, historical }: { result: DraftVerifyResult | 
         </div>
       ) : null}
 
-      {rawOutput ? <pre className="wb-pre-plain">{rawOutput}</pre> : null}
+      {rawOutput ? (
+        collapseRawOutput ? (
+          <div className="stack" data-gap="xs">
+            {rawSummary?.summary ? <pre className="wb-pre-plain">{rawSummary.summary}</pre> : null}
+            <details className="wb-disclosure">
+              <summary>查看原始编译日志（{rawLines.length} 行）</summary>
+              <pre className="wb-pre-plain wb-scroll-pre" style={{ marginTop: 8 }}>{rawOutput}</pre>
+            </details>
+          </div>
+        ) : (
+          <pre className="wb-pre-plain">{rawOutput}</pre>
+        )
+      ) : null}
     </section>
   );
 }
