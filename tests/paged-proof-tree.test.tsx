@@ -106,7 +106,7 @@ describe('paged proof tree on the workbench route', () => {
     expect(screen.getByRole('tab', { name: /证明树/ })).toHaveTextContent('8,723');
     expect(screen.getByRole('region', { name: '任务概览' })).toHaveTextContent('8,306 / 8,462');
     expect(screen.getByRole('button', { name: /含失败记录/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^OPEN/ })).toHaveTextContent('155');
+    expect(screen.getByRole('button', { name: /^待认领/ })).toHaveTextContent('155');
     expect(screen.getByText('第 1 页 · 本页 50 条')).toBeVisible();
 
     fireEvent.click(screen.getByText('查看根冻结命题与共享前置代码'));
@@ -285,7 +285,7 @@ describe('paged proof tree on the workbench route', () => {
     const list = screen.getByRole('region', { name: '证明树列表' });
     fireEvent.scroll(list, { target: { scrollTop: 1351 } });
     const request = vi.spyOn(reads, 'taskNodes').mockReturnValueOnce(delayed.promise);
-    fireEvent.click(screen.getByRole('button', { name: /^OPEN/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^待认领/ }));
     expect(list.scrollTop).toBe(0);
     await waitFor(() => expect(request).toHaveBeenCalled());
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: ' needle & % ' } });
@@ -317,9 +317,9 @@ describe('paged proof tree on the workbench route', () => {
     });
     await screen.findByText('Preview left');
     const request = vi.spyOn(reads, 'taskNodes').mockReturnValueOnce(delayed.promise);
-    fireEvent.click(screen.getByRole('button', { name: /^OPEN/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^待认领/ }));
     expect(request.mock.calls[0][2]).toEqual({ q: '', status: 'OPEN' });
-    fireEvent.click(screen.getByRole('button', { name: /^VERIFIED/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^已验证/ }));
     await screen.findByText('Preview current');
     await act(async () => {
       if (outcome === 'resolve') delayed.resolve(page([row('obsolete', 'root')], 'old').body);
@@ -731,7 +731,7 @@ describe('VERIFYING locks in the paged and legacy workbench', () => {
   const head = { ...overview, counts, total_leaves: 2, verified_leaves: 0, open_nodes: 1,
     leased_nodes: 0, needs_replan_nodes: 0, paused_count: 0 };
   const query = nodes + '?status=VERIFYING&limit=50';
-  const filter = () => screen.getByRole('button', { name: /^VERIFYING/ });
+  const filter = () => screen.getByRole('button', { name: /^核验中/ });
 
   it('shows and filters the lock without treating it as OPEN, LEASED or VERIFIED', async () => {
     const { taskReads } = open({
@@ -792,7 +792,7 @@ describe('VERIFYING locks in the paged and legacy workbench', () => {
     await screen.findByText('没有匹配当前筛选条件的节点');
     previous = true;
     fireEvent(document, new Event('visibilitychange'));
-    await waitFor(() => expect(screen.queryByRole('button', {name: /^VERIFYING/})).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', {name: /^核验中/})).toBeNull());
     expect(await screen.findByText('Preview free')).toBeVisible();
     expect(taskReads().filter(p => p === query)).toHaveLength(1);
   });
@@ -800,7 +800,7 @@ describe('VERIFYING locks in the paged and legacy workbench', () => {
   it('keeps the old paged host free of unsupported filters and guessed counts', async () => {
     const { taskReads } = open();
     await screen.findByText('Preview left');
-    expect(screen.queryByRole('button', { name: /^VERIFYING/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^核验中/ })).toBeNull();
     expect(screen.getByRole('region',{name:'任务概览'})).not.toHaveTextContent('核验中');
     expect(taskReads()).toEqual([tree, branch('root')]);
   });

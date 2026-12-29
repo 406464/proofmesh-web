@@ -7,9 +7,9 @@ import { useQuery } from '@/core/hooks';
 import { commands, reads } from '@/api/endpoints';
 import type { CountCounterexample, NodeRow, Solvability } from '@/api/types';
 import { MarkdownBody } from '@/components/MarkdownPreview';
-import { Badge, CopyButton, LeanCode, useConfirm, useToast } from '@/components/ui';
+import { Badge, CopyButton, LeanCode, Modal, useConfirm, useToast } from '@/components/ui';
 import { basePath } from '@/core/base';
-import { formatClock, formatSolvabilityTag } from '@/core/format';
+import { formatClock, formatSolvabilityTag, summarizeText } from '@/core/format';
 import { useSessionAccess } from '@/core/session';
 import {
   CounterexampleModal,
@@ -24,6 +24,7 @@ import {
   currentFailureRecords,
   difficultyLabel,
   downloadLeanFile,
+  failureClassLabel,
   formatLeaseRemaining,
   MISSING_LEASE_EPOCH,
   nodeStatusMeta,
@@ -161,6 +162,7 @@ export function NodeInspector({
   const [dispatchTarget, setDispatchTarget] = useState<{ taskId: string; node: NodeRow } | null>(null);
   const [replanOpen, setReplanOpen] = useState(false);
   const [reviewingCe, setReviewingCe] = useState<CountCounterexample | null>(null);
+  const [viewingCe, setViewingCe] = useState<CountCounterexample | null>(null);
   const [releasing, setReleasing] = useState(false);
 
   const [clockOffsetMs, setClockOffsetMs] = useState(() =>
@@ -246,7 +248,7 @@ export function NodeInspector({
       title: `强制释放 ${nodeId} 的租约？`,
       body: (
         <p className="hint">
-          当前持有者 <strong className="wb-mono">{holder}</strong>（第 {epoch} 轮）未提交的进度将被中断，节点将重新变为开放（OPEN）。
+          当前持有者 <strong className="wb-mono">{holder}</strong>（第 {epoch} 轮）未提交的进度将被中断，节点将重新变为待认领状态。
         </p>
       ),
       confirmLabel: '确认强制释放',
@@ -565,17 +567,42 @@ export function NodeInspector({
           {bootstrap.task_tree_pages === true && !current ? (
             <p className="hint">{detail.error ? '未读取完整命题' : '正在读取完整命题…'}</p>
           ) : (
-            <LeanCode code={node.statement || ''} title={`${node.node_id} · 冻结命题`} maxHeight={260} />
+            <LeanCode
+              code={node.statement || ''}
+              title={`${node.node_id} · 冻结命题`}
+              maxHeight={260}
+              expandable
+              onDownload={node.statement ? () => downloadLeanFile(`${node.node_id}-statement.lean`, node.statement!) : undefined}
+              downloadLabel="下载命题 (.lean)"
+            />
           )}
         </section>
 
         {verified && (fragment ? (
           <section className="wb-section" aria-label="已验证证明代码">
-            <LeanCode code={fragment} title="已验证证明片段" maxHeight={280} />
-            <p className="hint">按顺序导出已保存的导入、辅助引理和证明体。片段依赖任务上下文，不能代替合并证明。</p>
-            <button type="button" className="button button-small" onClick={() => downloadLeanFile(`${node.node_id}.lean`, fragment)}>
-              下载证明片段 (.lean)
-            </button>
+            <details className="wb-disclosure">
+              <summary>查看已验证证明代码</summary>
+              <div className="stack" data-gap="sm" style={{ marginTop: 10 }}>
+                <LeanCode
+                  code={fragment}
+                  title="已验证证明片段"
+                  maxHeight={280}
+                  expandable
+                  onDownload={() => downloadLeanFile(`${node.node_id}.lean`, fragment)}
+                  downloadLabel="下载证明片段 (.lean)"
+                />
+                <p className="hint">按顺序导出已保存的导入、辅助引理和证明体；片段依赖任务上下文，不能代替合并证明。</p>
+              </div>
+            </details>
+            <div>
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => downloadLeanFile(`${node.node_id}.lean`, fragment)}
+              >
+                下载证明片段 (.lean)
+              </button>
+            </div>
           </section>
         ) : <p className="hint">此节点未保存证明体。</p>)}
 
@@ -610,67 +637,129 @@ export function NodeInspector({
               <h3>失败历史与反例记录</h3>
               <Badge tone="muted">非权威参考</Badge>
             </div>
-            <p className="hint">以下记录来自过往尝试缓存与计数反例报告，仅作非权威参考，仍以 Lean 核验为准。</p>
+            <p className="hint">以下记录仅作非权威参考，仍以 Lean 核验为准。</p>
 
-            {cache?.length ? (
-              <div className="stack" data-gap="sm">
-                {cache.map((entry, idx) => {
-                  const attempts = typeof entry.attempts === 'number' ? ` · ${entry.attempts} 次` : '';
-                  return (
-                    <div key={`${entry.failure_class}-${entry.strategy_fingerprint}-${idx}`} className="wb-subcard">
-                      <div className="cluster" style={{ justifyContent: 'space-between' }}>
-                        <Badge tone="pit">{entry.failure_class}</Badge>
-                        <span className="wb-mono hint">
-                          {entry.strategy_fingerprint}
-                          {attempts}
-                        </span>
+            <div className="stack wb-history-scroll" data-gap="sm" tabIndex={0} aria-label="失败历史滚动列表">
+              {cache?.length ? (
+                <div className="stack" data-gap="sm">
+                  {cache.map((entry, idx) => {
+                    const attempts = typeof entry.attempts === 'number' ? ` · ${entry.attempts} 次` : '';
+                    return (
+                      <div key={`${entry.failure_class}-${entry.strategy_fingerprint}-${idx}`} className="wb-subcard">
+                        <div className="cluster" style={{ justifyContent: 'space-between' }}>
+                          <Badge tone="pit" title={entry.failure_class}>
+                            {failureClassLabel(entry.failure_class)}
+                          </Badge>
+                          <span className="wb-mono hint">
+                            {entry.strategy_fingerprint}
+                            {attempts}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
+                    );
+                  })}
+                </div>
+              ) : null}
 
-            {counterexamples?.length ? (
-              <div className="stack" data-gap="sm">
-                {counterexamples.map((ce) => {
-                  const disp = counterexampleDispositionMeta(ce.disposition);
-                  return (
-                    <div key={ce.failure_id} className="wb-subcard">
-                      <div className="cluster" style={{ justifyContent: 'space-between' }}>
-                        <span className="wb-mono">反例 #{ce.failure_id}</span>
-                        <Badge tone={disp.tone}>{disp.label}</Badge>
-                      </div>
-                      <p className="wb-mono wb-ce-line">{ce.instance}</p>
-                      <p className="hint">
-                        左界 {ce.lhs_lower_bound} &gt; 右界 {ce.rhs_upper_bound} · 复现：
-                        <code className="wb-mono">{ce.reproduction}</code>
-                      </p>
-                      {ce.review_note ? (
+              {counterexamples?.length ? (
+                <div className="stack" data-gap="sm">
+                  {counterexamples.map((ce) => {
+                    const disp = counterexampleDispositionMeta(ce.disposition);
+                    const instancePreview = summarizeText(ce.instance, 100, 2);
+                    const notePreview = ce.review_note ? summarizeText(ce.review_note, 90, 2) : null;
+                    const reproPreview = ce.reproduction ? summarizeText(ce.reproduction, 72, 1) : null;
+                    return (
+                      <div key={ce.failure_id} className="wb-subcard">
+                        <div className="cluster" style={{ justifyContent: 'space-between' }}>
+                          <span className="wb-mono">反例 #{ce.failure_id}</span>
+                          <Badge tone={disp.tone}>{disp.label}</Badge>
+                        </div>
+                        <p className="wb-mono wb-ce-line">{instancePreview.summary}</p>
                         <p className="hint">
-                          复核：{ce.reviewed_by ? `${ce.reviewed_by} · ` : ''}
-                          {ce.review_note}
+                          左界 {ce.lhs_lower_bound} &gt; 右界 {ce.rhs_upper_bound}
+                          {reproPreview && !reproPreview.truncated ? (
+                            <>
+                              {' '}· 复现：<code className="wb-mono">{reproPreview.summary}</code>
+                            </>
+                          ) : null}
                         </p>
-                      ) : null}
-                      {canManage && hasPlanner && ce.disposition === 'PENDING' && node.status !== 'PRUNED' ? (
-                        <div>
+                        {notePreview ? (
+                          <p className="hint">
+                            复核：{ce.reviewed_by ? `${ce.reviewed_by} · ` : ''}
+                            {notePreview.summary}
+                          </p>
+                        ) : null}
+                        <div className="cluster" style={{ gap: 8 }}>
                           <button
                             type="button"
                             className="button button-small button-quiet"
-                            onClick={() => setReviewingCe(ce)}
+                            onClick={() => setViewingCe(ce)}
                           >
-                            复核反例
+                            查看详情
                           </button>
+                          {canManage && hasPlanner && ce.disposition === 'PENDING' && node.status !== 'PRUNED' ? (
+                            <button
+                              type="button"
+                              className="button button-small button-quiet"
+                              onClick={() => setReviewingCe(ce)}
+                            >
+                              复核反例
+                            </button>
+                          ) : null}
                         </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
           </section>
         ) : null}
       </div>
+
+      <Modal
+        open={Boolean(viewingCe)}
+        onClose={() => setViewingCe(null)}
+        title={viewingCe ? `反例详情 #${viewingCe.failure_id}` : '反例详情'}
+        size="md"
+        footer={
+          <button type="button" className="button button-small button-primary" onClick={() => setViewingCe(null)}>
+            关闭
+          </button>
+        }
+      >
+        {viewingCe ? (() => {
+          const disp = counterexampleDispositionMeta(viewingCe.disposition);
+          return (
+            <div className="stack" data-gap="sm">
+              <div className="cluster" style={{ gap: 8 }}>
+                <Badge tone={disp.tone}>{disp.label}</Badge>
+                <span className="hint">
+                  左界 {viewingCe.lhs_lower_bound} &gt; 右界 {viewingCe.rhs_upper_bound}
+                </span>
+              </div>
+              <div>
+                <span className="field-label">反例实例</span>
+                <pre className="wb-pre-plain wb-scroll-pre">{viewingCe.instance}</pre>
+              </div>
+              {viewingCe.reproduction ? (
+                <div>
+                  <span className="field-label">复现命令 / 过程</span>
+                  <pre className="wb-pre-plain wb-scroll-pre">{viewingCe.reproduction}</pre>
+                </div>
+              ) : null}
+              {viewingCe.review_note ? (
+                <div>
+                  <span className="field-label">
+                    复核记录{viewingCe.reviewed_by ? `（${viewingCe.reviewed_by}）` : ''}
+                  </span>
+                  <pre className="wb-pre-plain wb-scroll-pre">{viewingCe.review_note}</pre>
+                </div>
+              ) : null}
+            </div>
+          );
+        })() : null}
+      </Modal>
 
       {/* Action modals */}
       <GuidanceModal

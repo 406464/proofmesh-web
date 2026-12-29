@@ -790,8 +790,8 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     expect(failedBadge).toHaveAttribute('data-tone', 'muted');
     expect(within(deep3Side).queryByText('FAILED')).toBeNull();
 
-    /* Filter by PAUSED shows only deep-4-side */
-    fireEvent.click(screen.getByRole('button', { name: /PAUSED/ }));
+    /* Filter by 已暂停 shows only deep-4-side */
+    fireEvent.click(screen.getByRole('button', { name: /已暂停/ }));
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(1);
     expect(within(screen.getByRole('list')).getByText('deep-4-side')).toBeInTheDocument();
 
@@ -1031,7 +1031,7 @@ describe('WorkbenchPage · deep proof tree (#69) & node inspector actions', () =
     const inspector = screen.getByLabelText('节点详检 deep-2-side');
     expect(await within(inspector).findByText('保留 hWindow 假设后重新拆分。')).toBeInTheDocument();
     expect(within(inspector).getByText('非权威参考')).toBeInTheDocument();
-    expect(within(inspector).getByText('GOAL_MISMATCH')).toBeInTheDocument();
+    expect(within(inspector).getByText('目标不匹配')).toBeInTheDocument();
 
     /* 1. Guidance update */
     fireEvent.click(await within(inspector).findByRole('button', { name: '编辑/清除指引' }));
@@ -1715,11 +1715,15 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     renderWorkbench('/workbench/L-deep-tree-069?tab=proposals');
     expect(await screen.findByText('prop_deep_1')).toBeVisible();
     expect(screen.getByText('目标 v1')).toBeVisible();
-    expect(screen.getByText('deep-shared')).toBeVisible();
-    expect(screen.getByText('辅助引理（glue_helpers）')).toBeVisible();
-    expect(screen.getByText('胶水证明（glue_proof）')).toBeVisible();
-    expect(document.body.textContent).toContain('helper_odd');
-    expect(document.body.textContent).toContain('exact deep_1_b');
+    // Proposals show summary first; click to inspect full child specs, shared children, and glue code.
+    fireEvent.click(screen.getByRole('button', { name: '查看提案详情' }));
+    const detailDialog = await screen.findByRole('dialog', { name: '提案详情 · prop_deep_1' });
+    expect(within(detailDialog).getByText('deep-shared')).toBeVisible();
+    expect(within(detailDialog).getByText('辅助引理')).toBeVisible();
+    expect(within(detailDialog).getByText('胶水证明')).toBeVisible();
+    expect(detailDialog.textContent).toContain('helper_odd');
+    expect(detailDialog.textContent).toContain('exact deep_1_b');
+    fireEvent.click(within(detailDialog).getAllByRole('button', { name: '关闭' })[0]);
     expect(calls.some(({ path }) => path === '/mcp')).toBe(false);
     expect(screen.queryByLabelText(/探索并行上限/)).toBeNull();
 
@@ -2711,7 +2715,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(helpersInput.getAttribute('placeholder')).not.toContain('private');
     expect(screen.getByText(/请勿使用 private/)).toBeVisible();
 
-    fireEvent.click(screen.getByRole('button', { name: '认领此节点（claim_node）' }));
+    fireEvent.click(screen.getByRole('button', { name: '认领此节点' }));
     await waitFor(() => {
       const claimCall = calls.find(
         (call) => call.method === 'POST' && call.path === '/mcp'
@@ -2738,7 +2742,7 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     renderWorkbench('/workbench/L-deep-tree-069');
     fireEvent.click(await screen.findByRole('tab', { name: /草稿验证/ }));
     fireEvent.change(await screen.findByLabelText(/目标节点/), { target: { value: 'deep-8' } });
-    fireEvent.click(screen.getByRole('button', { name: '认领此节点（claim_node）' }));
+    fireEvent.click(screen.getByRole('button', { name: '认领此节点' }));
 
     const draftRegion = screen.getByRole('region', { name: '草稿验证' });
     const alert = await within(draftRegion).findByRole('alert');
@@ -3097,5 +3101,100 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(within(aside).queryByText(/前置依赖尚未就绪/)).toBeNull();
     expect(within(aside).queryByText(/导入或验证环境未就绪/)).toBeNull();
     expect(within(aside).queryByText(/签名索引未就绪/)).toBeNull();
+  });
+
+  it('strips meaningless by/empty parens in tree previews and distinguishes hard/normal/chore in Chinese (#291)', () => {
+    expect(treeUtils.statementFirstLine('theorem foo () (n : ℕ) : P n := by')).toBe('theorem foo (n : ℕ) : P n');
+    expect(treeUtils.statementFirstLine('by\nlemma bar () {} [] : True := by sorry')).toBe('lemma bar : True');
+    expect(treeUtils.statementFirstLine('lemma baz : True := by\n  trivial')).toBe('lemma baz : True');
+    expect(treeUtils.difficultyLabel('hard')).toBe('困难攻坚');
+    expect(treeUtils.difficultyLabel('normal')).toBe('常规证明');
+    expect(treeUtils.difficultyLabel('chore')).toBe('机械展开');
+    expect(treeUtils.difficultyLabel('normal')).not.toBe(treeUtils.difficultyLabel('chore'));
+  });
+
+  it('renders single-copy attribution with Markdown/preview toggle, summarizes long notes, and simplifies task scope label (#291)', async () => {
+    writeStoredToken('tok-prover');
+    const longNote = `${'这是一段很长的证明思路笔记，记录了边界估计、筛法分解与引理调用顺序。'.repeat(8)}[NOTE_END]`;
+    mockHost(authRoutes('prover', {
+      'GET /api/tasks/L-deep-tree-069/credits': {
+        body: {
+          members: [],
+          attribution_markdown: '## 鸣谢名单\n\n- **Ada** 贡献了主要引理',
+        },
+      },
+      'GET /api/tasks/L-deep-tree-069/notes?limit=50': {
+        body: {
+          notes: [
+            { note_id: 99, kind: 'proof_idea', author_member: 'ada', author_role: 'prover', content: longNote, created_at: 1744000000 },
+          ],
+        },
+      },
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069?tab=verifications');
+    expect(await screen.findByText(/## 鸣谢名单/)).toBeVisible();
+    // Single-copy by default: switching to preview replaces raw markdown rather than duplicating.
+    fireEvent.click(screen.getByRole('tab', { name: '预览' }));
+    expect(screen.queryByText(/## 鸣谢名单/)).toBeNull();
+    expect(screen.getByRole('heading', { name: '鸣谢名单' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '复制贡献鸣谢' })).toBeInTheDocument();
+
+    // Notes tab: concise "整个任务" scope option + long note summary -> detail modal.
+    fireEvent.click(screen.getByRole('tab', { name: /笔记与公告/ }));
+    const scopeSelect = await screen.findByLabelText(/关联节点/);
+    expect(within(scopeSelect).getByRole('option', { name: '整个任务' })).toBeInTheDocument();
+    expect(within(scopeSelect).queryByRole('option', { name: /不绑定特定节点/ })).toBeNull();
+    expect(screen.queryByText(/\[NOTE_END\]/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
+    const dialog = await screen.findByRole('dialog', { name: '笔记详情 #99' });
+    expect(within(dialog).getByText(/\[NOTE_END\]/)).toBeVisible();
+  });
+
+  it('places task hero title on its own top row, expands full statements/counterexamples, and collapses long raw draft logs (#291)', async () => {
+    writeStoredToken('tok-admin');
+    const longLog = Array.from({ length: 8 }, (_, idx) => `lean line ${idx + 1}: detail output`).join('\n');
+    const task = makeDeepTaskDetail();
+    const leased = task.nodes!.find((node) => node.status === 'LEASED')!;
+    leased.claimed_by = 'admin';
+    leased.draft_lease_matches = true;
+    mockHost(authRoutes('admin', {
+      ...overviewRoutes(task),
+      'POST /mcp': {
+        body: {
+          result: {
+            structuredContent: {
+              job_id: 'job_log_1',
+              status: 'DONE',
+              result: { ok: false, diagnostics: [{ severity: 'error', line: 3, message: 'tactic failed' }], stderr: longLog },
+            },
+          },
+        },
+      },
+    }));
+
+    renderWorkbench('/workbench/L-deep-tree-069?tab=tree&node=deep-2-side');
+    const hero = await screen.findByRole('region', { name: '任务概览' });
+    const title = within(hero).getByRole('heading', { level: 1 });
+    expect(title.nextElementSibling).toHaveClass('wb-hero-top');
+
+    // Counterexample detail modal + frozen statement full modal & download button.
+    const inspector = await screen.findByLabelText('节点详检 deep-2-side');
+    expect(within(inspector).getByRole('button', { name: '下载命题 (.lean)' })).toBeInTheDocument();
+    fireEvent.click(within(inspector).getByRole('button', { name: '查看详情' }));
+    expect(await screen.findByRole('dialog', { name: '反例详情 #692' })).toBeVisible();
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: '关闭' })[0]);
+
+    // Draft verify collapses verbose raw logs behind disclosure and orders current result ahead of lookup card.
+    fireEvent.click(screen.getByRole('tab', { name: /草稿验证/ }));
+    fireEvent.change(await screen.findByLabelText(/目标节点/), { target: { value: 'deep-8-alt' } });
+    fireEvent.change(screen.getByLabelText(/草稿 Lean 代码/), { target: { value: 'by omega' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交草稿验证' }));
+    const resultPanel = await screen.findByRole('region', { name: '草稿验证结果' });
+    expect(within(resultPanel).getByText('tactic failed')).toBeVisible();
+    const rawDisclosure = within(resultPanel).getByText(/查看原始编译日志/).closest('details');
+    expect(rawDisclosure).not.toHaveAttribute('open');
+    const lookupForm = screen.getByRole('form', { name: '查询验证作业' });
+    expect(resultPanel.compareDocumentPosition(lookupForm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

@@ -1,10 +1,11 @@
 /* Sub-tab 5: Task contribution credits via shared DataTable. */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { errorMessage } from '@/api/client';
 import { hasPlannerCapability } from '@/api/config';
 import { reads } from '@/api/endpoints';
 import type { CreditMember, TaskContributor, TaskCredits, TaskDetail } from '@/api/types';
+import { MarkdownBody } from '@/components/MarkdownPreview';
 import { CopyButton, DataTable, type DataColumn } from '@/components/ui';
 import { formatInteger, formatPercent } from '@/core/format';
 import { useQuery } from '@/core/hooks';
@@ -53,6 +54,7 @@ export interface VerificationsCreditsTabProps {
 export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) {
   const { client, authEpoch, bootstrap } = useSession();
   const hasPlanner = hasPlannerCapability(bootstrap);
+  const [attributionView, setAttributionView] = useState<'markdown' | 'preview'>('markdown');
 
   const creditsQuery = useQuery<TaskCredits>({
     key: hasPlanner ? `wb-credits:${task.task_id}:${authEpoch}` : null,
@@ -194,11 +196,37 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
             )}
             {creditsQuery.data?.attribution_markdown ? (
               <div className="wb-subcard stack" data-gap="sm">
-                <div className="cluster" style={{ justifyContent: 'space-between' }}>
+                <div className="cluster" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <strong>贡献鸣谢文本（Markdown）</strong>
-                  <CopyButton text={creditsQuery.data.attribution_markdown} label="贡献鸣谢" />
+                  <div className="cluster" style={{ gap: 8 }}>
+                    <div className="editor-tabs" role="tablist" aria-label="贡献鸣谢展示方式" style={{ marginBottom: 0 }}>
+                      <button
+                        type="button"
+                        role="tab"
+                        className="editor-tab"
+                        aria-selected={attributionView === 'markdown'}
+                        onClick={() => setAttributionView('markdown')}
+                      >
+                        Markdown
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        className="editor-tab"
+                        aria-selected={attributionView === 'preview'}
+                        onClick={() => setAttributionView('preview')}
+                      >
+                        预览
+                      </button>
+                    </div>
+                    <CopyButton text={creditsQuery.data.attribution_markdown} label="贡献鸣谢" />
+                  </div>
                 </div>
-                <pre className="wb-pre-plain">{creditsQuery.data.attribution_markdown}</pre>
+                {attributionView === 'preview' ? (
+                  <MarkdownBody source={creditsQuery.data.attribution_markdown} className="wb-note-body" />
+                ) : (
+                  <pre className="wb-pre-plain">{creditsQuery.data.attribution_markdown}</pre>
+                )}
               </div>
             ) : null}
           </>

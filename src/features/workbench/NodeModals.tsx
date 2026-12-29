@@ -242,7 +242,7 @@ export function RoutingModal({
       <form id="wb-routing-form" className="stack" onSubmit={(event) => void submit(event)}>
         <div className="field">
           <label className="field-label" htmlFor="wb-routing-difficulty">
-            节点难度（difficulty）
+            节点难度
           </label>
           <select
             ref={firstRef}
@@ -251,15 +251,15 @@ export function RoutingModal({
             value={difficulty}
             onChange={(event) => setDifficulty(event.target.value as 'hard' | 'normal' | 'chore')}
           >
-            <option value="hard">攻坚 hard</option>
-            <option value="normal">常规 normal</option>
-            <option value="chore">常规 chore</option>
+            <option value="hard">困难攻坚</option>
+            <option value="normal">常规证明</option>
+            <option value="chore">机械展开</option>
           </select>
         </div>
 
         <div className="field">
           <label className="field-label" htmlFor="wb-routing-min-tier">
-            最低模型档位（min_tier）
+            最低模型档位
           </label>
           <select
             id="wb-routing-min-tier"
@@ -277,7 +277,7 @@ export function RoutingModal({
 
         <div className="field">
           <label className="field-label" htmlFor="wb-routing-preferred-tier">
-            推荐模型档位（preferred_tier）
+            推荐模型档位
           </label>
           <select
             id="wb-routing-preferred-tier"
