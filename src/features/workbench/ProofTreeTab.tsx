@@ -13,6 +13,7 @@ const NODE_FILTERS: Array<{ id: TreeFilter; label: string }> = [
   { id: 'ALL', label: '全部' },
   { id: 'OPEN', label: 'OPEN' },
   { id: 'LEASED', label: 'LEASED' },
+  { id: 'VERIFYING', label: 'VERIFYING 核验中' },
   { id: 'VERIFIED', label: 'VERIFIED' },
   { id: 'DECOMPOSED', label: 'DECOMPOSED' },
   { id: 'NEEDS_REPLAN', label: 'NEEDS_REPLAN' },
@@ -60,6 +61,7 @@ export function ProofTreeTab({
       ALL: flatNodes.length,
       OPEN: 0,
       LEASED: 0,
+      VERIFYING: 0,
       VERIFIED: 0,
       DECOMPOSED: 0,
       NEEDS_REPLAN: 0,
@@ -69,6 +71,7 @@ export function ProofTreeTab({
     for (const { node, hasFailures } of flatNodes) {
       if (node.status === 'OPEN') counts.OPEN += 1;
       else if (node.status === 'LEASED') counts.LEASED += 1;
+      else if (node.status === 'VERIFYING') counts.VERIFYING += 1;
       else if (node.status === 'VERIFIED') counts.VERIFIED += 1;
       else if (node.status === 'DECOMPOSED') counts.DECOMPOSED += 1;
       else if (node.status === 'NEEDS_REPLAN') counts.NEEDS_REPLAN += 1;
@@ -80,7 +83,12 @@ export function ProofTreeTab({
   }, [flatNodes, tree]);
 
   // A refresh can replace a complete overview with an older or partial one.
-  const filter = requestedFilter === 'FAILED_HISTORY' && missingHistory > 0 ? 'ALL' : requestedFilter;
+  // New servers expose an explicit count even when it is zero. Full lists
+  // filter locally, so a positive observation there is sufficient.
+  const hasVerifying = Number.isSafeInteger(counts.VERIFYING) && (counts.VERIFYING ?? -1) >= (tree ? 0 : 1);
+  const unsupported = (requestedFilter === 'FAILED_HISTORY' && missingHistory > 0) ||
+    (requestedFilter === 'VERIFYING' && !hasVerifying);
+  const filter = unsupported ? 'ALL' : requestedFilter;
   useEffect(() => {
     if (filter !== requestedFilter) setFilter(filter);
   }, [filter, requestedFilter]);
@@ -206,7 +214,7 @@ export function ProofTreeTab({
           </div>
 
           <div className="wb-pills" role="group" aria-label="按节点状态筛选">
-            {NODE_FILTERS.map((item) => (
+            {NODE_FILTERS.filter(item => item.id !== 'VERIFYING' || hasVerifying).map((item) => (
               <button
                 key={item.id}
                 type="button"
