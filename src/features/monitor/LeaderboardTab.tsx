@@ -43,10 +43,29 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
     fetcher: (signal) => reads.leaderboard(client, signal),
   });
 
+  const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
+  const hasDualBoards = leaderboardQuery.data?.historical_available === true;
+  const activeScope: 'season' | 'historical' = hasDualBoards && boardScope === 'historical' ? 'historical' : 'season';
+
+  const historicalQuery = useMonitorQuery<Leaderboard>({
+    key: canReadBoard && activeScope === 'historical' ? `monitor-leaderboard-historical:${authEpoch}` : null,
+    enabled: active && activeScope === 'historical',
+    fetcher: async (signal) => {
+      const board = await reads.historicalLeaderboard(client, signal);
+      if (board?.scoring_source === 'proofmesh-points') {
+        throw new Error('当前 Host 尚未支持历史总贡献榜按需查询');
+      }
+      return board;
+    },
+  });
+
+  const activeBoardQuery = activeScope === 'historical' ? historicalQuery : leaderboardQuery;
   const unauthorized =
     (bootstrapReady && !canReadBoard) ||
-    (leaderboardQuery.error instanceof ApiError && leaderboardQuery.error.unauthorized);
-  const leaderboardLoading = !bootstrapReady || (canReadBoard && !leaderboardQuery.data && !leaderboardQuery.error);
+    (leaderboardQuery.error instanceof ApiError && leaderboardQuery.error.unauthorized) ||
+    (activeScope === 'historical' && historicalQuery.error instanceof ApiError && historicalQuery.error.unauthorized);
+  const leaderboardLoading =
+    !bootstrapReady || (canReadBoard && !activeBoardQuery.data && !activeBoardQuery.error);
 
   const tokens = useMemo(() => {
     const snap = snapshot?.tokens;
@@ -77,17 +96,14 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
     return states;
   }, [snapshot, canReadBoard]);
 
-  const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
-  const historicalBoard = leaderboardQuery.data?.historical_leaderboard;
-  const hasDualBoards = Array.isArray(historicalBoard?.members);
   const seasonMembers = leaderboardQuery.data?.members ?? [];
-  const historicalMembers = historicalBoard?.members ?? [];
-  const activeScope: 'season' | 'historical' = hasDualBoards && boardScope === 'historical' ? 'historical' : 'season';
-  const activeRawMembers = activeScope === 'historical' ? historicalMembers : seasonMembers;
-  const activeFormula =
-    activeScope === 'historical'
-      ? (historicalBoard?.scoring_formula ?? leaderboardQuery.data?.scoring_formula)
-      : leaderboardQuery.data?.scoring_formula;
+  const historicalCount =
+    historicalQuery.data?.members.length ??
+    (typeof leaderboardQuery.data?.historical_members_total === 'number'
+      ? leaderboardQuery.data.historical_members_total
+      : null);
+  const activeRawMembers = activeBoardQuery.data?.members ?? [];
+  const activeFormula = activeBoardQuery.data?.scoring_formula;
 
   const rankedMembers = useMemo<RankedMember[]>(
     () =>
@@ -398,7 +414,7 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
         <div className="section-head">
           <div>
             <h2 id="member-leaderboard-heading">贡献者排行榜</h2>
-            {!unauthorized && <QueryTime source="贡献分" query={leaderboardQuery} />}
+            {!unauthorized && <QueryTime source="贡献分" query={activeBoardQuery} />}
             <p className="section-intro">
               {hasDualBoards
                 ? activeScope === 'season'
@@ -425,6 +441,31 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
           ) : null}
         </div>
 
+        {!unauthorized && hasDualBoards ? (
+          <div className="filter-pills" role="group" aria-label="排行榜口径">
+            <button
+              type="button"
+              className="filter-pill"
+              aria-pressed={activeScope === 'season'}
+              onClick={() => setBoardScope('season')}
+            >
+              S1 动态积分榜
+              <span className="filter-pill-count">{formatInteger(seasonMembers.length)}</span>
+            </button>
+            <button
+              type="button"
+              className="filter-pill"
+              aria-pressed={activeScope === 'historical'}
+              onClick={() => setBoardScope('historical')}
+            >
+              历史总贡献榜
+              {historicalCount !== null ? (
+                <span className="filter-pill-count">{formatInteger(historicalCount)}</span>
+              ) : null}
+            </button>
+          </div>
+        ) : null}
+
         {unauthorized ? (
           <div className="auth-callout" role="status">
             <p>
@@ -449,10 +490,10 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
               ) : null}
             </div>
           </div>
-        ) : leaderboardQuery.error && !leaderboardQuery.data ? (
+        ) : activeBoardQuery.error && !activeBoardQuery.data ? (
           <div className="empty-state" role="alert">
-            <p>暂时无法读取排行榜：{errorMessage(leaderboardQuery.error)}</p>
-            <button type="button" className="button button-small" disabled={leaderboardQuery.loading} onClick={leaderboardQuery.refresh}>
+            <p>暂时无法读取排行榜：{errorMessage(activeBoardQuery.error)}</p>
+            <button type="button" className="button button-small" disabled={activeBoardQuery.loading} onClick={activeBoardQuery.refresh}>
               重试
             </button>
           </div>
@@ -479,40 +520,16 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
                     : '暂无成员排行数据'
               }
               toolbar={
-                <>
-                  {hasDualBoards ? (
-                    <div className="filter-pills" role="group" aria-label="排行榜口径">
-                      <button
-                        type="button"
-                        className="filter-pill"
-                        aria-pressed={activeScope === 'season'}
-                        onClick={() => setBoardScope('season')}
-                      >
-                        S1 动态积分榜
-                        <span className="filter-pill-count">{formatInteger(seasonMembers.length)}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="filter-pill"
-                        aria-pressed={activeScope === 'historical'}
-                        onClick={() => setBoardScope('historical')}
-                      >
-                        历史总贡献榜
-                        <span className="filter-pill-count">{formatInteger(historicalMembers.length)}</span>
-                      </button>
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="filter-pill"
-                    aria-pressed={onlineFilterActive}
-                    disabled={!hasOnlinePresence}
-                    title={hasOnlinePresence ? undefined : '实时在线状态暂不可用'}
-                    onClick={() => setOnlineOnly((current) => !current)}
-                  >
-                    只看在线
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="filter-pill"
+                  aria-pressed={onlineFilterActive}
+                  disabled={!hasOnlinePresence}
+                  title={hasOnlinePresence ? undefined : '实时在线状态暂不可用'}
+                  onClick={() => setOnlineOnly((current) => !current)}
+                >
+                  只看在线
+                </button>
               }
             />
             {activeFormula ? (
