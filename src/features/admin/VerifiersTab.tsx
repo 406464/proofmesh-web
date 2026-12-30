@@ -207,6 +207,157 @@ export function mergeWorkers(
     .map(({ worker }) => worker);
 }
 
+const WORKER_COLUMNS: Array<DataColumn<MergedWorker>> = [
+  {
+    key: 'worker_id',
+    header: '节点名称',
+    mono: true,
+    sortValue: (row) => row.display_name?.trim() || row.worker_id || '—',
+    render: (row) => {
+      const online = isWorkerOnline(row);
+      const cooling = isWorkerCooling(row);
+      const degraded = isWorkerDegraded(row);
+      return (
+        <div>
+          <span className="admin-status-id">
+            <span
+              className="admin-dot"
+              data-online={online && !cooling && !degraded ? 'true' : undefined}
+              data-cooldown={cooling ? 'true' : undefined}
+              data-degraded={degraded ? 'true' : undefined}
+              aria-hidden="true"
+            />
+            <bdi dir="auto">{row.display_name || row.worker_id}</bdi>
+          </span>
+          {row.display_name ? <span className="admin-cell-sub">节点 ID <bdi dir="ltr">{row.worker_id}</bdi></span> : null}
+          {row.member_id ? <span className="admin-cell-sub">成员 <bdi dir="auto">{row.member_id}</bdi></span> : null}
+        </div>
+      );
+    },
+  },
+  {
+    key: 'status',
+    header: '状态',
+    sortValue: (row) => row.status,
+    render: (row) => {
+      const dispatchBadge = resolveTrustedDispatchBadge(row);
+      return (
+        <div className="admin-badge-list">
+          {row.quarantined ? (
+            <Badge tone="pit">已熔断隔离</Badge>
+          ) : (
+            <Badge tone={row.status === 'ONLINE' ? 'flesh' : 'muted'}>
+              {formatWorkerStatusLabel(row.status, 'admin')}
+            </Badge>
+          )}
+          <Badge tone={row.trusted ? 'skin' : 'muted'}>{row.trusted ? '可信' : row.sharedDrafts ? '共享草稿' : '草稿'}</Badge>
+          {dispatchBadge && (
+            <Badge tone={dispatchBadge.tone} title={dispatchBadge.title}>
+              {dispatchBadge.label}
+            </Badge>
+          )}
+        </div>
+      );
+    },
+  },
+  {
+    key: 'version',
+    header: '版本 / 后端',
+    mono: true,
+    hideOnMobile: true,
+    render: (row) => (
+      <div>
+        <span>{row.worker_version ?? '—'}</span>
+        {row.backend && row.backend !== '—' ? <span className="admin-cell-sub">{row.backend}</span> : null}
+      </div>
+    ),
+  },
+  {
+    key: 'slots',
+    header: '槽位',
+    align: 'right',
+    mono: true,
+    sortValue: (row) => row.active_jobs,
+    render: (row) => (
+      <div>
+        <span>
+          {formatInteger(row.active_jobs)} / {formatInteger(row.max_concurrency)}
+        </span>
+        {isWorkerOnline(row) && !row.quarantined && row.ready !== false &&
+          (row.available_trusted_slots != null || row.available_draft_slots != null) && (
+            <span className="admin-cell-sub">
+              正式可用 {formatInteger(row.available_trusted_slots)} · 草稿可用 {formatInteger(row.available_draft_slots)}
+            </span>
+          )}
+        <span className="admin-cell-sub">
+          {row.verification_checks != null && row.environment_faults != null
+            ? `有效回执 ${formatInteger(row.verification_checks)} · 环境故障 ${formatInteger(row.environment_faults)}`
+            : `完成 ${formatInteger(row.jobs_completed)} · 失败 ${formatInteger(row.jobs_failed)}`}
+        </span>
+        {row.canary_passed != null && row.canary_passed > 0 && !row.quarantined ? (
+          <span className="admin-cell-sub">蜜罐通过 {formatInteger(row.canary_passed)}</span>
+        ) : null}
+      </div>
+    ),
+  },
+  {
+    key: 'hardware',
+    header: '硬件',
+    hideOnMobile: true,
+    render: (row) => <div className="admin-cell-wrap">{formatHardwareSummary(row.hardware)}</div>,
+  },
+  {
+    key: 'cooldown',
+    header: '冷静期 / 健康',
+    render: (row) => {
+      const cooling = isWorkerCooling(row);
+      const healthBadge = resolveWorkerHealthBadge(row);
+      const degradedNote = formatDegradedReason(row.degraded_reason);
+      const capacityNote = isWorkerOnline(row) ? formatCapacityReason(row.capacity_reason, row.active_jobs) : null;
+      return (
+        <div className="admin-cell-wrap">
+          {row.quarantined ? (
+            <>
+              <Badge tone="pit">已熔断隔离</Badge>
+              {row.quarantine_reason ? <span className="admin-cell-sub">{row.quarantine_reason}</span> : null}
+            </>
+          ) : (
+            <>
+              <Badge tone={healthBadge.tone}>{healthBadge.label}</Badge>
+              {cooling && row.cooldown_until ? (
+                <span className="admin-cell-sub">
+                  至 {formatTimestamp(row.cooldown_until)}
+                  {row.cooldown_reason ? ` · ${row.cooldown_reason}` : ''}
+                </span>
+              ) : cooling && row.cooldown_reason ? (
+                <span className="admin-cell-sub">原因：{row.cooldown_reason}</span>
+              ) : null}
+              {degradedNote ? (
+                <span className="admin-cell-sub" title={row.degraded_reason ?? undefined}>
+                  {degradedNote}
+                </span>
+              ) : null}
+              {capacityNote ? (
+                <span className="admin-cell-sub" title={row.capacity_reason ?? undefined}>
+                  {capacityNote}
+                </span>
+              ) : null}
+              {!cooling && (row.last_selfcheck || row.probe_pending) ? (
+                <span className="admin-cell-sub">{workerSelfcheckSummary(row.last_selfcheck, row.probe_pending)}</span>
+              ) : null}
+            </>
+          )}
+        </div>
+      );
+    },
+  },
+];
+
+const workerRowKey = (row: MergedWorker) => row.worker_id;
+
+const workerSearchText = (row: MergedWorker) =>
+  `${row.display_name ?? ''} ${row.worker_id} ${row.member_id ?? ''} ${row.status} ${row.health_status ?? ''} ${row.capacity_reason ?? ''} ${row.degraded_reason ?? ''} ${row.backend}`;
+
 export interface VerifiersTabProps {
   overview: AdminOverview | null;
   onRefreshOverview: () => void;
@@ -230,151 +381,17 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
     onRefreshOverview();
   };
 
-  const workerColumns: Array<DataColumn<MergedWorker>> = [
-    {
-      key: 'worker_id',
-      header: '节点名称',
-      mono: true,
-      sortValue: (row) => row.display_name?.trim() || row.worker_id || '—',
-      render: (row) => {
-        const online = isWorkerOnline(row);
-        const cooling = isWorkerCooling(row);
-        const degraded = isWorkerDegraded(row);
-        return (
-          <div>
-            <span className="admin-status-id">
-              <span
-                className="admin-dot"
-                data-online={online && !cooling && !degraded ? 'true' : undefined}
-                data-cooldown={cooling ? 'true' : undefined}
-                data-degraded={degraded ? 'true' : undefined}
-                aria-hidden="true"
-              />
-              <bdi dir="auto">{row.display_name || row.worker_id}</bdi>
-            </span>
-            {row.display_name ? <span className="admin-cell-sub">节点 ID <bdi dir="ltr">{row.worker_id}</bdi></span> : null}
-            {row.member_id ? <span className="admin-cell-sub">成员 <bdi dir="auto">{row.member_id}</bdi></span> : null}
-          </div>
-        );
-      },
-    },
-    {
-      key: 'status',
-      header: '状态',
-      sortValue: (row) => row.status,
-      render: (row) => {
-        const dispatchBadge = resolveTrustedDispatchBadge(row);
-        return (
-          <div className="admin-badge-list">
-            {row.quarantined ? (
-              <Badge tone="pit">已熔断隔离</Badge>
-            ) : (
-              <Badge tone={row.status === 'ONLINE' ? 'flesh' : 'muted'}>
-                {formatWorkerStatusLabel(row.status, 'admin')}
-              </Badge>
-            )}
-            <Badge tone={row.trusted ? 'skin' : 'muted'}>{row.trusted ? '可信' : row.sharedDrafts ? '共享草稿' : '草稿'}</Badge>
-            {dispatchBadge && (
-              <Badge tone={dispatchBadge.tone} title={dispatchBadge.title}>
-                {dispatchBadge.label}
-              </Badge>
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      key: 'version',
-      header: '版本 / 后端',
-      mono: true,
-      hideOnMobile: true,
-      render: (row) => (
-        <div>
-          <span>{row.worker_version ?? '—'}</span>
-          {row.backend && row.backend !== '—' ? <span className="admin-cell-sub">{row.backend}</span> : null}
-        </div>
-      ),
-    },
-    {
-      key: 'slots',
-      header: '槽位',
-      align: 'right',
-      mono: true,
-      sortValue: (row) => row.active_jobs,
-      render: (row) => (
-        <div>
-          <span>
-            {formatInteger(row.active_jobs)} / {formatInteger(row.max_concurrency)}
-          </span>
-          {isWorkerOnline(row) && !row.quarantined && row.ready !== false &&
-            (row.available_trusted_slots != null || row.available_draft_slots != null) && (
-              <span className="admin-cell-sub">
-                正式可用 {formatInteger(row.available_trusted_slots)} · 草稿可用 {formatInteger(row.available_draft_slots)}
-              </span>
-            )}
-          <span className="admin-cell-sub">
-            {row.verification_checks != null && row.environment_faults != null
-              ? `有效回执 ${formatInteger(row.verification_checks)} · 环境故障 ${formatInteger(row.environment_faults)}`
-              : `完成 ${formatInteger(row.jobs_completed)} · 失败 ${formatInteger(row.jobs_failed)}`}
-          </span>
-          {row.canary_passed != null && row.canary_passed > 0 && !row.quarantined ? (
-            <span className="admin-cell-sub">蜜罐通过 {formatInteger(row.canary_passed)}</span>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      key: 'hardware',
-      header: '硬件',
-      hideOnMobile: true,
-      render: (row) => <div className="admin-cell-wrap">{formatHardwareSummary(row.hardware)}</div>,
-    },
-    {
-      key: 'cooldown',
-      header: '冷静期 / 健康',
-      render: (row) => {
-        const cooling = isWorkerCooling(row);
-        const healthBadge = resolveWorkerHealthBadge(row);
-        const degradedNote = formatDegradedReason(row.degraded_reason);
-        const capacityNote = isWorkerOnline(row) ? formatCapacityReason(row.capacity_reason, row.active_jobs) : null;
-        return (
-          <div className="admin-cell-wrap">
-            {row.quarantined ? (
-              <>
-                <Badge tone="pit">已熔断隔离</Badge>
-                {row.quarantine_reason ? <span className="admin-cell-sub">{row.quarantine_reason}</span> : null}
-              </>
-            ) : (
-              <>
-                <Badge tone={healthBadge.tone}>{healthBadge.label}</Badge>
-                {cooling && row.cooldown_until ? (
-                  <span className="admin-cell-sub">
-                    至 {formatTimestamp(row.cooldown_until)}
-                    {row.cooldown_reason ? ` · ${row.cooldown_reason}` : ''}
-                  </span>
-                ) : cooling && row.cooldown_reason ? (
-                  <span className="admin-cell-sub">原因：{row.cooldown_reason}</span>
-                ) : null}
-                {degradedNote ? (
-                  <span className="admin-cell-sub" title={row.degraded_reason ?? undefined}>
-                    {degradedNote}
-                  </span>
-                ) : null}
-                {capacityNote ? (
-                  <span className="admin-cell-sub" title={row.capacity_reason ?? undefined}>
-                    {capacityNote}
-                  </span>
-                ) : null}
-                {!cooling && (row.last_selfcheck || row.probe_pending) ? (
-                  <span className="admin-cell-sub">{workerSelfcheckSummary(row.last_selfcheck, row.probe_pending)}</span>
-                ) : null}
-              </>
-            )}
-          </div>
-        );
-      },
-    },
-  ];
+  const workerCounts = useMemo(() => {
+    let online = 0;
+    let cooling = 0;
+    let degraded = 0;
+    for (const w of workers) {
+      if (isWorkerOnline(w)) online += 1;
+      if (isWorkerCooling(w)) cooling += 1;
+      if (isWorkerDegraded(w)) degraded += 1;
+    }
+    return { online, cooling, degraded };
+  }, [workers]);
 
   const pool = verifiersQuery.data;
   const jobs = pool?.jobs ?? {};
@@ -384,10 +401,10 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
   ];
   const hasBreakdown = queues.some(({ available, waiting }) => available != null || waiting != null);
   const waitingForSlots = queues.filter(({ available, waiting }) => available === 0 && (waiting ?? 0) > 0);
-  const onlineCount = verifiersQuery.data?.online_workers ?? workers.filter((w) => isWorkerOnline(w)).length;
+  const onlineCount = verifiersQuery.data?.online_workers ?? workerCounts.online;
   const totalCount = verifiersQuery.data?.total_workers ?? workers.length;
-  const coolingCount = workers.filter((w) => isWorkerCooling(w)).length;
-  const degradedCount = workers.filter((w) => isWorkerDegraded(w)).length;
+  const coolingCount = workerCounts.cooling;
+  const degradedCount = workerCounts.degraded;
 
   return (
     <div className="admin-panel">
@@ -465,14 +482,12 @@ export function VerifiersTab({ overview, onRefreshOverview }: VerifiersTabProps)
           ) : (
             <DataTable
               rows={workers}
-              columns={workerColumns}
-              rowKey={(row) => row.worker_id}
+              columns={WORKER_COLUMNS}
+              rowKey={workerRowKey}
               label="已登记验证节点"
               searchable
               searchPlaceholder="按节点名或成员筛选…"
-              searchText={(row) =>
-                `${row.display_name ?? ''} ${row.worker_id} ${row.member_id ?? ''} ${row.status} ${row.health_status ?? ''} ${row.capacity_reason ?? ''} ${row.degraded_reason ?? ''} ${row.backend}`
-              }
+              searchText={workerSearchText}
               loading={verifiersQuery.loading && !verifiersQuery.data && workers.length === 0}
               empty={workers.length === 0 ? EMPTY_VERIFIER_POOL_HINT : undefined}
               pageSize={10}

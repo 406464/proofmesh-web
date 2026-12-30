@@ -10,7 +10,7 @@
  *   Surfaces 409 Conflict clearly with a one-click refresh/reload action.
  */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasPlannerFlowAdmin } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
@@ -535,7 +535,12 @@ function NoticesSection({
     }
   };
 
-  const handleRevoke = async (row: MergedNoticeRow) => {
+  const onChangedRef = useRef(onChanged);
+  useLayoutEffect(() => {
+    onChangedRef.current = onChanged;
+  }, [onChanged]);
+
+  const handleRevoke = useCallback(async (row: MergedNoticeRow) => {
     if (revokingId !== null) return;
     const targetScope =
       row.audience === 'agent'
@@ -555,99 +560,103 @@ function NoticesSection({
     try {
       await commands.revokeNotice(client, row.id);
       toast.show(`公告 #${row.id} 已撤销`, { tone: 'success' });
-      onChanged();
+      onChangedRef.current();
     } catch (err) {
       toast.show(`撤销公告失败：${errorMessage(err)}`, { tone: 'error' });
     } finally {
       setRevokingId(null);
     }
-  };
+  }, [client, confirm, revokingId, toast]);
 
-  const columns: Array<DataColumn<MergedNoticeRow>> = [
-    { key: 'id', header: 'ID', mono: true, sortValue: (row) => row.id, render: (row) => `#${row.id}` },
-    {
-      key: 'scope',
-      header: '受众与级别',
-      render: (row) => (
-        <div className="admin-badge-list">
-          <Badge tone={noticeLevelTone(row.level)}>{row.level}</Badge>
-          <Badge tone="muted">{row.audience === 'agent' ? '智能体' : '成员'}</Badge>
-          {row.public ? <Badge tone="skin">公开</Badge> : null}
-        </div>
-      ),
-    },
-    { key: 'action', header: '动作', mono: true, render: (row) => row.action },
-    {
-      key: 'body',
-      header: '公告摘要',
-      render: (row) => {
-        const { summary, truncated } = summarizeNoticeBody(row.body);
-        return (
-          <div className="admin-cell-wrap admin-notice-summary-cell">
-            <span>{summary}</span>
-            {truncated ? (
+  const scheduleGeneration = schedule?.generation;
+  const columns = useMemo<Array<DataColumn<MergedNoticeRow>>>(
+    () => [
+      { key: 'id', header: 'ID', mono: true, sortValue: (row) => row.id, render: (row) => `#${row.id}` },
+      {
+        key: 'scope',
+        header: '受众与级别',
+        render: (row) => (
+          <div className="admin-badge-list">
+            <Badge tone={noticeLevelTone(row.level)}>{row.level}</Badge>
+            <Badge tone="muted">{row.audience === 'agent' ? '智能体' : '成员'}</Badge>
+            {row.public ? <Badge tone="skin">公开</Badge> : null}
+          </div>
+        ),
+      },
+      { key: 'action', header: '动作', mono: true, render: (row) => row.action },
+      {
+        key: 'body',
+        header: '公告摘要',
+        render: (row) => {
+          const { summary, truncated } = summarizeNoticeBody(row.body);
+          return (
+            <div className="admin-cell-wrap admin-notice-summary-cell">
+              <span>{summary}</span>
+              {truncated ? (
+                <button
+                  type="button"
+                  className="admin-link-button"
+                  onClick={() => setViewingNotice(row)}
+                >
+                  查看全文
+                </button>
+              ) : null}
+              {row.starts_at || row.expires_at ? (
+                <span className="admin-cell-sub">
+                  {row.starts_at ? `生效 ${formatTimestamp(row.starts_at)}` : ''}
+                  {row.starts_at && row.expires_at ? ' · ' : ''}
+                  {row.expires_at ? `截止 ${formatTimestamp(row.expires_at)}` : ''}
+                </span>
+              ) : null}
+            </div>
+          );
+        },
+      },
+      {
+        key: 'stats',
+        header: '送达 / 确认',
+        mono: true,
+        hideOnMobile: true,
+        render: (row) =>
+          row.delivered !== null && row.acknowledged !== null ? `${row.delivered} / ${row.acknowledged}` : '—',
+      },
+      {
+        key: 'status',
+        header: '状态',
+        render: (row) => {
+          const st = noticeStatus(row, scheduleGeneration);
+          return <Badge tone={st.tone}>{st.label}</Badge>;
+        },
+      },
+      {
+        key: 'actions',
+        header: '操作',
+        render: (row) => {
+          const st = noticeStatus(row, scheduleGeneration);
+          return (
+            <div className="admin-cell-actions">
               <button
                 type="button"
-                className="admin-link-button"
+                className="button button-small button-quiet"
                 onClick={() => setViewingNotice(row)}
               >
-                查看全文
+                详情
               </button>
-            ) : null}
-            {row.starts_at || row.expires_at ? (
-              <span className="admin-cell-sub">
-                {row.starts_at ? `生效 ${formatTimestamp(row.starts_at)}` : ''}
-                {row.starts_at && row.expires_at ? ' · ' : ''}
-                {row.expires_at ? `截止 ${formatTimestamp(row.expires_at)}` : ''}
-              </span>
-            ) : null}
-          </div>
-        );
+              <button
+                type="button"
+                className="button button-small button-danger"
+                disabled={!st.canRevoke || revokingId === row.id}
+                onClick={() => void handleRevoke(row)}
+              >
+                {revokingId === row.id ? '撤销中…' : '撤销'}
+              </button>
+            </div>
+          );
+        },
       },
-    },
-    {
-      key: 'stats',
-      header: '送达 / 确认',
-      mono: true,
-      hideOnMobile: true,
-      render: (row) =>
-        row.delivered !== null && row.acknowledged !== null ? `${row.delivered} / ${row.acknowledged}` : '—',
-    },
-    {
-      key: 'status',
-      header: '状态',
-      render: (row) => {
-        const st = noticeStatus(row, schedule?.generation);
-        return <Badge tone={st.tone}>{st.label}</Badge>;
-      },
-    },
-    {
-      key: 'actions',
-      header: '操作',
-      render: (row) => {
-        const st = noticeStatus(row, schedule?.generation);
-        return (
-          <div className="admin-cell-actions">
-            <button
-              type="button"
-              className="button button-small button-quiet"
-              onClick={() => setViewingNotice(row)}
-            >
-              详情
-            </button>
-            <button
-              type="button"
-              className="button button-small button-danger"
-              disabled={!st.canRevoke || revokingId === row.id}
-              onClick={() => void handleRevoke(row)}
-            >
-              {revokingId === row.id ? '撤销中…' : '撤销'}
-            </button>
-          </div>
-        );
-      },
-    },
-  ];
+    ],
+    [handleRevoke, revokingId, scheduleGeneration],
+  );
 
   return (
     <section className="card" aria-labelledby="admin-notices-heading">
@@ -867,39 +876,12 @@ function NoticesSection({
                 {errorMessage(overviewError)}
               </p>
             ) : null}
-            <DataTable
-              rows={activeNotices}
+            <NoticeTables
+              activeNotices={activeNotices}
+              historyNotices={historyNotices}
               columns={columns}
-              rowKey={(row) => String(row.id)}
-              caption="现有公告列表"
               loading={loading}
-              empty={historyNotices.length > 0 ? '当前无生效中的公告（下方历史区有历史记录）' : '暂无公告'}
-              pageSize={10}
             />
-            <details
-              className="admin-details"
-              style={{ marginTop: 14 }}
-              data-empty={historyNotices.length === 0 ? 'true' : undefined}
-              open={activeNotices.length === 0 && historyNotices.length > 0}
-            >
-              <summary>
-                <span>历史公告（已过期 / 已撤销 / 已替代）</span>
-                <span className="card-meta">{historyNotices.length} 条</span>
-              </summary>
-              {historyNotices.length === 0 ? (
-                <p className="muted" style={{ padding: '12px 16px', margin: 0 }}>
-                  暂无已过期、已撤销或被新调度替代的历史公告。
-                </p>
-              ) : (
-                <DataTable
-                  rows={historyNotices}
-                  columns={columns}
-                  rowKey={(row) => String(row.id)}
-                  label="历史公告列表"
-                  pageSize={10}
-                />
-              )}
-            </details>
           </>
         )}
       </div>
@@ -954,6 +936,56 @@ function NoticesSection({
     </section>
   );
 }
+
+const NoticeTables = memo(function NoticeTables({
+  activeNotices,
+  historyNotices,
+  columns,
+  loading,
+}: {
+  activeNotices: MergedNoticeRow[];
+  historyNotices: MergedNoticeRow[];
+  columns: Array<DataColumn<MergedNoticeRow>>;
+  loading: boolean;
+}) {
+  return (
+    <>
+      <DataTable
+        rows={activeNotices}
+        columns={columns}
+        rowKey={(row) => String(row.id)}
+        caption="现有公告列表"
+        loading={loading}
+        empty={historyNotices.length > 0 ? '当前无生效中的公告（下方历史区有历史记录）' : '暂无公告'}
+        pageSize={10}
+      />
+      <details
+        className="admin-details"
+        style={{ marginTop: 14 }}
+        data-empty={historyNotices.length === 0 ? 'true' : undefined}
+        open={activeNotices.length === 0 && historyNotices.length > 0}
+      >
+        <summary>
+          <span>历史公告（已过期 / 已撤销 / 已替代）</span>
+          <span className="card-meta">{historyNotices.length} 条</span>
+        </summary>
+        {historyNotices.length === 0 ? (
+          <p className="muted" style={{ padding: '12px 16px', margin: 0 }}>
+            暂无已过期、已撤销或被新调度替代的历史公告。
+          </p>
+        ) : (
+          <DataTable
+            rows={historyNotices}
+            columns={columns}
+            rowKey={(row) => String(row.id)}
+            label="历史公告列表"
+            pageSize={10}
+          />
+        )}
+      </details>
+    </>
+  );
+});
 
 /** Compute the next CAS `expected` token (and resolved value for resets) immediately
  *  after a successful `POST /api/admin/settings`, without waiting for the async
