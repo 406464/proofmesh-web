@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import type { AgentsReport, GithubAccount, MemberPatRecord } from '../src/api/types';
@@ -136,14 +136,14 @@ describe('account page', () => {
     expect(within(rolesGroup).getByText('planner')).toHaveClass('badge');
 
     expect(screen.getByText('12')).toBeInTheDocument();
-    expect(screen.getByText('L-task-001 / child-7')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('参与节点')).getByText('L-task-001 / child-7')).toBeInTheDocument();
 
     const credits = screen.getByLabelText('积分来源');
     expect(within(credits).getByText('主站积分')).toBeInTheDocument();
     expect(within(credits).getByText('1,280')).toBeInTheDocument();
     expect(within(credits).getByText('来源：goldbach-main-site')).toBeInTheDocument();
     expect(within(credits).getByText('内部贡献分')).toBeInTheDocument();
-    expect(within(credits).getByText('303')).toBeInTheDocument();
+    expect(await within(credits).findByText('303')).toBeInTheDocument();
     expect(within(credits).getByText('占比 21%')).toBeInTheDocument();
     expect(within(credits).getByText('排名 #2')).toBeInTheDocument();
 
@@ -175,7 +175,7 @@ describe('account page', () => {
     expect(screen.queryByRole('heading', { name: 'octocat' })).not.toBeInTheDocument();
   });
 
-  it('hides missing or malformed credits gracefully without rendering undefined or NaN', async () => {
+  it('shows zero and a workbench link for a new member when credits are absent', async () => {
     mockHost({
       ...signedInBootstrap,
       'POST /auth/github/account': {
@@ -184,16 +184,18 @@ describe('account page', () => {
         }),
       },
       '/api/me/agents?activity=1': { body: sampleAgents() },
+      '/api/leaderboard': { body: pointsBoard() },
     });
 
     renderAt('/account');
-    expect(await screen.findByRole('heading', { level: 2, name: 'octocat' })).toBeInTheDocument();
-    expect(screen.queryByLabelText('积分来源')).not.toBeInTheDocument();
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByRole('link', { name: '前往工作台' })).toHaveAttribute('href', '/workbench');
+    expect(within(within(panel).getByLabelText('积分来源')).getByText('0')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('undefined');
     expect(document.body.textContent).not.toContain('NaN');
   });
 
-  it('renders only present credit sub-sources when partial credits are returned', async () => {
+  it('preserves main-site credits when an older Host has no leaderboard', async () => {
     mockHost({
       ...signedInBootstrap,
       'POST /auth/github/account': {
@@ -211,7 +213,7 @@ describe('account page', () => {
     const credits = await screen.findByLabelText('积分来源');
     expect(within(credits).getByText('主站积分')).toBeInTheDocument();
     expect(within(credits).getByText('0')).toBeInTheDocument();
-    expect(within(credits).queryByText('内部贡献分')).not.toBeInTheDocument();
+    expect(within(credits).getByText('内部贡献分').nextElementSibling).toHaveTextContent('—');
     expect(document.body.textContent).not.toContain('undefined');
     expect(document.body.textContent).not.toContain('NaN');
   });
@@ -665,5 +667,285 @@ describe('account page', () => {
         ),
       ).toBe(true);
     });
+  });
+});
+
+
+const contributionRow = {
+  member: 'OCTO',
+  total_score: 257,
+  share_pct: 14.2,
+  verified_leaves: 19,
+  accepted_decompositions: 7,
+  assisted_handoffs: 4,
+  active_minutes: 24,
+  self_reported_tokens: 4700,
+};
+
+function pointsBoard(members: unknown[] = [], scoring_source?: string) {
+  return { tasks_total: 12, tasks_merged: 3, members, scoring_source };
+}
+
+describe('personal points panel', () => {
+  it('gets native contribution totals and rank for a GitHub account whose credits are absent', async () => {
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'POST /auth/github/account': { body: sampleAccount({ credits: undefined }) },
+      '/api/leaderboard': { body: pointsBoard([{ ...contributionRow, member: 'ADA', total_score: 560 }, contributionRow]) },
+    });
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText('257')).toBeInTheDocument();
+    expect(within(panel).getByText('排名 #2')).toBeInTheDocument();
+    expect(within(panel).getByText('占比 14.2%')).toBeInTheDocument();
+    expect(within(panel).getByText('活跃 24 分钟 · 自报 Token 4,700')).toBeInTheDocument();
+    const legend = within(panel).getByRole('list', { name: '贡献构成（次）' });
+    const items = within(legend).getAllByRole('listitem');
+    expect(items.map((item) => item.textContent)).toEqual([
+      '已验证叶子 19 次', '采纳拆解 7 次', '协助交接 4 次',
+    ]);
+    for (const item of items) expect(item).toHaveAttribute('tabindex', '0');
+    expect(within(panel).getByText(/当前 Host 未提供带时间/)).toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: 'L-task-001 / child-7' }))
+      .toHaveAttribute('href', '/workbench/L-task-001?tab=tree&node=child-7');
+    expect(within(panel).queryByLabelText('并发租约积分权益')).not.toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/me/points')).toBe(false);
+  });
+
+  it('renders the same authoritative totals for a named pmt_ session without a GitHub account request', async () => {
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': { body: { github_enabled: false } },
+      '/api/leaderboard': { body: pointsBoard([{ ...contributionRow, solve_score: 200, compute_score: 57 }], 'proofmesh-points') },
+    });
+    writeStoredToken('pmt_dev_fixture');
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText('257')).toBeInTheDocument();
+    expect(within(panel).getByText('Verifier 算力分')).toBeInTheDocument();
+    expect(within(panel).getByText('57 积分')).toBeInTheDocument();
+    expect(within(panel).queryByLabelText('并发租约积分权益')).not.toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/auth/github/account')).toBe(false);
+  });
+
+  it('asks an unbound user to bind an identity without querying member points', async () => {
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': { body: { github_enabled: false, capabilities: ['member_points'] } },
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: null } },
+    });
+    writeStoredToken('unbound-fixture');
+    renderAt('/account');
+    expect(await screen.findByText('绑定具名成员身份后即可查看个人积分。')).toBeInTheDocument();
+    expect(calls.some((call) => ['/api/me/points', '/api/leaderboard'].includes(call.path))).toBe(false);
+  });
+
+  it('uses advertised personal history, adjustments and sub-pools without guessing timestamps', async () => {
+    mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': {
+        body: { github_enabled: true, github_username: 'octocat', github_bound: true, capabilities: ['member_points'] },
+      },
+      'POST /auth/github/account': { body: sampleAccount() },
+      '/api/leaderboard': { body: pointsBoard([contributionRow], 'proofmesh-points') },
+      '/api/me/points': { body: {
+        member_id: 'octo',
+        breakdown: { proof: 180, decomposition: 46, handoff: 4, research: 15, compute: 12 },
+        daily: [{ day: '2026-12-24', score: 46 }, { day: '2026-12-29', score: -5 }],
+        entries: [{ task_id: 'task detail', node_id: 'leaf/2', source: 'research', score: 15, settled_at: 1797010000 }],
+        lease_quota: { extra_leases: 1, points_since_last: 42, points_until_next: 58 },
+      } },
+    });
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByRole('link', { name: 'task detail / leaf/2' }))
+      .toHaveAttribute('href', '/workbench/task%20detail?tab=tree&node=leaf%2F2');
+    expect(within(panel).getAllByText('研究台交付')).toHaveLength(2);
+    expect(within(panel).getByText('入账积分明细（UTC）')).toBeInTheDocument();
+    expect(panel.querySelector('time[datetime="2026-12-29"]')?.parentElement).toHaveTextContent('-5');
+    expect(within(panel).getByText('积分已解锁 1 个额外名额。')).toBeInTheDocument();
+    expect(within(panel).getByRole('progressbar')).toHaveAttribute('value', '42');
+  });
+
+  it('plots only dated resolved nodes when the Host provides work history without a ledger', async () => {
+    mockHost({
+      ...signedInBootstrap,
+      'POST /auth/github/account': { body: sampleAccount({ work: { solved: { total: 2, nodes: [
+        { task_id: 'task-1', node_id: 'leaf-1', solved_at: Date.UTC(2026, 11, 29) / 1000 },
+        { task_id: 'task-1', node_id: 'leaf-2' },
+      ] } } }) },
+      '/api/leaderboard': { body: pointsBoard([contributionRow]) },
+    });
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText('已解决节点数明细（UTC）')).toBeInTheDocument();
+    expect(panel.querySelectorAll('time')).toHaveLength(1);
+    expect(panel.querySelector('time[datetime="2026-12-29"]')?.parentElement).toHaveTextContent('2026-12-29 · 1');
+    expect(within(panel).getByRole('link', { name: 'task-1 / leaf-2' })).toBeInTheDocument();
+  });
+
+  it.each([401, 403])('clears old score after an HTTP %d without blocking token or agent controls', async (status) => {
+    let response = 200;
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'POST /auth/github/account': { body: sampleAccount() },
+      '/api/me/tokens': { body: [] },
+      '/api/me/agents?activity=1': { body: sampleAgents() },
+      '/api/leaderboard': () => ({ status: response, body: pointsBoard([contributionRow]) }),
+    });
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText('257')).toBeInTheDocument();
+    response = status;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(panel).findByText(/当前会话无法读取个人积分/)).toBeInTheDocument();
+    expect(within(panel).queryByText('257')).not.toBeInTheDocument();
+    expect(within(panel).queryByText('1,280')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '个人访问令牌' })).toBeInTheDocument();
+    expect(screen.getByLabelText('我的在线节点与 Agent 管理')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/me/tokens')).toBe(true);
+  });
+
+  it.each(['/api/leaderboard', '/api/me/points'])('clears both payloads when %s denies access and waits for a fresh snapshot', async (deniedPath) => {
+    const detail = (taskId: string) => ({ member_id: 'octo', entries: [
+      { task_id: taskId, node_id: 'leaf', source: 'proof', score: 15, settled_at: 1797010000 },
+    ] });
+    const { fetchMock } = mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': { body: { ...signedInBootstrap['GET /api/web/bootstrap'].body, capabilities: ['member_points'] } },
+      'POST /auth/github/account': { body: sampleAccount() },
+      '/api/me/tokens': { body: [] },
+      '/api/me/agents?activity=1': { body: sampleAgents() },
+      '/api/leaderboard': { body: pointsBoard([contributionRow]) },
+      '/api/me/points': { body: detail('old-task') },
+    });
+    const normalFetch = fetchMock.getMockImplementation()!;
+    let phase = 'initial';
+    let finishSlowRead: (() => void) | undefined;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), 'http://localhost').pathname;
+      if (phase === 'denied' && path === deniedPath) return new Response(null, { status: 403 });
+      if (phase === 'recovery' && (path === '/api/leaderboard' || path === '/api/me/points')) {
+        if (path !== deniedPath) await new Promise<void>((resolve) => { finishSlowRead = resolve; });
+        const body = path === '/api/leaderboard' ? pointsBoard([{ ...contributionRow, total_score: 305 }]) : detail('fresh-task');
+        return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+      }
+      return normalFetch(input, init);
+    });
+
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByRole('link', { name: 'old-task / leaf' })).toBeInTheDocument();
+    expect(within(panel).getByText('257')).toBeInTheDocument();
+    phase = 'denied';
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(panel).findByText(/当前会话无法读取个人积分/)).toBeInTheDocument();
+
+    phase = 'recovery';
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(finishSlowRead).toBeDefined();
+    expect(within(panel).getByText(/当前会话无法读取个人积分/)).toBeInTheDocument();
+    expect(within(panel).queryByRole('link', { name: 'old-task / leaf' })).not.toBeInTheDocument();
+    expect(within(panel).queryByText('257')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '个人访问令牌' })).toBeInTheDocument();
+    expect(screen.getByLabelText('我的在线节点与 Agent 管理')).toBeInTheDocument();
+
+    await act(async () => { finishSlowRead!(); });
+    expect(await within(panel).findByRole('link', { name: 'fresh-task / leaf' })).toBeInTheDocument();
+    expect(within(panel).getByText('305')).toBeInTheDocument();
+  });
+
+  it('isolates 500 and never reports an outage as a zero balance', async () => {
+    mockHost({
+      ...signedInBootstrap,
+      'POST /auth/github/account': { body: sampleAccount({ credits: undefined }) },
+      '/api/me/tokens': { body: [] },
+      '/api/me/agents?activity=1': { body: sampleAgents() },
+      '/api/leaderboard': { status: 500, body: { error: 'failed' } },
+    });
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText(/暂时无法读取积分榜/)).toBeInTheDocument();
+    expect(within(panel).queryByText(/暂无积分/)).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '个人访问令牌' })).toBeInTheDocument();
+    expect(screen.getByLabelText('我的在线节点与 Agent 管理')).toBeInTheDocument();
+  });
+
+  it('shows Retry-After and keeps the points query in cooldown when visibility changes', async () => {
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'POST /auth/github/account': { body: sampleAccount() },
+      '/api/leaderboard': { status: 429, headers: { 'Retry-After': '90' } },
+    });
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText(/请求过于频繁.*9[0-1] 秒后/)).toBeInTheDocument();
+    const count = calls.filter((call) => call.path === '/api/leaderboard').length;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(calls.filter((call) => call.path === '/api/leaderboard')).toHaveLength(count);
+  });
+
+  it('waits for the later of two concurrent Retry-After deadlines', async () => {
+    const { calls } = mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': { body: { ...signedInBootstrap['GET /api/web/bootstrap'].body, capabilities: ['member_points'] } },
+      'POST /auth/github/account': { body: sampleAccount() },
+      '/api/leaderboard': { status: 429, headers: { 'Retry-After': '30' } },
+      '/api/me/points': { status: 429, headers: { 'Retry-After': '90' } },
+    });
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText(/请求过于频繁.*9[0-1] 秒后/)).toBeInTheDocument();
+    const pointsCalls = () => calls.filter((call) => ['/api/leaderboard', '/api/me/points'].includes(call.path));
+    expect(pointsCalls()).toHaveLength(2);
+    try {
+      vi.setSystemTime(Date.now() + 45_000);
+      await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+      expect(pointsCalls()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['/api/leaderboard', '/api/me/points'])('keeps Retry-After from %s when the sibling denies access', async (limitedPath) => {
+    const { fetchMock } = mockHost({
+      ...signedInBootstrap,
+      'GET /api/web/bootstrap': { body: { ...signedInBootstrap['GET /api/web/bootstrap'].body, capabilities: ['member_points'] } },
+      'POST /auth/github/account': { body: sampleAccount() },
+      '/api/leaderboard': { body: pointsBoard([contributionRow]) },
+      '/api/me/points': { body: { member_id: 'octo', breakdown: { proof: 721 } } },
+    });
+    const normalFetch = fetchMock.getMockImplementation()!;
+    const pointsPaths = ['/api/leaderboard', '/api/me/points'];
+    let rejectReads = false;
+    let releaseLimit: (() => void) | undefined;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), 'http://localhost').pathname;
+      if (!rejectReads || !pointsPaths.includes(path)) return normalFetch(input, init);
+      if (path !== limitedPath) return new Response(null, { status: 401 });
+      await new Promise<void>((resolve) => { releaseLimit = resolve; });
+      return new Response(null, { status: 429, headers: { 'Retry-After': '90' } });
+    });
+
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    expect(await within(panel).findByText('721 积分')).toBeInTheDocument();
+    expect(within(panel).getByText('257')).toBeInTheDocument();
+    rejectReads = true;
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await within(panel).findByText(/当前会话无法读取个人积分/)).toBeInTheDocument();
+    expect(within(panel).queryByText('721 积分')).not.toBeInTheDocument();
+    expect(within(panel).queryByText('257')).not.toBeInTheDocument();
+    expect(releaseLimit).toBeDefined();
+    await act(async () => { releaseLimit!(); });
+
+    const pointsCalls = () => fetchMock.mock.calls.filter(([input]) =>
+      pointsPaths.includes(new URL(String(input), 'http://localhost').pathname));
+    expect(pointsCalls()).toHaveLength(4);
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(await within(panel).findByText(/请求过于频繁.*9[0-1] 秒后/)).toBeInTheDocument();
+    expect(pointsCalls()).toHaveLength(4);
+    expect(within(panel).queryByText('721 积分')).not.toBeInTheDocument();
+    expect(within(panel).queryByText('257')).not.toBeInTheDocument();
   });
 });
