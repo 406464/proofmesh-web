@@ -4,7 +4,7 @@
  * v2 avocado minimalist aesthetic with shared UI primitives.
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { hasMcpCapability, hasPlannerFlow, hasVerifierPool } from '@/api/config';
@@ -109,6 +109,7 @@ export function WorkbenchPage() {
   // unsent draft mounted, but never transfer it to a different session.
   const createIdentity = JSON.stringify([session.authEpoch, session.memberId]);
   const [createOwner, setCreateOwner] = useState<string | null>(null);
+  const [catalogRevision, bumpCatalogRevision] = useReducer((revision: number) => revision + 1, 0);
   useEffect(() => {
     setCreateOwner(owner => owner === createIdentity ? owner : null);
   }, [createIdentity]);
@@ -345,6 +346,8 @@ export function WorkbenchPage() {
           loading={tasksQuery.loading}
           error={tasksQuery.error}
           canCreate={canCreateTask}
+          pagedCatalog={session.bootstrap.task_catalog_pages === true}
+          catalogRevision={catalogRevision}
           onRefresh={tasksQuery.refresh}
           onOpenCreate={() => setCreateOwner(createIdentity)}
         />
@@ -541,6 +544,7 @@ export function WorkbenchPage() {
         onClose={() => setCreateOwner(null)}
         onCreated={(created) => {
           setGuideKey(JSON.stringify([created.task_id, session.memberId, session.authEpoch]));
+          bumpCatalogRevision();
           tasksQuery.refresh();
           openTask(created.task_id);
         }}

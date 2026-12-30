@@ -78,6 +78,8 @@ import type {
   SubmitProjectDeliveryBody,
   SubmitProjectDeliveryResult,
   TaskCredits,
+  TaskCatalogPage,
+  TaskCatalogQuery,
   NodeDetail,
   TaskDetail,
   TaskListItem,
@@ -164,6 +166,17 @@ export const paths = {
 
   /* tasks & workbench */
   tasks: () => '/api/tasks',
+  taskCatalog: (params: TaskCatalogQuery = {}) =>
+    withQuery('/api/tasks', {
+      view: 'catalog',
+      page: params.page,
+      limit: params.limit,
+      q: params.q?.trim() || undefined,
+      status: params.status && params.status !== 'ALL' ? params.status : undefined,
+      attention: params.attention ? 1 : undefined,
+      leased: params.leased ? 1 : undefined,
+      sort: params.sort && params.sort !== 'recent' ? params.sort : undefined,
+    }),
   memberProjects: (after?: string) => withQuery('/api/v4/projects', { after }),
   memberProject: (id: string) => '/api/v4/projects/' + enc(id),
   memberProjectBench: (id: string, benchId: string) =>
@@ -323,6 +336,8 @@ export const reads = {
 
   /* tasks & workbench */
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
+  taskCatalog: (api: Reader, params: TaskCatalogQuery, signal?: Signal) =>
+    api.get<TaskCatalogPage>(paths.taskCatalog(params), { signal }),
   task: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 1 }), { signal }),
   taskNode: (api: Reader, taskId: string, nodeId: string, signal?: Signal) =>

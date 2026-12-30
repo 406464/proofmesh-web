@@ -3268,3 +3268,96 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(resultPanel.compareDocumentPosition(lookupForm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
+
+describe('WorkbenchPage · server-paged task catalog (task_catalog_pages)', () => {
+  it('fetches /api/tasks?view=catalog instead of full /api/tasks and delegates filters, paging, and status_counts', async () => {
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(
+      authRoutes('prover', {
+        'GET /api/web/bootstrap': {
+          body: {
+            github_enabled: false,
+            task_tree_pages: true,
+            task_catalog_pages: true,
+            capabilities: ['tasks', 'mcp'],
+          },
+        },
+        'GET /api/tasks?view=catalog&page=1&limit=10': {
+          body: {
+            items: [SAMPLE_TASKS[0]],
+            page: 1,
+            limit: 10,
+            total: 25,
+            has_more: true,
+            status_counts: {
+              ALL: 25,
+              ACTIVE: 20,
+              NEEDS_REPLAN: 2,
+              PENDING_PROPOSALS: 0,
+              MERGED: 3,
+              MERGE_FAILED: 0,
+              ARCHIVED: 2,
+            },
+            attention_count: 4,
+          },
+        },
+        'GET /api/tasks?view=catalog&page=2&limit=10': {
+          body: {
+            items: [SAMPLE_TASKS[1]],
+            page: 2,
+            limit: 10,
+            total: 25,
+            has_more: true,
+          },
+        },
+        'GET /api/tasks?view=catalog&page=1&limit=10&status=MERGED&leased=1&sort=leased-desc': {
+          body: {
+            items: [SAMPLE_TASKS[1]],
+            page: 1,
+            limit: 10,
+            total: 1,
+            has_more: false,
+          },
+        },
+        'GET /api/tasks?view=catalog&page=1&limit=10&q=collatz': {
+          body: {
+            items: [SAMPLE_TASKS[2]],
+            page: 1,
+            limit: 10,
+            total: 1,
+            has_more: false,
+          },
+        },
+      }),
+    );
+
+    renderWorkbench('/workbench');
+    expect(await screen.findByText('L-deep-tree-069')).toBeVisible();
+    expect(calls.some((call) => call.path === '/api/tasks')).toBe(false);
+    expect(calls.some((call) => call.path === '/api/tasks?view=catalog&page=1&limit=10')).toBe(true);
+
+    const statusGroup = screen.getByRole('group', { name: '按任务状态筛选' });
+    expect(within(statusGroup).getByRole('button', { name: /全部/ })).toHaveTextContent('25');
+    expect(within(statusGroup).getByRole('button', { name: /进行中/ })).toHaveTextContent('20');
+    expect(screen.getByRole('button', { name: /需关注/ })).toHaveTextContent('4');
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText('L-task-010')).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText('任务排序'), { target: { value: 'leased-desc' } });
+    fireEvent.click(screen.getByLabelText('仅显示证明中的任务'));
+    fireEvent.click(within(statusGroup).getByRole('button', { name: /已合并/ }));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) => call.path === '/api/tasks?view=catalog&page=1&limit=10&status=MERGED&leased=1&sort=leased-desc',
+        ),
+      ).toBe(true),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    fireEvent.change(screen.getByLabelText('任务排序'), { target: { value: 'recent' } });
+    fireEvent.change(screen.getByLabelText('搜索任务'), { target: { value: 'collatz' } });
+    expect(await screen.findByText('L-task-fail')).toBeVisible();
+  });
+});

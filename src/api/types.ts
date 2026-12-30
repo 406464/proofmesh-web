@@ -100,12 +100,34 @@ export interface BootstrapResponse {
   tokenless_workbench?: boolean;
   /** Only an explicit true enables paged task reads. */
   task_tree_pages?: boolean;
+  /** Server-paged `/api/tasks?view=catalog` directory reads on `/workbench`. */
+  task_catalog_pages?: boolean;
   metacognition?: boolean;
   /** True when the Host is actively rejecting reads with 503 `host_maintenance`. */
   maintenance?: boolean;
   /** False when GitHub login is off and no admin credential exists (admin console warning). */
   admin_credential_configured?: boolean;
   model_catalog?: ModelCatalog | null;
+}
+
+export interface TaskCatalogQuery {
+  page?: number;
+  limit?: number;
+  q?: string;
+  status?: string;
+  attention?: boolean;
+  leased?: boolean;
+  sort?: 'recent' | 'leased-asc' | 'leased-desc';
+}
+
+export interface TaskCatalogPage {
+  items: TaskListItem[];
+  page: number;
+  limit: number;
+  total: number;
+  has_more: boolean;
+  status_counts?: Partial<Record<string, number>>;
+  attention_count?: number;
 }
 
 /* --------------------------------- notices --------------------------------- */

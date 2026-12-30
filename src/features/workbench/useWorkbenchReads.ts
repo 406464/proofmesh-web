@@ -12,9 +12,10 @@ type WorkbenchTask = TaskDetail & { tree?: TreeOverview };
 export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, needsNodes: boolean) {
   const { bootstrap, client, authEpoch, memberId } = useSessionAccess();
   const paged = bootstrap.task_tree_pages === true;
+  const pagedCatalog = bootstrap.task_catalog_pages === true;
   const scope = enabled && taskId ? JSON.stringify([taskId, authEpoch, memberId, paged]) : null;
   const [switcher, setSwitcher] = useState<string | null>(null);
-  const showDirectory = !paged || !taskId || switcher === scope;
+  const showDirectory = !taskId ? !pagedCatalog : (!paged || switcher === scope);
   const tasksQuery = useQuery({
     key: enabled ? `wb-tasks:${authEpoch}` : null,
     enabled: showDirectory,
