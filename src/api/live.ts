@@ -22,6 +22,10 @@ export interface LiveCapacityTier {
   /** False marks compatibility zeroes. Older hosts omit these flags. */
   reported?: boolean;
   queue_reported?: boolean;
+  /** True when the host has incomplete data for this tier. */
+  partial?: boolean;
+  /** Whether the host confirms the free-slot count. */
+  free_slots_reported?: boolean;
   workers?: number;
   free_slots?: number;
   queued?: number;
@@ -85,6 +89,7 @@ export interface LiveOutcomes {
   tasks_preflight_passed?: number;
   open_nodes?: number;
   leased_nodes?: number;
+  verifying_nodes?: number;
   needs_replan_nodes?: number;
   paused_count?: number;
   pending_replan_proposals?: number;
@@ -145,6 +150,7 @@ export interface LiveTaskRow {
   total_leaves?: number;
   open_nodes?: number;
   leased_nodes?: number;
+  verifying_nodes?: number;
   needs_replan_nodes?: number;
   paused_count?: number;
   dispatch_enabled?: boolean;

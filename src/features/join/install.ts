@@ -95,7 +95,10 @@ export function installerChannel(
 
 export type AutoUpgradeFlag = 'enable' | 'disable';
 
+export type InstallRole = 'prover' | 'planner' | 'verifier';
+
 export interface InstallCommandOptions {
+  roles?: InstallRole[];
   autoUpgrade?: AutoUpgradeFlag;
 }
 
@@ -104,23 +107,17 @@ export function installCommand(
   origin: string,
   options?: InstallCommandOptions,
 ): string {
-  const autoUpgrade = options?.autoUpgrade;
+  const args: string[] = [...(options?.roles ?? [])];
+  if (options?.autoUpgrade) {
+    const enable = options.autoUpgrade === 'enable';
+    args.push(platform === 'windows'
+      ? (enable ? '-AutoUpgrade' : '-NoAutoUpgrade')
+      : (enable ? '--auto-upgrade' : '--no-auto-upgrade'));
+  }
   if (platform === 'windows') {
     const scriptUrl = `${origin}${paths.installPs1()}`;
-    if (autoUpgrade === 'enable') {
-      return `& ([scriptblock]::Create((irm ${scriptUrl}))) -AutoUpgrade`;
-    }
-    if (autoUpgrade === 'disable') {
-      return `& ([scriptblock]::Create((irm ${scriptUrl}))) -NoAutoUpgrade`;
-    }
-    return `irm ${scriptUrl} | iex`;
+    return args.length ? `& ([scriptblock]::Create((irm ${scriptUrl}))) ${args.join(' ')}` : `irm ${scriptUrl} | iex`;
   }
   const scriptUrl = quotePosixUrl(`${origin}${paths.installSh()}`);
-  if (autoUpgrade === 'enable') {
-    return `curl -fsSL ${scriptUrl} | sh -s -- --auto-upgrade`;
-  }
-  if (autoUpgrade === 'disable') {
-    return `curl -fsSL ${scriptUrl} | sh -s -- --no-auto-upgrade`;
-  }
-  return `curl -fsSL ${scriptUrl} | sh`;
+  return `curl -fsSL ${scriptUrl} | sh${args.length ? ' -s -- ' + args.join(' ') : ''}`;
 }

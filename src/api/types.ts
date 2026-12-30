@@ -74,8 +74,12 @@ export interface ModelCatalog {
   labels?: Record<string, string>;
   descriptions?: Record<string, string>;
   /** Present when `model_id` was given. */
-  classification?: { model_id: string; tier: string; source?: string };
+  classification?: { model_id: string; canonical_model?: string; tier: string; source?: string; matched_by?: string };
 }
+
+export interface AdminModelTier { version: string; model_id: string; tier: string; aliases: string[] }
+export interface AdminModelTiersResponse { models: AdminModelTier[] }
+export interface AdminModelTierBody { tier: string; aliases: string[] }
 
 /** Deployment facts, from `GET /api/web/bootstrap` or derived by `resolveBootstrap()`. */
 export interface BootstrapResponse {
@@ -170,11 +174,23 @@ export interface PublishedNotice extends Omit<PublishNoticeBody, 'request_key'> 
 export interface WorkNodeRef {
   task_id: string;
   node_id: string;
+  solved_at?: UnixSeconds | null;
 }
 
 export interface WorkGroup {
   total: number;
   nodes?: WorkNodeRef[];
+}
+
+export type PointSource = 'proof' | 'decomposition' | 'handoff' | 'research' | 'compute';
+
+/** `GET /api/me/points` when the Host advertises `member_points`. */
+export interface AccountPointsDetails {
+  member_id: string;
+  breakdown?: Partial<Record<PointSource, number>>;
+  entries?: (WorkNodeRef & { source: PointSource; score: number; settled_at?: UnixSeconds })[];
+  daily?: { day: string; score: number }[];
+  lease_quota?: { extra_leases: number; points_since_last: number; points_until_next: number | null };
 }
 
 export interface AccountDevice {
@@ -228,11 +244,24 @@ export interface AgentSlot {
   access_id?: string | number | null;
 }
 
+/** One node currently in formal Lean verification for the caller (`ProofMesh#1353`). */
+export interface AgentVerifyingEntry {
+  node_id: string;
+  claimed_by?: string | null;
+  quota_occupied: boolean;
+  task_id?: string | null;
+}
+
 export interface AgentsReport {
   desired_count: number;
   max_instances: number;
   active_leases: number;
   lease_limit: number;
+  /** Present on Hosts implementing ProofMesh#1353/#1377; omitted on legacy Hosts. */
+  solving_count?: number | null;
+  verifying_count?: number | null;
+  remaining_leases?: number | null;
+  verifying?: AgentVerifyingEntry[] | null;
   agents: AgentSlot[];
   online_count?: number | null;
   solved_hour?: number | null;
@@ -347,6 +376,7 @@ export interface TaskListItem {
   tags?: string[];
   open_nodes?: number;
   leased_nodes?: number;
+  verifying_nodes?: number;
   verified_leaves?: number;
   total_leaves?: number;
   needs_replan_nodes?: number;
@@ -407,7 +437,15 @@ export interface NegativeCacheEntry {
 }
 
 /** Host node statuses. Unknown values (e.g. a future status) must render neutrally. */
-export type NodeStatus = 'OPEN' | 'LEASED' | 'VERIFIED' | 'DECOMPOSED' | 'NEEDS_REPLAN' | 'PRUNED' | string;
+export type NodeStatus =
+  | 'OPEN'
+  | 'LEASED'
+  | 'VERIFYING'
+  | 'VERIFIED'
+  | 'DECOMPOSED'
+  | 'NEEDS_REPLAN'
+  | 'PRUNED'
+  | string;
 
 export type ModelTier = 'S' | 'A' | 'B' | 'C' | string;
 
@@ -544,6 +582,8 @@ export interface TaskDetail extends TaskListItem {
 
 export interface CreditMember {
   member: string;
+  solve_score?: number;
+  compute_score?: number;
   total_score: number;
   share_pct: number;
   verified_leaves: number;
@@ -765,6 +805,11 @@ export interface PoolWorker extends WorkerHardwareFields {
 
 /** `GET /api/verifiers` */
 export interface VerifierPool {
+  /** Available slots may overlap. Legacy hosts only provide combined job counts. */
+  available_trusted_slots?: number;
+  available_draft_slots?: number;
+  queued_trusted_jobs?: number;
+  queued_draft_jobs?: number;
   verifier_mode: 'local' | 'remote' | string;
   backend?: string;
   online_workers?: number;
@@ -775,6 +820,7 @@ export interface VerifierPool {
 
 /** `GET /api/leaderboard` */
 export interface Leaderboard {
+  scoring_source?: string;
   tasks_total: number;
   tasks_merged: number;
   members: CreditMember[];
