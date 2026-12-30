@@ -1,7 +1,9 @@
-import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { CopyButton } from './CopyButton';
 import { Modal } from './Modal';
-import { leanTokenClass, tokenizeLeanLines } from '@/core/lean';
+import { leanReaderLines, leanTokenClass } from '@/core/lean';
+import './LeanCode.css';
 
 export interface LeanCodeProps {
   code: string;
@@ -25,7 +27,38 @@ export interface LeanCodeProps {
 /** CopyButton prefixes its label with “复制”, so pass only the object noun. */
 const copyNoun = (label: string) => (label.startsWith('复制') ? label.slice(2) || label : label);
 
-/** Read-only, syntax-highlighted Lean 4 source with a line-number gutter. Text only: no HTML injection. */
+const GROUP_SIZE = 50;
+
+function renderSource(code: string, startLine: number) {
+  const lines = leanReaderLines(code);
+  const rows = lines.map((line, index) => (
+    <span className="lean-line" key={index}>
+      <span className="lean-ln" aria-hidden="true">{startLine + index}</span>
+      <span className="lean-src">
+        {typeof line === 'string' ? line : line.map((token, position) => {
+          const className = leanTokenClass(token.kind);
+          return className ? <span key={position} className={className}>{token.text}</span> : token.text;
+        })}
+      </span>
+    </span>
+  ));
+  // Group plain-text rows for browser-managed offscreen layout. All the text
+  // stays in the DOM for find-in-page, selection and assistive technology.
+  const content = typeof lines[0] === 'string' && rows.length > GROUP_SIZE
+    ? Array.from({ length: Math.ceil(rows.length / GROUP_SIZE) }, (_, index) => {
+        const group = rows.slice(index * GROUP_SIZE, (index + 1) * GROUP_SIZE);
+        return (
+          <span className="lean-line-group" key={index}
+            style={{ '--lean-group-size': `${group.length * 1.65}em` } as CSSProperties}>
+            {group}
+          </span>
+        );
+      })
+    : rows;
+  return { content: <code>{content}</code>, lastLine: startLine + rows.length - 1 };
+}
+
+/** Read-only Lean 4 source with a line-number gutter. Text only: no HTML injection. */
 export function LeanCode({
   code,
   title,
@@ -38,33 +71,57 @@ export function LeanCode({
   downloadLabel = '下载 .lean',
 }: LeanCodeProps) {
   const [wrapped, setWrapped] = useState(wrap);
-  const [expandedOpen, setExpandedOpen] = useState(false);
-  const lines = useMemo(() => tokenizeLeanLines(code), [code]);
-  const lastLine = startLine + lines.length - 1;
+  const [expandedHeight, setExpandedHeight] = useState<number | null>(null);
+  const expanded = expandable && expandedHeight !== null;
+  const { content, lastLine } = useMemo(() => renderSource(code, startLine), [code, startLine]);
+  // A stable portal target lets the dialog borrow the original <pre>. Only
+  // the surrounding scroll region changes, even for a multi-thousand-line file.
+  const [pre] = useState(() => expandable && typeof document !== 'undefined' ? document.createElement('pre') : null);
+  const scroll = useRef({ top: 0, left: 0 });
+  const attach = useCallback((region: HTMLDivElement | null) => {
+    if (!pre || !region) return;
+    region.append(pre);
+    if (scroll.current.top) region.scrollTop = scroll.current.top;
+    if (scroll.current.left) region.scrollLeft = scroll.current.left;
+    return () => {
+      scroll.current = { top: region.scrollTop, left: region.scrollLeft };
+    };
+  }, [pre]);
   const bodyStyle = {
     '--lean-gutter': `${String(lastLine).length}ch`,
-    ...(maxHeight ? { maxHeight: `${maxHeight}px` } : {}),
+    maxHeight: expanded ? '65vh' : maxHeight,
   } as CSSProperties;
   const regionLabel = typeof title === 'string' ? `${title}（Lean 源码）` : 'Lean 源码';
+  const reader = (
+    <div ref={attach} className="lean-code-body" style={bodyStyle} role="region" aria-label={regionLabel} tabIndex={0}>
+      {pre ? null : <pre>{content}</pre>}
+    </div>
+  );
+  const wrapToggle = (
+    <button
+      type="button"
+      className="lean-code-toggle"
+      aria-pressed={wrapped}
+      onClick={() => setWrapped((value) => !value)}
+    >
+      自动换行
+    </button>
+  );
+  const close = () => setExpandedHeight(null);
 
   return (
     <>
+      {pre ? createPortal(content, pre) : null}
       <figure className="lean-code" data-wrap={wrapped ? 'true' : 'false'}>
         {title ? <figcaption className="lean-code-title">{title}</figcaption> : null}
         <div className="lean-code-actions">
-          <button
-            type="button"
-            className="lean-code-toggle"
-            aria-pressed={wrapped}
-            onClick={() => setWrapped((value) => !value)}
-          >
-            自动换行
-          </button>
+          {wrapToggle}
           {expandable ? (
             <button
               type="button"
               className="lean-code-toggle"
-              onClick={() => setExpandedOpen(true)}
+              aria-haspopup="dialog"
+              onClick={() => setExpandedHeight(pre?.parentElement?.offsetHeight ?? 0)}
             >
               查看完整
             </button>
@@ -80,36 +137,12 @@ export function LeanCode({
           ) : null}
           <CopyButton text={code} label={copyNoun(copyLabel)} />
         </div>
-        <div className="lean-code-body" style={bodyStyle} role="region" aria-label={regionLabel} tabIndex={0}>
-          <pre>
-            <code>
-              {lines.map((tokens, index) => (
-                <span className="lean-line" key={index}>
-                  <span className="lean-ln" aria-hidden="true">
-                    {startLine + index}
-                  </span>
-                  <span className="lean-src">
-                    {tokens.map((token, position) => {
-                      const className = leanTokenClass(token.kind);
-                      return className ? (
-                        <span key={position} className={className}>
-                          {token.text}
-                        </span>
-                      ) : (
-                        token.text
-                      );
-                    })}
-                  </span>
-                </span>
-              ))}
-            </code>
-          </pre>
-        </div>
+        {expanded ? <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: expandedHeight }} /> : reader}
       </figure>
       {expandable ? (
         <Modal
-          open={expandedOpen}
-          onClose={() => setExpandedOpen(false)}
+          open={expanded}
+          onClose={close}
           title={typeof title === 'string' ? title : '完整 Lean 源码'}
           size="lg"
           footer={
@@ -120,13 +153,16 @@ export function LeanCode({
                 </button>
               ) : null}
               <CopyButton text={code} label={copyNoun(copyLabel)} />
-              <button type="button" className="button button-small button-primary" onClick={() => setExpandedOpen(false)}>
+              <button type="button" className="button button-small button-primary" onClick={close}>
                 关闭
               </button>
             </>
           }
         >
-          <LeanCode code={code} startLine={startLine} wrap={wrapped} copyLabel={copyLabel} />
+          <figure className="lean-code" data-wrap={wrapped ? 'true' : 'false'}>
+            <div className="lean-code-actions">{wrapToggle}</div>
+            {reader}
+          </figure>
         </Modal>
       ) : null}
     </>

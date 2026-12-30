@@ -10,7 +10,8 @@ import { errorMessage } from '@/api/client';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import { SubTabs, subTabPanelProps } from '@/components/ui';
 import { formatClock } from '@/core/format';
-import { useLiveSnapshot } from '@/core/live';
+import type { useLiveSnapshot } from '@/core/live';
+import { useMonitorSources, type MonitorSources } from '@/features/monitor/useMonitorSources';
 import { LeaderboardTab } from '@/features/monitor/LeaderboardTab';
 import { ModelsTab } from '@/features/monitor/ModelsTab';
 import { OverviewTab, alertLabel, taskStatusCounts } from '@/features/monitor/OverviewTab';
@@ -21,32 +22,16 @@ import '@/styles/monitor-join.css';
 
 export { alertLabel, parseMonitorTab, taskStatusCounts, type MonitorTab };
 
-const liveViews = {
-  overview: 'tasks',
-  tasks: 'tasks',
-  models: 'summary',
-  leaderboard: 'rankings',
-} as const;
-
 export function MonitorPage() {
+  const sources = useMonitorSources();
+  return <MonitorView {...sources} />;
+}
+
+export function MonitorView({ activeTab, tasksQuery, summaryQuery, rankingsQuery }: MonitorSources) {
   const [searchParams, setSearchParams] = useSearchParams();
   const tabsId = useId();
-
-  const activeTab = parseMonitorTab(searchParams.get('tab'));
   const visitedTabs = useRef(new Set<MonitorTab>());
   visitedTabs.current.add(activeTab);
-
-  // Keep one stable query per snapshot view. Switching a tab only toggles its
-  // `enabled` flag: the already-loaded payload stays in its hook and is shown
-  // immediately while it revalidates. Previously one hook changed its key on
-  // every tab switch, and useQuery cleared the payload first, so the content
-  // (and the task-count badge) shrank to a skeleton and then grew back.
-  const tasksQuery = useLiveSnapshot(
-    liveViews.overview,
-    activeTab === 'overview' || activeTab === 'tasks',
-  );
-  const summaryQuery = useLiveSnapshot(liveViews.models, activeTab === 'models');
-  const rankingsQuery = useLiveSnapshot(liveViews.leaderboard, activeTab === 'leaderboard');
   const activeQuery =
     activeTab === 'models'
       ? summaryQuery
@@ -66,9 +51,10 @@ export function MonitorPage() {
     setSearchParams(params, { replace });
   };
 
-  const countSnapshot = tasksQuery.data ?? summaryQuery.data ?? rankingsQuery.data;
-  const taskCount = data?.outcomes?.tasks_total ?? data?.tasks_summary?.length ??
-    countSnapshot?.outcomes?.tasks_total ?? countSnapshot?.tasks_summary?.length;
+  // tasks_summary can be a capped sample. Only show a count for an actual total.
+  const taskCount = [data, tasksQuery.data, summaryQuery.data, rankingsQuery.data]
+    .map((snapshot) => snapshot?.outcomes?.tasks_total)
+    .find((total) => typeof total === 'number' && Number.isSafeInteger(total) && total >= 0);
   const tabs = useMemo(() => {
     return MONITOR_TABS.map((tab) =>
       tab.id === 'tasks' && typeof taskCount === 'number' ? { ...tab, count: taskCount } : tab,

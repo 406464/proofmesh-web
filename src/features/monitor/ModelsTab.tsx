@@ -6,18 +6,27 @@
  *      public or overview monitor views).
  */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasVerifierPool, POLL_INTERVAL_MS } from '@/api/config';
-import { paths, reads } from '@/api/endpoints';
+import { reads } from '@/api/endpoints';
 import type { LiveSnapshot } from '@/api/live';
 import type { DispatchQueue, ModelCatalog, PoolWorker, QueueItem, VerifierPool } from '@/api/types';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
-import { formatInteger, formatMillis, formatSolvabilityTag } from '@/core/format';
+import { formatInteger, formatMillis, formatSolvabilityTag, NOT_REPORTED } from '@/core/format';
 import { EMPTY_VERIFIER_POOL_HINT, verifierPoolStats } from '@/core/verifierPool';
-import { isWorkerOnline, isWorkerQuarantined, resolveMonitorWorkerStatusBadges } from '@/core/verifierStatus';
-import { githubBindingState, useSession } from '@/core/session';
+import {
+  isWorkerCooling,
+  isWorkerDegraded,
+  isWorkerOnline,
+  isWorkerProbing,
+  isWorkerQuarantined,
+  normalizeCapacityReason,
+  resolveMonitorWorkerStatusBadges,
+} from '@/core/verifierStatus';
+import { useSessionAccess } from '@/core/session';
+import { MonitorAccess } from './MonitorAccess';
 import { QueryTime } from './QueryTime';
 import { hardwareSummary, solvabilityTagTone, tierTone } from './types';
 import { useMonitorQuery } from './useMonitorQuery';
@@ -32,49 +41,78 @@ const DEFAULT_TIER_LABELS: Record<string, string> = {
   U: '未定级',
 };
 
+function queueNodeUrl(row: QueueItem) {
+  return `/workbench/${encodeURIComponent(row.task_id)}?tab=tree&node=${encodeURIComponent(row.node_id)}`;
+}
+
 function QueueDependencyStatus({ row }: { row: QueueItem }) {
-  const hasReady = row.deps_ready !== undefined;
-  const primaryLabel = hasReady ? (row.deps_ready ? '依赖就绪' : '等待前置') : null;
-  const rawTags = row.solvability_tags?.length ? row.solvability_tags : (row.solvability?.tags ?? []);
+  const state = row.solvability;
+  const deps = row.deps_ready ?? state?.dependencies_ready;
+  const primaryLabel = typeof deps === 'boolean' ? (deps ? '依赖就绪' : '等待前置') : null;
+  const rawTags = row.solvability_tags?.length ? row.solvability_tags : (state?.tags ?? []);
   const tags = [...new Set(rawTags.map(formatSolvabilityTag))].filter((tag) => Boolean(tag) && tag !== primaryLabel);
+  const blockers = new Set<string>();
+  if (state?.environment_ready === false || state?.missing_modules?.length ||
+      rawTags.some((tag) => ['environment_unavailable', 'imports_unavailable', 'missing_modules', 'missing_imports'].includes(tag))) {
+    blockers.add('验证环境未就绪');
+  }
+  if (state?.signature_index_ready === false || state?.missing_signature_indexes?.length ||
+      rawTags.some((tag) => ['missing_signature_index', 'missing_signature_indexes', 'signature_index_unavailable'].includes(tag))) {
+    blockers.add('签名索引未就绪');
+  }
+  if (state?.dependencies_ready === false && deps !== false) blockers.add('前置依赖未就绪');
+  if (rawTags.includes('no_open_nodes')) blockers.add('无开放节点');
+  for (const reason of state?.blockers ?? []) {
+    if (typeof reason === 'string' && reason.trim()) blockers.add(formatSolvabilityTag(reason.trim()));
+  }
+  const blocked = deps === false || blockers.size > 0 || state?.ready === false ||
+    rawTags.some((tag) => ['not_solvable', 'not-solvable', 'dependencies_waiting', 'dependencies_unready'].includes(tag));
+  const ready = state?.ready === true && !blocked;
 
   return (
-    <div className="queue-deps">
-      {primaryLabel ? <Badge tone={row.deps_ready ? 'flesh' : 'pit'}>{primaryLabel}</Badge> : null}
-      {tags.length ? (
-        <details className="queue-deps-details" onClick={(event) => event.stopPropagation()}>
-          <summary title={tags.join(' · ')} aria-label={`查看全部 ${tags.length} 项依赖状态`}>
-            <span className="queue-deps-count">{tags.length} 项状态</span>
-          </summary>
-          <div className="queue-deps-popover">
-            {tags.map((tag) => (
-              <Badge key={tag} tone={solvabilityTagTone(tag)}>
-                {tag}
-              </Badge>
-            ))}
-          </div>
-        </details>
-      ) : null}
-      {!primaryLabel && tags.length === 0 ? <span className="muted">—</span> : null}
+    <div className="monitor-queue-readiness">
+      <Badge tone={blocked ? 'pit' : ready ? 'flesh' : 'muted'}>
+        {blocked ? '尚未就绪' : ready ? '全部就绪' : '整体状态未上报'}
+      </Badge>
+      {blockers.size > 0 && <span className="hint">{[...blockers].join(' · ')}</span>}
+      <div className="queue-deps">
+        {primaryLabel ? <Badge tone={deps ? 'muted' : 'pit'}>{primaryLabel}</Badge> : null}
+        {tags.length ? (
+          <details className="queue-deps-details" onClick={(event) => event.stopPropagation()}>
+            <summary title={tags.join(' · ')} aria-label={`查看全部 ${tags.length} 项依赖状态`}>
+              <span className="queue-deps-count">{tags.length} 项状态</span>
+            </summary>
+            <div className="queue-deps-popover">
+              {tags.map((tag) => (
+                <Badge key={tag} tone={solvabilityTagTone(tag)}>
+                  {tag}
+                </Badge>
+              ))}
+            </div>
+          </details>
+        ) : null}
+        {!primaryLabel && tags.length === 0 ? <span className="muted">—</span> : null}
+      </div>
     </div>
   );
 }
 
-export function ModelsTab({ snapshot, active }: { snapshot: LiveSnapshot | null; active: boolean }) {
-  const { bootstrap, bootstrapReady } = useSession();
+export const ModelsTab = memo(function ModelsTab({ snapshot, active }: { snapshot: LiveSnapshot | null; active: boolean }) {
+  const { bootstrap, bootstrapReady, authEpoch, connected } = useSessionAccess();
+  const identity = `${authEpoch}:${connected}`;
   return (
     <div className="tab-section">
-      <ModelTiersSection snapshot={snapshot} active={active} />
-      <DispatchQueueSection active={active} />
+      <ModelTiersSection key={`tier:${identity}`} snapshot={snapshot} active={active} />
+      <DispatchQueueSection key={`queue:${identity}`} active={active} />
       {bootstrapReady && hasVerifierPool(bootstrap) && <VerifierHealthSection snapshot={snapshot} active={active} />}
     </div>
   );
-}
+});
 
 /* ----------------------------- 1. model tiers ----------------------------- */
 
 function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null; active: boolean }) {
-  const { client, authEpoch } = useSession();
+  const { client, authEpoch, bootstrapReady } = useSessionAccess();
   const [modelInput, setModelInput] = useState('');
   const [lookupResult, setLookupResult] = useState<ModelCatalog['classification'] | null>(null);
   const [lookupError, setLookupError] = useState('');
@@ -91,7 +129,7 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
 
   const catalogQuery = useMonitorQuery<ModelCatalog>({
     key: `monitor-model-tiers:${authEpoch}`,
-    enabled: active,
+    enabled: active && bootstrapReady,
     interval: 4 * POLL_INTERVAL_MS, // Configuration changes less often than the queue.
     fetcher: (signal) => reads.modelTiers(client, undefined, signal),
   });
@@ -132,17 +170,27 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
     });
 
     return { keys, tierMap, labels, sources };
-  }, [catalogQuery.data, snapshot]);
+  }, [catalogQuery.data, snapshot?.model_tiers_summary]);
+
+  const resetLookup = (next: string) => {
+    lookupRequest.current?.abort();
+    lookupRequest.current = null;
+    setLookupBusy(false);
+    setModelInput(next);
+    setLookupResult(null);
+    setLookupError('');
+  };
 
   const handleLookup = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!active || lookupRequest.current) return;
+    if (!active || !bootstrapReady || lookupRequest.current) return;
     const trimmed = modelInput.trim();
     if (!trimmed) {
       setLookupResult(null);
       setLookupError('请输入要查询的 model_id');
       return;
     }
+    setLookupResult(null);
     setLookupError('');
     setLookupBusy(true);
     const controller = new AbortController();
@@ -150,7 +198,12 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
     try {
       const result = await reads.modelTiers(client, trimmed, controller.signal);
       if (controller.signal.aborted) return;
-      setLookupResult(result.classification ?? { model_id: trimmed, tier: 'U' });
+      if (!result.classification?.tier || !result.classification.model_id) {
+        setLookupError('Host 未返回此模型的分级。');
+      } else {
+        const classified: NonNullable<ModelCatalog['classification']> & { matched_by?: string } = result.classification;
+        setLookupResult({ ...classified, source: classified.source ?? classified.matched_by });
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       setLookupResult(null);
@@ -201,22 +254,18 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
             className="input"
             placeholder="例如 claude-opus-5、gpt-6.2-astra"
             value={modelInput}
-            onChange={(event) => setModelInput(event.target.value)}
+            onChange={(event) => resetLookup(event.target.value)}
             autoComplete="off"
           />
         </div>
-        <button type="submit" className="button button-primary button-small" disabled={lookupBusy}>
+        <button type="submit" className="button button-primary button-small" disabled={lookupBusy || !bootstrapReady}>
           {lookupBusy ? '查询中…' : '查询分级'}
         </button>
-        {lookupResult || lookupError ? (
+        {modelInput || lookupBusy || lookupResult || lookupError ? (
           <button
             type="button"
             className="button button-small button-quiet"
-            onClick={() => {
-              setModelInput('');
-              setLookupResult(null);
-              setLookupError('');
-            }}
+            onClick={() => resetLookup('')}
           >
             清除
           </button>
@@ -248,7 +297,7 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
           </button>
         </div>
       )}
-      {catalogQuery.loading && !catalogQuery.data && !tiersView.keys.length ? (
+      {(!bootstrapReady || catalogQuery.loading) && !catalogQuery.data && !tiersView.keys.length ? (
         <div className="tier-grid" aria-busy="true">
           {[0, 1, 2].map((index) => (
             <div key={index} className="tier-card skeleton-card" />
@@ -292,8 +341,8 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
 
 /* ---------------------------- 2. dispatch queue --------------------------- */
 
-function DispatchQueueSection({ active }: { active: boolean }) {
-  const { client, connected, authEpoch, bootstrap } = useSession();
+const DispatchQueueSection = memo(function DispatchQueueSection({ active }: { active: boolean }) {
+  const { client, canOpenWorkbench, authEpoch, bootstrapReady } = useSessionAccess();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const appliedModel = params.get('queue_model') ?? '';
@@ -308,9 +357,7 @@ function DispatchQueueSection({ active }: { active: boolean }) {
     else next.delete(name);
     setParams(next, { replace: true });
   };
-  const githubUnbound = githubBindingState(bootstrap) === 'unbound';
-
-  const canQuery = connected || Boolean(bootstrap.tokenless_workbench);
+  const canQuery = bootstrapReady && canOpenWorkbench;
 
   const queueQuery = useMonitorQuery<DispatchQueue>({
     key: `monitor-dispatch:${authEpoch}:${appliedModel}:${readyOnly ? '1' : '0'}`,
@@ -346,7 +393,11 @@ function DispatchQueueSection({ active }: { active: boolean }) {
         header: '节点 ID',
         mono: true,
         sortValue: (row) => row.node_id,
-        render: (row) => row.node_id,
+        render: (row) => (
+          <Link to={queueNodeUrl(row)} onClick={(event) => event.stopPropagation()}>
+            {row.node_id}
+          </Link>
+        ),
       },
       {
         key: 'priority',
@@ -370,7 +421,7 @@ function DispatchQueueSection({ active }: { active: boolean }) {
       },
       {
         key: 'deps',
-        header: '依赖状态',
+        header: '就绪状态与阻塞原因',
         render: (row) => <QueueDependencyStatus row={row} />,
       },
       {
@@ -399,39 +450,19 @@ function DispatchQueueSection({ active }: { active: boolean }) {
         <div>
           <h2 id="dispatch-queue-heading">调度队列</h2>
           {canQuery && !unauthorized && <QueryTime source="调度队列" query={queueQuery} />}
-          <p className="section-intro">按调用方模型档位与依赖就绪状态预览当前可认领节点。</p>
+          <p className="section-intro">全部就绪要求节点是开放叶子，且前置依赖、验证环境和签名索引均已就绪。</p>
         </div>
-        {canQuery && !unauthorized && queueQuery.data ? (
+        {canQuery && !unauthorized && queueQuery.data?.caller_tier ? (
           <Badge tone={tierTone(queueQuery.data.caller_tier)}>
             调用档位：{queueQuery.data.caller_tier}
           </Badge>
         ) : null}
       </div>
 
-      {!canQuery || unauthorized ? (
-        <div className="auth-callout" role="status">
-          <p>
-            {githubUnbound
-              ? `GitHub 已登录为 ${bootstrap.github_username}，但尚未绑定 ProofMesh 成员身份；请先完成加入团队。`
-              : '登录后可按指定模型查看实时调度队列与档位阻塞情况。'}
-          </p>
-          <div className="actions">
-            {githubUnbound ? (
-              <Link className="button button-primary button-small" to="/account">
-                完成加入团队
-              </Link>
-            ) : bootstrap.github_enabled ? (
-              <a className="button button-primary button-small" href={paths.githubStart()}>
-                使用 GitHub 登录
-              </a>
-            ) : null}
-            {!githubUnbound ? (
-              <Link className="button button-small" to="/join">
-                使用邀请码接入
-              </Link>
-            ) : null}
-          </div>
-        </div>
+      {!bootstrapReady ? (
+        <p role="status">正在确认调度队列访问权限…</p>
+      ) : !canQuery || unauthorized ? (
+        <MonitorAccess resource="调度队列" query={queueQuery} />
       ) : (
         <>
           <form className="dispatch-controls" onSubmit={onApply}>
@@ -457,7 +488,7 @@ function DispatchQueueSection({ active }: { active: boolean }) {
                 checked={readyOnly}
                 onChange={(event) => updateFilter('queue_ready', event.target.checked ? '1' : '')}
               />
-              <span>仅看依赖就绪</span>
+              <span>仅看全部就绪</span>
             </label>
             <button
               type="submit"
@@ -478,46 +509,48 @@ function DispatchQueueSection({ active }: { active: boolean }) {
           ) : (
             <div className="stack">
               {queueQuery.data ? (
-                <dl className="stats">
-                  <div className="stat">
-                    <dt>可派发候选</dt>
-                    <dd>
-                      <span className="stat-value">{formatInteger(queueQuery.data.queue.length)}</span>
-                    </dd>
+                <>
+                  <div className="monitor-scope">
+                    <strong>调度预览 · 已返回 {formatInteger(queueQuery.data.queue.length)} 条{queueQuery.data.queue.length <= 50 ? '，最多 50 条' : ''}</strong>
+                    <span>Host 未提供候选总数。排序和分页仅限本次结果。</span>
+                    <span>已应用模型 {appliedModel || 'unknown'}</span>
                   </div>
-                  <div className="stat">
-                    <dt>因最低档位阻塞</dt>
-                    <dd>
-                      <span className="stat-value">{formatInteger(queueQuery.data.blocked_by_min_tier)}</span>
-                    </dd>
-                  </div>
-                  <div className="stat">
-                    <dt>已暂停派发</dt>
-                    <dd>
-                      <span className="stat-value">{formatInteger(queueQuery.data.paused_count)}</span>
-                    </dd>
-                  </div>
-                  {typeof queueQuery.data.blocked_by_skeleton_scope === 'number' ? (
+                  <dl className="stats">
                     <div className="stat">
-                      <dt>骨架范围限制</dt>
+                      <dt>因最低档位阻塞</dt>
                       <dd>
-                        <span className="stat-value">
-                          {formatInteger(queueQuery.data.blocked_by_skeleton_scope)}
-                        </span>
+                        <span className="stat-value">{formatInteger(queueQuery.data.blocked_by_min_tier)}</span>
                       </dd>
                     </div>
-                  ) : null}
-                </dl>
+                    <div className="stat">
+                      <dt>已暂停派发</dt>
+                      <dd>
+                        <span className="stat-value">{formatInteger(queueQuery.data.paused_count)}</span>
+                      </dd>
+                    </div>
+                    {typeof queueQuery.data.blocked_by_skeleton_scope === 'number' ? (
+                      <div className="stat">
+                        <dt>骨架范围限制</dt>
+                        <dd>
+                          <span className="stat-value">
+                            {formatInteger(queueQuery.data.blocked_by_skeleton_scope)}
+                          </span>
+                        </dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                </>
               ) : null}
 
               <DataTable
+                filterKey={`${readyOnly}:${appliedModel}`}
                 rows={queueQuery.data?.queue ?? []}
                 columns={columns}
                 rowKey={(row) => `${row.task_id}:${row.node_id}`}
                 label="调度队列列表"
-                loading={queueQuery.loading && !queueQuery.data}
-                onRowClick={(row) => navigate(`/workbench/${encodeURIComponent(row.task_id)}?tab=tree&node=${encodeURIComponent(row.node_id)}`)}
-                empty="当前条件下暂无可派发节点"
+                loading={!queueQuery.data && !queueQuery.error}
+                onRowClick={(row) => navigate(queueNodeUrl(row))}
+                empty="当前条件下未返回候选节点"
               />
             </div>
           )}
@@ -525,7 +558,7 @@ function DispatchQueueSection({ active }: { active: boolean }) {
       )}
     </section>
   );
-}
+});
 
 /* ------------------------- 3. verifier health summary --------------------- */
 
@@ -536,19 +569,20 @@ function DispatchQueueSection({ active }: { active: boolean }) {
  */
 function orderWorkersByDefault(workers: PoolWorker[]): PoolWorker[] {
   return workers
-    .map((worker, index) => ({ worker, index }))
-    .sort((a, b) => {
-      const onlineDelta = Number(isWorkerOnline(b.worker)) - Number(isWorkerOnline(a.worker));
-      if (onlineDelta !== 0) return onlineDelta;
-      const completedDelta = b.worker.jobs_completed - a.worker.jobs_completed;
-      if (completedDelta !== 0) return completedDelta;
-      return a.index - b.index;
-    })
+    .map((worker) => ({ worker, online: Number(isWorkerOnline(worker)) }))
+    .sort((a, b) => b.online - a.online || (b.worker.jobs_completed ?? -1) - (a.worker.jobs_completed ?? -1))
     .map(({ worker }) => worker);
 }
 
+function queueGroups(pool: VerifierPool) {
+  return [
+    { label: '正式验证', waiting: pool.queued_trusted_jobs, slots: pool.available_trusted_slots },
+    { label: '草稿验证', waiting: pool.queued_draft_jobs, slots: pool.available_draft_slots },
+  ].filter(({ waiting, slots }) => waiting != null || slots != null);
+}
+
 function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | null; active: boolean }) {
-  const { client, connected, authEpoch } = useSession();
+  const { client, connected, authEpoch } = useSessionAccess();
 
   const poolQuery = useMonitorQuery<VerifierPool>({
     key: `monitor-verifiers:${authEpoch}:${connected ? 'auth' : 'anon'}`,
@@ -599,15 +633,26 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
       },
       {
         key: 'mode',
-        header: '算力范围',
+        header: '可信登记与派发',
         render: (row) => {
           const onlyOwn = row.capabilities?.only_own === true;
           const sharedDrafts = row.capabilities?.participant_shared_drafts === true;
-          const trusted = !isWorkerQuarantined(row) && Boolean(row.trusted);
+          const quarantined = isWorkerQuarantined(row);
+          const trusted = row.trusted === true && !quarantined;
+          const reason = normalizeCapacityReason(row.capacity_reason)?.toLowerCase();
+          const paused = !isWorkerOnline(row) || row.ready === false || row.trusted_dispatch === false ||
+            isWorkerProbing(row) || isWorkerCooling(row) || isWorkerDegraded(row) || (reason && reason !== 'ready');
           return (
             <div className="badge-group">
-              <Badge tone={trusted ? 'skin' : 'muted'}>{trusted ? '可信算力' : '普通'}</Badge>
-              <Badge tone="muted">{onlyOwn ? '仅本人草稿' : sharedDrafts ? '共享草稿' : '共享池'}</Badge>
+              {!quarantined && (
+                <Badge tone="muted">{trusted ? '登记可信' : row.trusted === false ? '普通' : '可信状态未上报'}</Badge>
+              )}
+              {row.capabilities && <Badge tone="muted">{onlyOwn ? '仅本人草稿' : sharedDrafts ? '共享草稿' : '共享池'}</Badge>}
+              {trusted && (
+                <Badge tone="muted">
+                  {paused ? '正式派发暂停' : row.trusted_dispatch === true ? '允许正式派发' : '正式派发状态未上报'}
+                </Badge>
+              )}
             </div>
           );
         },
@@ -650,7 +695,12 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
 
   const publicVerifiers = snapshot?.online?.verifiers;
   const poolStats = verifierPoolStats(publicVerifiers);
-  const jobsMap = connected ? poolQuery.data?.jobs : publicVerifiers?.jobs;
+  const pool: (VerifierPool & { queued?: { count?: number } }) | null = poolQuery.data;
+  const jobsMap = connected ? pool?.jobs : publicVerifiers?.jobs;
+  const groups = pool ? queueGroups(pool) : [];
+  const emptyPool = pool?.total_workers === 0 && !pool.online_workers && !workerRows.length && !groups.length;
+  const noMetrics = !workerRows.length && pool?.total_workers == null && pool?.online_workers == null &&
+    pool?.queued?.count == null && !Object.keys(jobsMap ?? {}).length && !groups.length;
 
   return (
     <section className="card" aria-labelledby="verifier-health-heading">
@@ -658,9 +708,7 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
         <div>
           <h2 id="verifier-health-heading">验证集群健康摘要</h2>
           {connected && <QueryTime source="验证节点池" query={poolQuery} />}
-          <p className="section-intro">
-            展示验证节点池的聚合吞吐与节点健康状态；未登录公共视图不公开节点原始标识符。
-          </p>
+          <p className="section-intro">在线数按验证节点统计。可信登记、派发权限和当前可用槽位分别上报。</p>
         </div>
         <span className="card-meta">
           模式：{connected ? (poolQuery.data?.verifier_mode ?? '—') : (publicVerifiers?.verifier_mode ?? '—')}
@@ -687,14 +735,14 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
               <dt>排队作业</dt>
               <dd>
                 <span className="stat-value">
-                  {formatInteger(publicVerifiers?.queued?.count ?? jobsMap?.QUEUED)}
+                  {formatInteger(poolStats.empty ? undefined : publicVerifiers?.queued?.count ?? jobsMap?.QUEUED)}
                 </span>
               </dd>
             </div>
             <div className="stat">
               <dt>已完成作业</dt>
               <dd>
-                <span className="stat-value">{formatInteger(jobsMap?.DONE)}</span>
+                <span className="stat-value">{formatInteger(poolStats.empty ? undefined : jobsMap?.DONE)}</span>
               </dd>
             </div>
           </dl>
@@ -717,42 +765,38 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
         </div>
       ) : (
         <div className="stack">
-          {poolQuery.data && workerRows.length > 0 ? (
-            <dl className="stats">
-              <div className="stat">
-                <dt>在线节点</dt>
-                <dd>
-                  <span className="stat-value">
-                    {formatInteger(workerRows.filter((row) => isWorkerOnline(row)).length)}
-                  </span>
-                  <small>共 {formatInteger(workerRows.length)} 个</small>
-                </dd>
-              </div>
-              <div className="stat">
-                <dt>可信算力</dt>
-                <dd>
-                  <span className="stat-value">
-                    {formatInteger(workerRows.filter((row) => !isWorkerQuarantined(row) && Boolean(row.trusted)).length)}
-                  </span>
-                </dd>
-              </div>
-              <div className="stat">
-                <dt>排队 / 处理中</dt>
-                <dd>
-                  <span className="stat-value">
-                    {`${formatInteger(jobsMap?.QUEUED)} / ${formatInteger(jobsMap?.CLAIMED)}`}
-                  </span>
-                </dd>
-              </div>
-              <div className="stat">
-                <dt>已完成 / 失败</dt>
-                <dd>
-                  <span className="stat-value">
-                    {`${formatInteger(jobsMap?.DONE)} / ${formatInteger(jobsMap?.FAILED)}`}
-                  </span>
-                </dd>
-              </div>
-            </dl>
+          {pool && !emptyPool && !noMetrics ? (
+            <>
+              <dl className="stats">
+                <div className="stat">
+                  <dt>在线节点</dt>
+                  <dd>
+                    <span className="stat-value">
+                      {formatInteger(pool.online_workers)}
+                    </span>
+                    <small>已登记 {formatInteger(pool.total_workers)}</small>
+                  </dd>
+                </div>
+                <div className="stat">
+                  <dt>排队 / 处理中</dt>
+                  <dd>
+                    <span className="stat-value">
+                      {`${formatInteger(pool.queued?.count ?? jobsMap?.QUEUED)} / ${formatInteger(jobsMap?.CLAIMED)}`}
+                    </span>
+                  </dd>
+                </div>
+                <div className="stat">
+                  <dt>已完成 / 失败</dt>
+                  <dd>
+                    <span className="stat-value">
+                      {`${formatInteger(jobsMap?.DONE)} / ${formatInteger(jobsMap?.FAILED)}`}
+                    </span>
+                  </dd>
+                </div>
+              </dl>
+              <QueueCapacity groups={groups} />
+              <p className="hint">本次返回 {formatInteger(workerRows.length)} 行节点明细。槽位占用按运行数和并发上限显示。</p>
+            </>
           ) : null}
 
           <DataTable
@@ -760,12 +804,42 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
             columns={columns}
             rowKey={(row) => row.worker_id}
             label="验证节点状态"
-            loading={poolQuery.loading && !poolQuery.data}
+            loading={!pool && !poolQuery.error}
             pageSize={10}
-            empty={EMPTY_VERIFIER_POOL_HINT}
+            empty={emptyPool || noMetrics ? EMPTY_VERIFIER_POOL_HINT : '本次未返回节点明细，请参照上方汇总。'}
           />
         </div>
       )}
     </section>
+  );
+}
+
+function QueueCapacity({ groups }: { groups: ReturnType<typeof queueGroups> }) {
+  if (!groups.length) {
+    return <p className="hint">节点池未区分正式与草稿队列，无法判断各自余量。</p>;
+  }
+  const count = (value?: number) => value != null && Number.isSafeInteger(value) && value >= 0 ? formatInteger(value) : NOT_REPORTED;
+  return (
+    <>
+      <dl className="monitor-queues">
+        {groups.map(({ label, waiting, slots }) => {
+          const blocked = waiting != null && Number.isSafeInteger(waiting) && waiting > 0 && slots === 0;
+          return (
+            <div key={label} data-waiting={blocked || undefined}>
+              <dt>{label}</dt>
+              <dd>
+                <span>排队 <strong>{count(waiting)}</strong></span>
+                <span>可用槽位 <strong>{count(slots)}</strong></span>
+                {blocked && <Badge tone="pit">有任务等待槽位</Badge>}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+      <p className="hint">
+        {groups.length === 1 && '仅上报一类队列。'}
+        正式与草稿可能共用槽位，两类可用量不能相加。
+      </p>
+    </>
   );
 }

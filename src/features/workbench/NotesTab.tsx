@@ -1,7 +1,6 @@
 /* Sub-tab 3: Task notes & planner broadcasts timeline + composer. */
 
-import { useBeforeUnload, useBlocker } from 'react-router-dom';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
 import { commands, mcpToolResult } from '@/api/endpoints';
@@ -13,6 +12,7 @@ import { summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
+import { NodePicker } from './NodePicker';
 import {
   NOTE_KIND_OPTIONS,
   formatTimestamp,
@@ -27,34 +27,29 @@ export interface NotesTabProps {
   query: QueryResult<NotesEnvelope>;
   onJumpNode: (nodeId: string) => void;
   onNotePosted: () => void;
+  setNoteDirty: (dirty: boolean) => void;
   historyRows?: TaskNote[];
   onToggleHistory: () => void;
   onLoadMoreHistory?: () => void;
 }
 
-// The note stays mounted across tabs. Only leaving this task discards it.
-function UnsavedNoteGuard() {
-  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
-    currentLocation.pathname !== nextLocation.pathname);
-  useBeforeUnload((event) => {
-    event.preventDefault();
-    event.returnValue = '';
-  });
-  if (blocker.state !== 'blocked') return null;
-  return (
-    <Modal open size="sm" title="笔记尚未发布" onClose={blocker.reset} footer={
-      <>
-        <button className="button" onClick={blocker.reset}>留在任务</button>
-        <button className="button button-danger" onClick={blocker.proceed}>丢弃并离开</button>
-      </>
-    }>
-      <p>离开任务将丢弃未发布的笔记。</p>
-    </Modal>
-  );
+// Native Hosts return the inserted record. Older Hosts can acknowledge with
+// { ok: true } or wrap the record in "note". An empty response is ambiguous.
+type NoteReceipt = Partial<TaskNote> & { ok?: boolean; note?: Partial<TaskNote> };
+
+function confirmsNote(receipt: NoteReceipt | string | null, taskId: string, nodeId: string, kind: string) {
+  if (!receipt || typeof receipt !== 'object' || receipt.ok === false) return false;
+  const id = receipt.note?.note_id ?? receipt.note_id;
+  if (receipt.ok !== true && !(typeof id === 'string' ? id.trim() : Number.isSafeInteger(id))) return false;
+  return [receipt, receipt.note].every((note) => !note || (
+    (note.task_id === undefined || note.task_id === taskId)
+    && (note.node_id === undefined || (note.node_id ?? '') === nodeId)
+    && (note.kind === undefined || note.kind === kind)
+  ));
 }
 
 export function NotesTab({
-  task, query, onJumpNode, onNotePosted, historyRows, onToggleHistory, onLoadMoreHistory,
+  task, query, onJumpNode, onNotePosted, setNoteDirty, historyRows, onToggleHistory, onLoadMoreHistory,
 }: NotesTabProps) {
   const { client, connected, isPlanner, isAdmin, roles, rolesReady, bootstrap } = useSession();
   const toast = useToast();
@@ -69,7 +64,15 @@ export function NotesTab({
   const [kind, setKind] = useState('proof_idea');
   const [nodeId, setNodeId] = useState('');
   const [content, setContent] = useState('');
-  const target = nodeId ? task.nodes?.find((node) => node.node_id === nodeId) : undefined;
+  const nodeOptions = useMemo(() => canPost ? [
+    { value: '', label: '整个任务' },
+    ...(task.nodes ?? []).map((node) => ({
+      value: node.node_id,
+      label: `${node.node_id}（${nodeStatusMeta(node.status).label}）`,
+    })),
+  ] : [], [canPost, task.nodes]);
+  const target = useMemo(() => nodeId ? task.nodes?.find((node) => node.node_id === nodeId) : undefined,
+    [nodeId, task.nodes]);
   const canUseTemplate = target && Number.isInteger(target.version) && (kind === 'proof_idea' || kind === 'blocker');
   const [editorRevision, setEditorRevision] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -78,6 +81,9 @@ export function NotesTab({
 
   const dirty = Boolean(content || nodeId || kind !== 'proof_idea');
   useUnsavedDraftGuard(dirty);
+  useLayoutEffect(() => { setNoteDirty(dirty); }, [dirty, setNoteDirty]);
+  const revision = useRef(0);
+  useEffect(() => () => { revision.current += 1; }, [content, nodeId, kind]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -87,6 +93,7 @@ export function NotesTab({
       setFormError('请输入笔记内容');
       return;
     }
+    const posting = revision.current;
     setBusy(true);
     setFormError('');
     try {
@@ -97,7 +104,11 @@ export function NotesTab({
         content: trimmed,
         ...(nodeId ? { node_id: nodeId } : {}),
       });
-      mcpToolResult(reply);
+      if (posting !== revision.current) return;
+      if (!confirmsNote(mcpToolResult<NoteReceipt>(reply), task.task_id, nodeId, kind)) {
+        setFormError('无法确认这条笔记是否已发布，已保留草稿。请刷新时间线核对后再试。');
+        return;
+      }
       setContent('');
       setEditorRevision((value) => value + 1);
       setNodeId('');
@@ -113,7 +124,6 @@ export function NotesTab({
 
   return (
     <div className="split" data-ratio="wide-start">
-      {dirty && <UnsavedNoteGuard />}
       <section className="card stack" aria-label="笔记与公告时间线">
         <div className="section-head">
           <h2>{data || historyRows?.length ? `时间线（${notes.length}）` : '时间线'}</h2>
@@ -230,20 +240,15 @@ export function NotesTab({
               <label className="field-label" htmlFor="wb-note-node">
                 关联节点（可选）
               </label>
-              <select
+              <NodePicker
                 id="wb-note-node"
+                aria-label="关联节点（可选）"
                 disabled={busy}
-                className="select"
                 value={nodeId}
-                onChange={(event) => setNodeId(event.target.value)}
-              >
-                <option value="">整个任务</option>
-                {(task.nodes ?? []).map((node) => (
-                  <option key={node.node_id} value={node.node_id}>
-                    {node.node_id}（{nodeStatusMeta(node.status).label}）
-                  </option>
-                ))}
-              </select>
+                options={nodeOptions}
+                onChange={setNodeId}
+                placeholder={`${nodeId}（不在当前节点列表中）`}
+              />
             </div>
 
             <div className="field">

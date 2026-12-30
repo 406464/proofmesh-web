@@ -1,22 +1,28 @@
 /* Sub-tab 4: Replan proposals review + Task policy viewer/editor. */
 
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasGoldbachAdmin, hasPlannerCapability } from '@/api/config';
 import { commands } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskPolicyBody, TaskPolicyResult } from '@/api/types';
-import { Badge, LeanCode, Modal, useToast } from '@/components/ui';
+import { Badge, LeanCode, Modal, useConfirm, useToast } from '@/components/ui';
 import { isGoldbachGapId } from '@/config/domains';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { canApproveProposals, useSession } from '@/core/session';
+import { approvalBlock, reviewBlock, reviewReceipt, type ReviewTarget } from './proposalReview';
 import { canManageTask, checkLabel, difficultyLabel, parseListInput } from './utils';
 
 export interface ProposalsPolicyTabProps {
   task: TaskDetail;
   proposals: ProposalRow[] | null;
   query: QueryResult<ProposalRow[]>;
+  active?: boolean;
+  taskReadError?: Error | null;
+  taskRefreshing?: boolean;
+  taskUpdatedAt?: number;
+  setStrategyDirty?: (dirty: boolean) => void;
   hasProposalsChannel?: boolean;
   canManage: boolean;
   onJumpNode: (nodeId: string) => void;
@@ -114,6 +120,11 @@ export function ProposalsPolicyTab({
   task,
   proposals,
   query,
+  active = true,
+  taskReadError,
+  taskRefreshing = false,
+  taskUpdatedAt = 0,
+  setStrategyDirty,
   hasProposalsChannel = true,
   canManage,
   onJumpNode,
@@ -125,74 +136,122 @@ export function ProposalsPolicyTab({
   const canEditMembership = canManageTask(task, session, { changeMembers: true });
   const legacyWorkbench = bootstrap.capabilities === undefined;
   const hasPlanner = hasPlannerCapability(bootstrap);
-  const supportsProposalReview = hasPlanner;
   const canEditPolicy = canManage && hasPlanner;
   const canEditExploration = health?.planner_configures_exploration === true;
   const toast = useToast();
+  const confirm = useConfirm();
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-  // Review buttons require full proposal details (child_specs / keep_children / glue_proof),
-  // not a summary-only list response from older Hosts.
-  const hasReviewDetails =
-    Boolean(task.pending_proposals) ||
-    Boolean(
-      proposals?.some(
-        (proposal) =>
-          proposal.child_specs !== undefined ||
-          proposal.keep_children !== undefined ||
-          proposal.glue_proof !== undefined,
-      ),
-    );
-  const canApprove = supportsProposalReview && hasReviewDetails && canManage && canApproveProposals(health);
-
-  const ownProposal = (proposal: ProposalRow) =>
-    Boolean(session.memberId && proposal.proposer_member?.toLowerCase() === session.memberId.toLowerCase());
+  // An unnamed Host credential may manage policy but cannot review a proposal.
+  const reviewer = session.memberId ?? '';
+  const accessBlock = !hasPlanner ? '站点暂不支持审批'
+    : !reviewer.trim() ? '审批需要具名成员，请切换账号。'
+    : session.healthFailed || health?.member_id !== reviewer ? '未能确认审批人身份，请刷新账号。'
+    : !canManage || !canManageTask(task, session) || !canApproveProposals(health)
+      ? '当前账号没有此任务的审批权限。' : '';
+  const readError = taskReadError ?? query.error;
+  const refreshing = taskRefreshing || query.loading;
+  const listUpdatedAt = task.pending_proposals ? taskUpdatedAt : query.updatedAt;
+  const nodesById = useMemo(() => new Map(task.nodes.map((node) => [node.node_id, node])), [task.nodes]);
 
   /* Proposal review modal state */
-  const [viewingProposal, setViewingProposal] = useState<ProposalRow | null>(null);
-  const [reviewTarget, setReviewTarget] = useState<{ proposal: ProposalRow; decision: 'approve' | 'reject' } | null>(
-    null,
-  );
+  const [viewingId, setViewingId] = useState<string | null>(null);
+  const viewingProposal = proposals?.find((row) => row.proposal_id === viewingId);
+  const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null);
+  const [reviewHidden, setReviewHidden] = useState(false);
+  const [readback, setReadback] = useState<{ id: string; since: number } | null>(null);
+  const [deniedProposal, setDeniedProposal] = useState<string | null>(null);
+  const [checkedVersion, setCheckedVersion] = useState<string | null>(null);
   const [reviewNote, setReviewNote] = useState('');
   const [smallCase, setSmallCase] = useState('');
   const [counterexample, setCounterexample] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
+  const submittingReview = useRef(false);
   const [reviewError, setReviewError] = useState('');
   const [reviewDiagnostic, setReviewDiagnostic] = useState('');
   const reviewNoteRef = useRef<HTMLTextAreaElement>(null);
 
-  useUnsavedDraftGuard(
-    Boolean(reviewTarget && (reviewNote.trim() || smallCase.trim() || counterexample.trim())),
-  );
+  const reviewDirty = Boolean(reviewTarget && (reviewNote || smallCase || counterexample));
+  const reviewRow = proposals?.find((row) => row.proposal_id === reviewTarget?.proposal.proposal_id);
+  const reviewNode = reviewRow && nodesById.get(reviewRow.target_node_id);
+  const awaitingReadback = (id: string) => readback?.id === id && listUpdatedAt <= readback.since;
+  const rowBlock = (row: ProposalRow) => accessBlock || reviewBlock(row, task.task_id, reviewer) ||
+    (readError ? '读取失败，请先刷新任务。' : '') ||
+    (deniedProposal === row.proposal_id ? '此身份的审批请求已被拒绝，请切换成员。' : '') ||
+    (awaitingReadback(row.proposal_id) ? '请先刷新核对审批结果。' : '');
+  const proposalChanged = useMemo(() => reviewTarget && reviewRow && reviewRow !== reviewTarget.proposal &&
+    JSON.stringify(reviewRow) !== JSON.stringify(reviewTarget.proposal), [reviewRow, reviewTarget]);
+  const targetBlock = !reviewTarget ? ''
+    : !reviewRow || reviewTarget.taskId !== task.task_id || reviewTarget.reviewer !== reviewer
+      ? '当前待审列表中已找不到原提案，请刷新后核对。'
+      : rowBlock(reviewRow) || (proposalChanged ? '提案内容已变化，请重新打开核对。' : '');
+  const versionBlock = reviewRow && reviewTarget
+    ? approvalBlock(reviewRow, reviewNode, legacyWorkbench) ||
+      (reviewTarget.nodeVersion !== reviewNode?.version ? '节点版本已变化，不能批准旧提案。' : '')
+    : '';
+  const versionKey = JSON.stringify([reviewNode?.version, reviewNode?.status]);
+  const decisionBlocked = Boolean(targetBlock || refreshing || (versionBlock &&
+    (reviewTarget?.decision === 'approve' || checkedVersion !== versionKey)));
 
   const openReview = (proposal: ProposalRow, decision: 'approve' | 'reject') => {
-    setReviewTarget({ proposal, decision });
+    const node = nodesById.get(proposal.target_node_id);
+    if (!active || reviewBusy || refreshing || rowBlock(proposal) ||
+        (decision === 'approve' && approvalBlock(proposal, node, legacyWorkbench))) return;
+    setReviewTarget({ proposal, decision, taskId: task.task_id, reviewer, nodeVersion: node?.version });
+    setReviewHidden(false);
+    setCheckedVersion(null);
     setReviewNote('');
     setSmallCase('');
     setCounterexample('');
-    setReviewBusy(false);
     setReviewError('');
     setReviewDiagnostic('');
   };
 
+  const closeReview = async () => {
+    if (reviewBusy) {
+      setReviewHidden(true);
+      return;
+    }
+    if (reviewDirty && !await confirm({
+      title: '放弃未提交的审批说明？', confirmLabel: '放弃说明', cancelLabel: '继续编辑', tone: 'danger',
+    })) return;
+    setReviewTarget(null);
+  };
+
   const submitReview = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canApprove || !reviewTarget || ownProposal(reviewTarget.proposal) || reviewBusy) return;
+    if (!active || !reviewTarget || decisionBlocked || submittingReview.current) return;
     const { proposal, decision } = reviewTarget;
     if (decision === 'reject' && !reviewNote.trim()) {
       setReviewError('驳回提案时必须填写审批说明（review_note）');
       setReviewDiagnostic('');
       return;
     }
+    submittingReview.current = true;
     setReviewBusy(true);
     setReviewError('');
     setReviewDiagnostic('');
+    const checkResult = (pending: boolean) => {
+      setReviewError(pending
+        ? '提案仍在核验，尚未批准。刷新后如仍待审，可稍后再次确认批准。'
+        : '审批结果待核对，请刷新任务确认提案状态，避免重复提交。');
+      setReadback({ id: proposal.proposal_id, since: performance.now() });
+      onMutated();
+    };
     try {
-      await commands.reviewProposal(client, task.task_id, proposal.proposal_id, {
+      const result = await commands.reviewProposal(client, task.task_id, proposal.proposal_id, {
         decision,
         review_note: reviewNote.trim(),
         ...(decision === 'reject' && smallCase.trim() ? { small_case: smallCase.trim() } : {}),
         ...(decision === 'reject' && counterexample.trim() ? { counterexample: counterexample.trim() } : {}),
       });
+      if (!mounted.current) return;
+      const outcome = reviewReceipt(result, reviewTarget);
+      if (outcome !== 'confirmed') return checkResult(outcome === 'pending');
       toast.show(
         decision === 'approve'
           ? `已批准提案 ${proposal.proposal_id}`
@@ -200,11 +259,23 @@ export function ProposalsPolicyTab({
         { tone: 'success' },
       );
       setReviewTarget(null);
+      setReadback({ id: proposal.proposal_id, since: performance.now() });
       onMutated();
     } catch (caught) {
-      setReviewError(errorMessage(caught));
+      if (!mounted.current) return;
+      if (!(caught instanceof ApiError)) return checkResult(false);
+      if (caught.status >= 500 || caught.status === 409 || caught.status < 400) {
+        const receipt = caught.body && typeof caught.body === 'object' ? caught.body : null;
+        return checkResult(reviewReceipt(receipt, reviewTarget) === 'pending');
+      }
+      const namedRequired = caught.message.includes('named_member_required');
+      const selfReview = caught.message.includes('self_review_forbidden');
+      if (namedRequired || selfReview) setDeniedProposal(proposal.proposal_id);
+      setReviewError(namedRequired ? '审批需要具名成员，请切换账号。'
+        : selfReview ? '你提交的提案需由其他有权限的成员复核。' : errorMessage(caught));
       setReviewDiagnostic(extractReviewDiagnostic(caught));
     } finally {
+      submittingReview.current = false;
       setReviewBusy(false);
     }
   };
@@ -229,6 +300,19 @@ export function ProposalsPolicyTab({
   const tagsBaselineTaskIdRef = useRef(task.task_id);
   const coPlannersBaselineRef = useRef<string[]>([...(task.co_planners ?? [])]);
   const coPlannersBaselineTaskIdRef = useRef(task.task_id);
+
+  const currentDraft: PolicyDraftSnapshot = {
+    priority, dispatchEnabled, ownerPlanner, coPlannersRaw, tagsRaw, explorationEnabled,
+    maxActive, draftLimit, cataloguePaused,
+  };
+  const baseline = policyDraftFromTask(task);
+  const policyDirty = priority !== baseline.priority || dispatchEnabled !== baseline.dispatchEnabled ||
+    ownerPlanner.trim() !== baseline.ownerPlanner || coPlannersDraftChanged(coPlannersRaw, task.co_planners ?? []) ||
+    tagsDraftChanged(tagsRaw, task.tags ?? []) || explorationEnabled !== baseline.explorationEnabled ||
+    maxActive !== baseline.maxActive || draftLimit !== baseline.draftLimit || cataloguePaused !== baseline.cataloguePaused;
+  const dirty = policyDirty || reviewDirty || reviewBusy;
+  useUnsavedDraftGuard(dirty);
+  useLayoutEffect(() => { setStrategyDirty?.(dirty); }, [dirty, setStrategyDirty]);
 
   const policySignature = JSON.stringify({
     id: task.task_id,
@@ -257,17 +341,6 @@ export function ProposalsPolicyTab({
       coPlannersBaselineRef.current = [...(task.co_planners ?? [])];
       coPlannersBaselineTaskIdRef.current = task.task_id;
     }
-    const currentDraft: PolicyDraftSnapshot = {
-      priority,
-      dispatchEnabled,
-      ownerPlanner,
-      coPlannersRaw,
-      tagsRaw,
-      explorationEnabled,
-      maxActive,
-      draftLimit,
-      cataloguePaused,
-    };
     const preserveDraft = (field: keyof PolicyDraftSnapshot) => {
       const reference = submittedDraft ?? previousTaskDraft;
       return reference !== null && currentDraft[field] !== reference[field];
@@ -305,7 +378,7 @@ export function ProposalsPolicyTab({
 
   const savePolicy = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canManage || policyBusy) return;
+    if (!active || !canEditPolicy || policyBusy) return;
     setPolicyError('');
 
     const prioNum = Number(priority);
@@ -370,20 +443,18 @@ export function ProposalsPolicyTab({
       return;
     }
     const saveToken = onPolicySaveStarted(task.task_id);
-    submittedDraftRef.current = {
-      priority,
-      dispatchEnabled,
-      ownerPlanner,
-      coPlannersRaw,
-      tagsRaw,
-      explorationEnabled,
-      maxActive,
-      draftLimit,
-      cataloguePaused,
-    };
     setPolicyBusy(true);
     try {
       const saved = await commands.updatePolicy(client, task.task_id, body);
+      if (!mounted.current) return;
+      if (saved?.task_id !== undefined && saved.task_id !== task.task_id) {
+        setPolicyError('策略回执与当前任务不符，请刷新核对，编辑内容已保留。');
+        onMutated();
+        return;
+      }
+      // An unrelated read during the write must never count as a save. Only
+      // the acknowledged revision may replace an input that still matches it.
+      submittedDraftRef.current = currentDraft;
       if (body.tags !== undefined) {
         tagsBaselineRef.current = [...(saved?.tags ?? body.tags)];
       }
@@ -391,6 +462,7 @@ export function ProposalsPolicyTab({
         coPlannersBaselineRef.current = [...(saved?.co_planners ?? body.co_planners)];
       }
       onMutated((current) => applySavedPolicy(current, body, saved ?? {}), saveToken);
+      submittedDraftRef.current = null;
       toast.show('任务策略已更新', { tone: 'success' });
     } catch (caught) {
       submittedDraftRef.current = null;
@@ -407,18 +479,26 @@ export function ProposalsPolicyTab({
         <div className="section-head">
           <div className="cluster">
             <h2>待审批重规划提案{proposals ? `（${proposals.length}）` : null}</h2>
-            {proposals && proposals.length > 0 && !canApprove ? (
-              <Badge tone="muted">
-                {!supportsProposalReview
-                  ? '站点暂不支持审批'
-                  : hasReviewDetails
-                    ? '当前账号为只读查看'
-                    : '仅提供提案摘要'}
-              </Badge>
+            {proposals && proposals.length > 0 && accessBlock ? (
+              <Badge tone="muted">{accessBlock}</Badge>
             ) : null}
           </div>
         </div>
 
+        {proposals && readError ? (
+          <div className="cluster" role="alert">
+            <span>待审信息刷新失败，审批已暂停。{errorMessage(readError)}</span>
+            <button type="button" className="button button-small" onClick={() => onMutated()}>重试</button>
+          </div>
+        ) : null}
+        {reviewTarget && reviewHidden ? (
+          <div className="cluster" role="status">
+            <span>{reviewTarget.proposal.proposal_id} · {reviewBusy ? '正在提交审批' : reviewError}</span>
+            <button type="button" className="button button-small" onClick={() => setReviewHidden(false)}>
+              查看审批进度
+            </button>
+          </div>
+        ) : null}
         {!proposals ? (
           !hasProposalsChannel ? (
             <p className="hint" role="status">
@@ -437,7 +517,9 @@ export function ProposalsPolicyTab({
         ) : (
           <div className="stack">
             {proposals.map((proposal) => {
-              const targetNode = task.nodes.find((node) => node.node_id === proposal.target_node_id);
+              const targetNode = nodesById.get(proposal.target_node_id);
+              const blocked = rowBlock(proposal);
+              const cannotApprove = approvalBlock(proposal, targetNode, legacyWorkbench);
               const isStaleVersion =
                 proposal.target_version != null &&
                 targetNode?.version != null &&
@@ -478,13 +560,15 @@ export function ProposalsPolicyTab({
                       <Badge tone="skin">胶水：{checkLabel(proposal.glue_check)}</Badge>
                     ) : null}
                   </div>
-                  {canApprove && ownProposal(proposal) ? (
-                    <span className="muted">你提交的提案需由其他有权限的成员复核。</span>
-                  ) : canApprove ? (
+                  {!accessBlock && blocked ? (
+                    <span className="muted">{blocked}</span>
+                  ) : !blocked ? (
                     <div className="cluster" style={{ gap: 8 }}>
+                      {cannotApprove ? <span className="muted">{cannotApprove}</span> : null}
                       <button
                         type="button"
                         className="button button-small button-primary"
+                        disabled={Boolean(cannotApprove || refreshing || reviewTarget)}
                         onClick={() => openReview(proposal, 'approve')}
                       >
                         批准提案
@@ -492,6 +576,7 @@ export function ProposalsPolicyTab({
                       <button
                         type="button"
                         className="button button-small button-danger"
+                        disabled={Boolean(refreshing || reviewTarget)}
                         onClick={() => openReview(proposal, 'reject')}
                       >
                         驳回提案
@@ -514,7 +599,7 @@ export function ProposalsPolicyTab({
                     <button
                       type="button"
                       className="button button-small button-quiet"
-                      onClick={() => setViewingProposal(proposal)}
+                      onClick={() => setViewingId(proposal.proposal_id)}
                     >
                       查看提案详情
                     </button>
@@ -706,12 +791,12 @@ export function ProposalsPolicyTab({
 
       {/* Proposal Detail Modal */}
       <Modal
-        open={Boolean(viewingProposal)}
-        onClose={() => setViewingProposal(null)}
+        open={active && Boolean(viewingProposal)}
+        onClose={() => setViewingId(null)}
         title={viewingProposal ? `提案详情 · ${viewingProposal.proposal_id}` : '提案详情'}
         size="lg"
         footer={
-          <button type="button" className="button button-small button-primary" onClick={() => setViewingProposal(null)}>
+          <button type="button" className="button button-small button-primary" onClick={() => setViewingId(null)}>
             关闭
           </button>
         }
@@ -724,7 +809,7 @@ export function ProposalsPolicyTab({
                 className="wb-chip wb-chip-button wb-mono"
                 onClick={() => {
                   const targetId = viewingProposal.target_node_id;
-                  setViewingProposal(null);
+                  setViewingId(null);
                   onJumpNode(targetId);
                 }}
               >
@@ -802,8 +887,8 @@ export function ProposalsPolicyTab({
 
       {/* Proposal Review Modal */}
       <Modal
-        open={canApprove && Boolean(reviewTarget)}
-        onClose={() => setReviewTarget(null)}
+        open={active && Boolean(reviewTarget) && !reviewHidden}
+        onClose={() => void closeReview()}
         title={
           reviewTarget
             ? `${reviewTarget.decision === 'approve' ? '批准' : '驳回'}提案 · ${reviewTarget.proposal.proposal_id}`
@@ -815,16 +900,15 @@ export function ProposalsPolicyTab({
             <button
               type="button"
               className="button button-small button-quiet"
-              onClick={() => setReviewTarget(null)}
-              disabled={reviewBusy}
+              onClick={() => void closeReview()}
             >
-              取消
+              {reviewBusy ? '后台等待' : '取消'}
             </button>
             <button
               type="submit"
               form="wb-proposal-review-form"
               className={`button button-small ${reviewTarget?.decision === 'reject' ? 'button-danger' : 'button-primary'}`}
-              disabled={reviewBusy}
+              disabled={reviewBusy || decisionBlocked}
             >
               {reviewBusy
                 ? '提交中…'
@@ -836,6 +920,44 @@ export function ProposalsPolicyTab({
         }
       >
         <form id="wb-proposal-review-form" className="stack" onSubmit={(event) => void submitReview(event)}>
+          {reviewTarget ? (
+            <p className="hint">
+              任务 {reviewTarget.taskId} · 节点 {reviewTarget.proposal.target_node_id} ·
+              提案版本 {reviewTarget.proposal.target_version != null ? `v${reviewTarget.proposal.target_version}` : '未提供'} ·
+              当前版本 {reviewNode?.version != null ? `v${reviewNode.version}` : '未知'} ·
+              提案人 {reviewTarget.proposal.proposer_member} · 审批人 {reviewTarget.reviewer}
+            </p>
+          ) : null}
+          {targetBlock || reviewError ? (
+            <div className="cluster">
+              {targetBlock ? <span role="alert">{targetBlock}</span> : null}
+              <button type="button" className="button button-small" disabled={refreshing || reviewBusy}
+                onClick={() => onMutated()}>
+                {refreshing ? '正在刷新…' : '刷新审批状态'}
+              </button>
+            </div>
+          ) : null}
+          {reviewTarget && !targetBlock && versionBlock ? (
+            <div className="stack" data-gap="xs">
+              <span role="status">{versionBlock}</span>
+              {reviewTarget.decision === 'approve' ? (
+                <button type="button" className="button button-small" disabled={reviewBusy || refreshing}
+                  onClick={() => {
+                    setReviewTarget({ ...reviewTarget, decision: 'reject' });
+                    setReviewError('');
+                    setReviewDiagnostic('');
+                  }}>
+                  改为驳回
+                </button>
+              ) : (
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={checkedVersion === versionKey} disabled={reviewBusy || refreshing}
+                    onChange={(event) => setCheckedVersion(event.target.checked ? versionKey : null)} />
+                  已核对版本信息，仅驳回此提案
+                </label>
+              )}
+            </div>
+          ) : null}
           <div className="field">
             <label className="field-label" htmlFor="wb-proposal-note">
               审批说明（review_note）{reviewTarget?.decision === 'reject' ? '*' : '（可选）'}
@@ -845,6 +967,7 @@ export function ProposalsPolicyTab({
               id="wb-proposal-note"
               className="textarea"
               rows={3}
+              readOnly={reviewBusy}
               required={reviewTarget?.decision === 'reject'}
               placeholder={
                 reviewTarget?.decision === 'approve'
@@ -864,6 +987,7 @@ export function ProposalsPolicyTab({
                 </label>
                 <input
                   id="wb-proposal-small-case"
+                  readOnly={reviewBusy}
                   className="input"
                   placeholder="例如 n = 6, 8 核对通过"
                   value={smallCase}
@@ -877,6 +1001,7 @@ export function ProposalsPolicyTab({
                 </label>
                 <input
                   id="wb-proposal-ce"
+                  readOnly={reviewBusy}
                   className="input"
                   placeholder="若发现反例可在此填写"
                   value={counterexample}

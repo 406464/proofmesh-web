@@ -5,6 +5,7 @@ import {
   noticeKey,
   noticeLevel,
   noticePath,
+  stableNoticeId,
   useNoticeState,
 } from '@/core/notices';
 import { CloseIcon } from './Modal';
@@ -52,7 +53,6 @@ export function SiteNoticeBar({ notices }: { notices: SiteNotice[] }) {
                       className="notice-bar-more"
                       to={noticePath(notice)}
                       aria-label={`查看公告详情：${excerpt}`}
-                      onClick={() => noticeState.markRead(notice)}
                     >
                       查看
                     </Link>
@@ -60,7 +60,7 @@ export function SiteNoticeBar({ notices }: { notices: SiteNotice[] }) {
                       type="button"
                       className="notice-bar-close"
                       aria-label={`关闭公告：${excerpt}`}
-                      title="关闭这条公告（以后不再显示）"
+                      title={stableNoticeId(notice) ? '关闭并标为已读' : '在当前页面关闭并标为已读'}
                       onClick={() => noticeState.dismiss(notice)}
                     >
                       <CloseIcon />

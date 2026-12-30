@@ -7,14 +7,15 @@
  *     `session.health` and renders personal access tokens & online Prover agents.
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
 import type { GithubAccount } from '@/api/types';
 import { useQuery } from '@/core/hooks';
+import { isVerifierOnlyRoles } from '@/core/roles';
 import { githubBindingState, useSession } from '@/core/session';
-import { useToast } from '@/components/ui';
+import { ConfirmProvider, useToast } from '@/components/ui';
 import { AccountSummaryCard } from '@/features/account/AccountSummaryCard';
 import { AgentsSection } from '@/features/account/AgentsSection';
 import { PersonalTokensSection } from '@/features/account/PersonalTokensSection';
@@ -30,6 +31,9 @@ export function AccountPage() {
     authEpoch,
     client,
     health,
+    healthError,
+    healthLoading,
+    refreshHealth,
     roles,
     memberId,
     setToken,
@@ -40,6 +44,7 @@ export function AccountPage() {
   const location = useLocation();
   const [welcomeDismissed, setWelcomeDismissed] = useState(false);
   const [checkingBinding, setCheckingBinding] = useState(false);
+  const [agentsRevision, setAgentsRevision] = useState(0);
 
   const welcome = location.hash === '#welcome' && !welcomeDismissed;
   const isTokensRoute = location.pathname.replace(/\/+$/, '').endsWith('/account/tokens');
@@ -51,8 +56,10 @@ export function AccountPage() {
      SessionProvider.applyBootstrap before this page goes ready. */
   const githubAccountEnabled =
     bootstrapReady && bootstrap.github_enabled && !token && githubBindingState(bootstrap) !== 'anonymous';
+  const identityKey = JSON.stringify([authEpoch, token ? 'token' : bootstrap.github_username, memberId, [...roles].sort()]);
   const accountQuery = useQuery<GithubAccount>({
-    key: githubAccountEnabled ? `github-account:${authEpoch}` : null,
+    key: githubAccountEnabled && (!bootstrap.github_bound || (health && !healthError))
+      ? `github-account:${identityKey}` : null,
     fetcher: (signal) => commands.githubAccount(client, signal),
   });
 
@@ -64,14 +71,19 @@ export function AccountPage() {
     if (location.hash === '#welcome') setWelcomeDismissed(false);
   }, [location.hash]);
 
-  const handleConnectToken = (value: string) => {
-    setToken(value);
-    toast.show('已连接成员令牌', { tone: 'success' });
-  };
+  const refreshIdentity = useCallback(() => {
+    refreshHealth();
+    if (githubAccountEnabled) accountQuery.refresh();
+  }, [refreshHealth, githubAccountEnabled, accountQuery.refresh]);
+
+  const refreshAfterRevocation = useCallback(() => {
+    refreshIdentity();
+    setAgentsRevision((value) => value + 1);
+  }, [refreshIdentity]);
 
   const handleSignOutToken = () => {
-    setToken('');
-    toast.show('已退出成员令牌会话', { tone: 'info' });
+    if (!setToken('')) return;
+    toast.show('本机令牌已清除，服务端令牌仍保留', { tone: 'info' });
   };
 
   const handleCheckBinding = async () => {
@@ -80,6 +92,7 @@ export function AccountPage() {
       const latest = await commands.githubAccount(client);
       accountQuery.mutate(latest);
       await refreshBootstrap();
+      if (latest.member_id && bootstrap.github_bound) refreshHealth();
       if (latest.member_id) {
         toast.show(`管理员已核准绑定，成员 ID：${latest.member_id}`, { tone: 'success' });
       } else if (latest.pending) {
@@ -97,14 +110,73 @@ export function AccountPage() {
   const account = accountQuery.data;
   const accountError = accountQuery.error;
 
+  const memberControls = (availableRoles: string[]) => {
+    if (!memberId) return null;
+    if (isVerifierOnlyRoles(roles) || isVerifierOnlyRoles(availableRoles)) {
+      return (
+        <section className="card account-signin-card" aria-label="核验权限">
+          <h2>当前凭据仅限核验</h2>
+          <p className="hint">读取个人令牌列表、签发令牌和管理 Prover 槽位需要任务读取权限。请切换到获准的成员身份，或联系管理员。</p>
+        </section>
+      );
+    }
+    const key = JSON.stringify([identityKey, [...availableRoles].sort()]);
+    // The app-wide confirm modal can survive a route or account switch. Keep
+    // dialogs containing personal token and Agent metadata scoped to the member.
+    return (
+      <ConfirmProvider key={key}>
+        <PersonalTokensSection
+          identityKey={key}
+          availableRoles={availableRoles}
+          autoFocusSection={isTokensRoute}
+          onRevoked={refreshAfterRevocation}
+        />
+        <AgentsSection
+          key={agentsRevision}
+          identityKey={key}
+          onAccessRevoked={refreshIdentity}
+        />
+      </ConfirmProvider>
+    );
+  };
+
   const renderContent = () => {
     if (!bootstrapReady) {
       return <div className="card skeleton-card" aria-busy="true" />;
     }
 
+    if ((token || bootstrap.github_bound) && (healthError || health?.ok === false)) {
+      const status = healthError instanceof ApiError ? healthError.status : null;
+      return (
+        <section className="card account-signin-card" role="alert">
+          <h2>{status === 401 ? '身份鉴权失效' : status === 403 ? '当前凭据无权访问' : '身份校验失败'}</h2>
+          <p className="hint">
+            {status === 401 ? '当前凭据已失效，请重新登录。' :
+              status === 403 ? 'Host 拒绝了身份校验，请检查当前凭据的权限。' :
+                '暂时无法确认账号权限。请检查网络和 Host 状态后重试。'}
+          </p>
+          <div className="account-head-actions">
+            <button type="button" className="button button-small" disabled={healthLoading} onClick={refreshHealth}>
+              {healthLoading ? '校验中…' : '重试校验'}
+            </button>
+            {token ? (
+              <button type="button" className="button button-small button-quiet" onClick={handleSignOutToken}>清除本机令牌</button>
+            ) : (
+              <button type="button" className="button button-small button-quiet" onClick={() => void signOutGithub()}>退出此浏览器</button>
+            )}
+          </div>
+          {!token ? <p className="hint">退出时，由当前 GitHub 会话授权的 Agent 将断开，相关解题租约会释放。</p> : null}
+        </section>
+      );
+    }
+
+    if ((token || bootstrap.github_bound) && !health) {
+      return <div className="card account-signin-card" role="status" aria-busy="true">正在校验{token ? '成员令牌' : '成员身份'}…</div>;
+    }
+
     if (!bootstrap.github_enabled || token) {
       if (!token) {
-        return <TokenSignInCard onConnect={handleConnectToken} />;
+        return <TokenSignInCard onConnect={setToken} />;
       }
       return (
         <>
@@ -112,16 +184,11 @@ export function AccountPage() {
             health={health}
             roles={roles}
             memberId={memberId}
+            usingPat={token.startsWith('pmt_')}
+            githubLogin={bootstrap.github_username}
             onSignOut={handleSignOutToken}
           />
-          {memberId ? (
-            <PersonalTokensSection
-              identityKey={`token:${authEpoch}:${memberId}`}
-              availableRoles={roles}
-              autoFocusSection={isTokensRoute}
-            />
-          ) : null}
-          <AgentsSection identityKey={`token:${authEpoch}:${memberId ?? ''}`} />
+          {memberControls(roles)}
         </>
       );
     }
@@ -129,6 +196,17 @@ export function AccountPage() {
     if (!githubAccountEnabled) return <GithubSignInCard />;
 
     if (account) {
+      if (account.member_id && account.member_id !== memberId) {
+        return (
+          <section className="card account-signin-card" role="alert">
+            <h2>已绑定成员</h2>
+            <p className="hint">账号资料与当前身份不一致，已隐藏个人信息。请重新核对账号。</p>
+            <button type="button" className="button button-small" onClick={() => void handleCheckBinding()} disabled={checkingBinding}>
+              {checkingBinding ? '检查中…' : '重新核对'}
+            </button>
+          </section>
+        );
+      }
       return (
         <>
           <AccountSummaryCard
@@ -136,31 +214,26 @@ export function AccountPage() {
             devicePat={bootstrap.github_device_pat}
             welcome={welcome}
             onDismissWelcome={() => setWelcomeDismissed(true)}
-            onRefresh={accountQuery.refresh}
+            onRefresh={refreshIdentity}
             onCheckBinding={() => void handleCheckBinding()}
             checkingBinding={checkingBinding}
             onSignOut={() => void signOutGithub()}
             refreshing={accountQuery.loading}
           />
 
-          {account.member_id ? (
-            <PersonalTokensSection
-              identityKey={`github:${authEpoch}:${account.member_id}`}
-              availableRoles={account.roles ?? []}
-              autoFocusSection={isTokensRoute}
-            />
-          ) : null}
-
-          {account.member_id ? (
-            <AgentsSection identityKey={`github:${authEpoch}:${account.member_id}`} />
-          ) : null}
+          {accountError ? (
+            <div className="notice" role="alert">
+              刷新账号信息失败，上方为上次读取的资料。
+              <button type="button" className="button button-small" onClick={refreshIdentity}>重新核对</button>
+            </div>
+          ) : account.member_id ? memberControls(account.roles ?? []) : null}
         </>
       );
     }
 
     if (accountError) {
       if (accountError instanceof ApiError && accountError.status === 404) {
-        return <TokenSignInCard onConnect={handleConnectToken} />;
+        return <TokenSignInCard onConnect={setToken} />;
       }
 
       if (accountError instanceof ApiError && accountError.unauthorized) {

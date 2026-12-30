@@ -1,35 +1,15 @@
 /* Task directory landing view (/workbench): search, filters, progress & creation. */
 
 import { useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import type { TaskListItem } from '@/api/types';
-import { Badge, Pager, usePagination } from '@/components/ui';
+import { Badge, Pager } from '@/components/ui';
 import { formatInteger } from '@/core/format';
+import { STATUS_PILLS, type StatusFilter } from './directoryFilters';
+import { useDirectoryRestore, useDirectoryView } from './directoryNavigation';
 import { taskProgress, taskStatusMeta } from './utils';
-
-type StatusFilter =
-  | 'ALL'
-  | 'ACTIVE'
-  | 'NEEDS_REPLAN'
-  | 'PENDING_PROPOSALS'
-  | 'MERGED'
-  | 'MERGE_FAILED'
-  | 'ARCHIVED';
-
-const STATUS_PILLS: Array<{ id: StatusFilter; label: string }> = [
-  { id: 'ALL', label: '全部' },
-  { id: 'ACTIVE', label: '进行中' },
-  { id: 'NEEDS_REPLAN', label: '待重规划' },
-  { id: 'PENDING_PROPOSALS', label: '待审提案' },
-  { id: 'MERGED', label: '已合并' },
-  { id: 'MERGE_FAILED', label: '合并失败' },
-  { id: 'ARCHIVED', label: '已归档' },
-];
-
-function readStatus(raw: string | null): StatusFilter {
-  return STATUS_PILLS.some((pill) => pill.id === raw) ? raw as StatusFilter : 'ALL';
-}
+import './TaskDirectory.css';
 
 function needsAttention(task: TaskListItem): boolean {
   return (
@@ -58,36 +38,13 @@ export function TaskDirectory({
   onRefresh,
   onOpenCreate,
 }: TaskDirectoryProps) {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const query = searchParams.get('q') ?? '';
-  const status = readStatus(searchParams.get('status'));
-  const attentionOnly = searchParams.get('attention') === '1';
+  const directory = useDirectoryView();
+  const { filters, view: { query, anchor }, setFilter } = directory;
+  const { status, attention: attentionOnly, leased: leasedOnly, sort: order, pageSize } = filters;
 
-  const leasedOnly = searchParams.get('leased') === '1';
-  const sort = searchParams.get('sort');
-  const order = sort === 'leased-desc' || sort === 'leased-asc' ? sort : 'recent';
-
-  const setFilter = (patch: { q?: string; status?: StatusFilter; attention?: boolean; leased?: boolean; sort?: string }) => {
-    const nextQuery = patch.q ?? query;
-    const nextStatus = patch.status ?? status;
-    const nextAttention = patch.attention ?? attentionOnly;
-    const next = new URLSearchParams(searchParams);
-    if (nextQuery) next.set('q', nextQuery);
-    else next.delete('q');
-    if (nextStatus === 'ALL') next.delete('status');
-    else next.set('status', nextStatus);
-    if (nextAttention) next.set('attention', '1');
-    else next.delete('attention');
-    if (patch.leased ?? leasedOnly) next.set('leased', '1');
-    else next.delete('leased');
-    if (patch.sort === 'recent') next.delete('sort');
-    else if (patch.sort) next.set('sort', patch.sort);
-    setSearchParams(next, { replace: true });
-  };
-
-  const statusCounts = useMemo(() => {
+  const { filtered, statusCounts, attentionCount } = useMemo(() => {
     const counts: Record<StatusFilter, number> = {
-      ALL: tasks.length,
+      ALL: 0,
       ACTIVE: 0,
       NEEDS_REPLAN: 0,
       PENDING_PROPOSALS: 0,
@@ -95,64 +52,60 @@ export function TaskDirectory({
       MERGE_FAILED: 0,
       ARCHIVED: 0,
     };
-    for (const task of tasks) {
+    const needle = query.trim().toLowerCase();
+    let attentionCount = 0;
+    const rows = tasks.filter((task) => {
+      if (leasedOnly && (task.leased_nodes ?? 0) <= 0) return false;
+      if (needle && ![
+        task.task_id,
+        task.module_name,
+        task.owner_planner ?? '',
+        ...(task.tags ?? []),
+        ...(task.solvability_tags ?? []),
+      ].join(' ').toLowerCase().includes(needle)) return false;
+
+      // Each count reflects what selecting that option would show while
+      // retaining the other filters, including a private in-memory search.
+      const matches = status === 'NEEDS_REPLAN' ? (task.needs_replan_nodes ?? 0) > 0
+        : status === 'PENDING_PROPOSALS' ? (task.pending_replan_proposals ?? 0) > 0
+        : status === 'ALL' || task.status === status;
+      const attention = needsAttention(task);
+      if (attention && matches) attentionCount += 1;
+      if (attentionOnly && !attention) return false;
+      counts.ALL += 1;
       if (task.status === 'ACTIVE') counts.ACTIVE += 1;
       else if (task.status === 'MERGED') counts.MERGED += 1;
       else if (task.status === 'MERGE_FAILED') counts.MERGE_FAILED += 1;
       else if (task.status === 'ARCHIVED') counts.ARCHIVED += 1;
       if ((task.needs_replan_nodes ?? 0) > 0) counts.NEEDS_REPLAN += 1;
       if ((task.pending_replan_proposals ?? 0) > 0) counts.PENDING_PROPOSALS += 1;
-    }
-    return counts;
-  }, [tasks]);
-
-  const attentionCount = useMemo(() => tasks.filter(needsAttention).length, [tasks]);
-
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const rows = tasks.filter((task) => {
-      if (leasedOnly && (task.leased_nodes ?? 0) <= 0) return false;
-      if (attentionOnly && !needsAttention(task)) return false;
-      if (status === 'NEEDS_REPLAN') {
-        if ((task.needs_replan_nodes ?? 0) <= 0) return false;
-      } else if (status === 'PENDING_PROPOSALS') {
-        if ((task.pending_replan_proposals ?? 0) <= 0) return false;
-      } else if (status !== 'ALL' && task.status !== status) {
-        return false;
-      }
-      if (!needle) return true;
-      const hay = [
-        task.task_id,
-        task.module_name,
-        task.owner_planner ?? '',
-        ...(task.tags ?? []),
-        ...(task.solvability_tags ?? []),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(needle);
+      return matches;
     });
-    if (order === 'recent') return rows;
-    return rows.sort((a, b) => {
+    if (order !== 'recent') rows.sort((a, b) => {
       const difference = (a.leased_nodes ?? 0) - (b.leased_nodes ?? 0);
       return (order === 'leased-desc' ? -difference : difference) || a.task_id.localeCompare(b.task_id);
     });
+    return { filtered: rows, statusCounts: counts, attentionCount };
   }, [tasks, query, status, attentionOnly, leasedOnly, order]);
 
-  const pager = usePagination(filtered.length, 10);
-  const visible = filtered.slice(pager.start, pager.end);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const anchorIndex = anchor ? filtered.findIndex((task) => task.task_id === anchor.taskId) : -1;
+  const page = loading || (error && !tasks.length) ? filters.page
+    : anchorIndex >= 0 ? Math.floor(anchorIndex / pageSize) + 1 : Math.min(filters.page, pageCount);
+  const start = (page - 1) * pageSize;
+  const visible = filtered.slice(start, start + pageSize);
+  const { heading, link } = useDirectoryRestore(directory, page, loading);
   const isFiltered = query.trim().length > 0 || status !== 'ALL' || attentionOnly || leasedOnly;
 
   const clearFilters = () => {
     setFilter({ q: '', status: 'ALL', attention: false, leased: false });
-    pager.setPage(1);
   };
 
   return (
-    <div className="stack">
+    <div className="stack wb-directory">
       <div className="page-head wb-head">
         <div>
-          <h1>证明工作台</h1>
+          <h1 ref={heading} tabIndex={-1}>证明工作台</h1>
           <p className="hint">浏览证明任务、排查证明树与节点状态，或开展协同验证。</p>
         </div>
         <div className="cluster">
@@ -175,10 +128,8 @@ export function TaskDirectory({
             placeholder="搜索任务 ID、模块名、负责人或标签…"
             aria-label="搜索任务"
             value={query}
-            onChange={(event) => {
-              setFilter({ q: event.target.value });
-              pager.setPage(1);
-            }}
+            autoComplete="off"
+            onChange={(event) => setFilter({ q: event.target.value })}
           />
           <label className="field" style={{ margin: 0 }}>
             <span className="sr-only">任务排序</span>
@@ -187,8 +138,8 @@ export function TaskDirectory({
               aria-label="任务排序"
               value={order}
               onChange={(event) => {
-                setFilter({ sort: event.target.value });
-                pager.setPage(1);
+                const sort = event.target.value;
+                setFilter({ sort: sort === 'leased-desc' || sort === 'leased-asc' ? sort : 'recent' });
               }}
             >
               <option value="recent">默认顺序</option>
@@ -210,10 +161,7 @@ export function TaskDirectory({
                     data-empty={isEmpty ? 'true' : undefined}
                     title={isEmpty ? `当前暂无「${pill.label}」任务` : undefined}
                     aria-pressed={active}
-                    onClick={() => {
-                      setFilter({ status: pill.id });
-                      pager.setPage(1);
-                    }}
+                    onClick={() => setFilter({ status: pill.id })}
                   >
                     <span>{pill.label}</span>
                     <span className="wb-pill-count">{formatInteger(count)}</span>
@@ -225,12 +173,9 @@ export function TaskDirectory({
               type="button"
               className="wb-pill wb-pill-attention"
               data-empty={attentionCount === 0 && !attentionOnly ? 'true' : undefined}
-              title={attentionCount === 0 ? '当前暂无需要关注的任务（待重规划、待审提案或已暂停）' : undefined}
+              title="待重规划、有暂停节点、目录暂停或已停派"
               aria-pressed={attentionOnly}
-              onClick={() => {
-                setFilter({ attention: !attentionOnly });
-                pager.setPage(1);
-              }}
+              onClick={() => setFilter({ attention: !attentionOnly })}
             >
               <span>需关注</span>
               <span className="wb-pill-count">{formatInteger(attentionCount)}</span>
@@ -240,10 +185,7 @@ export function TaskDirectory({
             <input
               type="checkbox"
               checked={leasedOnly}
-              onChange={(event) => {
-                setFilter({ leased: event.target.checked });
-                pager.setPage(1);
-              }}
+              onChange={(event) => setFilter({ leased: event.target.checked })}
             />
             仅显示证明中的任务
           </label>
@@ -287,7 +229,7 @@ export function TaskDirectory({
         <>
           <div className="wb-results-bar">
             <p className="hint" aria-live="polite">
-              显示 {pager.start + 1}–{Math.min(pager.end, filtered.length)} / 共 {formatInteger(filtered.length)} 项任务
+              显示 {start + 1}–{start + visible.length} / 共 {formatInteger(filtered.length)} 项任务
             </p>
             {isFiltered ? (
               <button type="button" className="text-button" onClick={clearFilters}>清除筛选</button>
@@ -311,7 +253,13 @@ export function TaskDirectory({
                   <article className={`card wb-task-card${attention ? ' is-attention' : ''}`}>
                     <div className="wb-task-top">
                       <h2 className="wb-task-title">
-                        <Link className="wb-task-link" to={`/workbench/${encodeURIComponent(task.task_id)}`}>
+                        <Link
+                          className="wb-task-link"
+                          ref={anchor?.taskId === task.task_id ? link : undefined}
+                          to={`/workbench/${encodeURIComponent(task.task_id)}`}
+                          state={directory.directoryState}
+                          onClick={(event) => directory.openTask(event, task.task_id)}
+                        >
                           {task.module_name || task.task_id}
                         </Link>
                       </h2>
@@ -375,12 +323,12 @@ export function TaskDirectory({
           </ul>
           {filtered.length > 0 ? (
             <Pager
-              page={pager.page}
-              pageCount={pager.pageCount}
+              page={page}
+              pageCount={pageCount}
               total={filtered.length}
-              pageSize={pager.pageSize}
-              onPage={pager.setPage}
-              onPageSize={pager.setPageSize}
+              pageSize={pageSize}
+              onPage={(page) => setFilter({ page })}
+              onPageSize={(pageSize) => setFilter({ pageSize })}
             />
           ) : null}
         </>

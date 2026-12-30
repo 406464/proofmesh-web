@@ -5,7 +5,7 @@
  * are never persisted to browser storage or table rows.
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasPersonalTokensCapability } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
@@ -44,6 +44,38 @@ function uniqueSortedRoles(roles: string[]): string[] {
   return Array.from(new Set(roles.map((r) => r.trim()).filter(Boolean))).sort();
 }
 
+// Mirrors the Host's member-wide lease release check. This is a list snapshot,
+// not a server preview. Another device can create or retire a PAT at any time.
+const PROVER_ROLES = new Set(['prover', 'planner', 'admin', 'member', 'maintainer']);
+
+function canHoldLease(pat: MemberPatRecord) {
+  return [...pat.roles, pat.role].some((role) => PROVER_ROLES.has(role));
+}
+
+function PatRevokeImpact({ pat, tokens, usingPat }: {
+  pat: MemberPatRecord;
+  tokens: MemberPatRecord[];
+  usingPat: boolean;
+}) {
+  const hasReplacement = tokens.some((row) =>
+    row.token_id !== pat.token_id && row.member_id === pat.member_id && row.active && canHoldLease(row));
+  return (
+    <div className="account-impact">
+      <strong>{pat.label ? `${pat.label} · ` : ''}{pat.token_hint}</strong>
+      <p>成员 {pat.member_id} · ID {pat.token_id} · 最近使用 {pat.last_used_at ? formatTimestamp(pat.last_used_at) : '尚未使用'}</p>
+      {usingPat ? <p>若本页正使用这枚令牌，吊销后需要重新登录。</p> : null}
+      <p>这枚令牌将立即失效。由它授权的 Prover 会话会断开，相关解题租约会释放，活跃贡献会话会被撤销。</p>
+      {canHoldLease(pat) ? (
+        <p>
+          {hasReplacement ? '列表中还有其他有效的解题令牌。' : '列表中未见其他有效的解题令牌。'}
+          如果这是最后一枚有效的解题令牌，Host 还会释放该成员及其所有 Agent 在各台机器上的解题租约。
+        </p>
+      ) : null}
+      <p>当前租期已进入核验的节点及对应贡献会话不在释放范围内。实际范围以 Host 执行时为准。</p>
+    </div>
+  );
+}
+
 export interface PersonalTokensSectionProps {
   /** Cache-busting key reflecting current member/session identity. */
   identityKey: string;
@@ -51,14 +83,17 @@ export interface PersonalTokensSectionProps {
   availableRoles: string[];
   /** Scroll/focus this section when opened directly via `/account/tokens`. */
   autoFocusSection?: boolean;
+  onRevoked: () => void;
 }
 
 export function PersonalTokensSection({
   identityKey,
   availableRoles,
   autoFocusSection = false,
+  onRevoked,
 }: PersonalTokensSectionProps) {
-  const { client, bootstrap } = useSession();
+  const { client, bootstrap, token } = useSession();
+  const usingPat = token.startsWith('pmt_');
   const patEnabled = hasPersonalTokensCapability(bootstrap);
   const confirm = useConfirm();
   const toast = useToast();
@@ -76,6 +111,9 @@ export function PersonalTokensSection({
   const [creating, setCreating] = useState(false);
   const [createdPat, setCreatedPat] = useState<CreatedMemberPat | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [mintForbidden, setMintForbidden] = useState(false);
+  const writing = useRef(false);
+  const mounted = useRef(false);
 
   const tokensQuery = useQuery<MemberPatRecord[]>({
     key: patEnabled ? `account-pats:${identityKey}` : null,
@@ -83,10 +121,10 @@ export function PersonalTokensSection({
     fetcher: (signal) => reads.meTokens(client, signal),
   });
 
-  /* Never leak a previously minted plaintext secret across identity switches. */
-  useEffect(() => {
-    setCreatedPat(null);
-    setFormError('');
+  // Ignore a late write after the page changes identity or leaves the route.
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, [identityKey]);
 
   /* Keep role checkboxes aligned with the caller's latest granted roles. */
@@ -111,6 +149,8 @@ export function PersonalTokensSection({
     [tokens],
   );
   const activeCount = useMemo(() => tokens.filter((item) => item.active).length, [tokens]);
+  const listAvailable = tokensQuery.data !== null && !tokensQuery.error;
+  const canMint = listAvailable && !usingPat && !mintForbidden && normalizedRoles.length > 0;
 
   const toggleRole = (role: string) => {
     setFormError('');
@@ -121,7 +161,7 @@ export function PersonalTokensSection({
 
   const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (creating) return;
+    if (writing.current || !canMint || activeCount >= MAX_ACTIVE_PATS) return;
     if (createdPat) {
       setFormError('请先确认已保存当前令牌明文，再签发下一枚令牌。');
       return;
@@ -149,10 +189,12 @@ export function PersonalTokensSection({
       body.expires_hours = parsedHours;
     }
 
+    writing.current = true;
     setCreating(true);
     setFormError('');
     try {
       const created = await commands.createMemberPat(client, body);
+      if (!mounted.current) return;
       setCreatedPat(created);
       setLabel('');
       setExpiresHours('');
@@ -162,42 +204,55 @@ export function PersonalTokensSection({
       tokensQuery.refresh();
       toast.show(`已签发个人访问令牌 ${record.token_hint}，请立即复制保存明文`, { tone: 'success' });
     } catch (error) {
-      const message = sanitizeSecretError(errorMessage(error), trimmedLabel);
+      if (!mounted.current) return;
+      if (error instanceof ApiError && error.status === 403) setMintForbidden(true);
+      const message = sanitizeSecretError(sanitizeSecretError(errorMessage(error), trimmedLabel), token);
       setFormError(message);
       toast.show(message, { tone: 'error' });
     } finally {
+      writing.current = false;
       setCreating(false);
     }
   };
 
   const handleRevoke = useCallback(
     async (pat: MemberPatRecord) => {
-      const descriptor = pat.label ? `「${pat.label}」（${pat.token_hint}）` : pat.token_hint;
+      if (writing.current || !pat.active || !tokensQuery.data) return;
       const ok = await confirm({
         title: '吊销个人访问令牌',
-        body: `确定吊销令牌 ${descriptor}（ID ${pat.token_id}，最近使用：${pat.last_used_at ? formatTimestamp(pat.last_used_at) : '尚未使用'}）吗？吊销后使用该令牌的 CLI / 脚本 / 节点将立即失效；你当前的网页登录会话不受影响。`,
+        body: <PatRevokeImpact pat={pat} tokens={tokensQuery.data} usingPat={usingPat} />,
         confirmLabel: '确认吊销',
         cancelLabel: '取消',
         tone: 'danger',
       });
-      if (!ok) return;
-
-      setRevokingId(pat.token_id);
+      if (!ok || !mounted.current || writing.current) return;
+      writing.current = true;
       try {
+        setRevokingId(pat.token_id);
         const updated = await commands.revokeMemberPat(client, pat.token_id);
+        if (!mounted.current) return;
+        onRevoked();
+        tokensQuery.refresh();
+        if (updated.token_id !== pat.token_id || updated.active !== false) {
+          toast.show('尚未确认吊销结果，请核对最新令牌状态。', { tone: 'error' });
+          return;
+        }
         setCreatedPat((current) => (current?.token_id === pat.token_id ? null : current));
         tokensQuery.mutate(
-          (tokensQuery.data ?? []).map((item) => (item.token_id === updated.token_id ? updated : item)),
+          (current) => (current ?? []).map((item) => (item.token_id === updated.token_id ? updated : item)),
         );
-        tokensQuery.refresh();
-        toast.show(`已吊销令牌 ${pat.token_hint}，当前网页登录会话不受影响`, { tone: 'success' });
+        toast.show(`已吊销令牌 ${pat.token_hint}，正在核对身份和租约`, { tone: 'success' });
       } catch (error) {
-        toast.show(errorMessage(error), { tone: 'error' });
+        if (!mounted.current) return;
+        onRevoked();
+        tokensQuery.refresh();
+        toast.show(sanitizeSecretError(errorMessage(error), token), { tone: 'error' });
       } finally {
+        writing.current = false;
         setRevokingId(null);
       }
     },
-    [client, confirm, toast, tokensQuery.data, tokensQuery.mutate, tokensQuery.refresh],
+    [client, confirm, toast, tokensQuery.data, tokensQuery.mutate, tokensQuery.refresh, onRevoked, token, usingPat],
   );
 
   const columns = useMemo<Array<DataColumn<MemberPatRecord>>>(
@@ -284,7 +339,7 @@ export function PersonalTokensSection({
             <button
               type="button"
               className="button button-small button-quiet account-danger-outline"
-              disabled={busy}
+              disabled={creating || revokingId !== null}
               onClick={() => void handleRevoke(row)}
             >
               {busy ? '吊销中…' : '吊销'}
@@ -293,7 +348,7 @@ export function PersonalTokensSection({
         },
       },
     ],
-    [revokingId, handleRevoke],
+    [creating, revokingId, handleRevoke],
   );
 
   const endpointUnavailable = tokensQuery.error instanceof ApiError && tokensQuery.error.status === 404;
@@ -332,7 +387,7 @@ export function PersonalTokensSection({
       <div className="account-section-head">
         <div className="account-section-title">
           <h2>个人访问令牌（PAT）</h2>
-          {!endpointUnavailable && !endpointForbidden ? (
+          {listAvailable ? (
             <Badge tone={activeCount > 0 ? 'flesh' : 'muted'}>
               有效 {formatInteger(activeCount)} / {MAX_ACTIVE_PATS}
             </Badge>
@@ -351,91 +406,115 @@ export function PersonalTokensSection({
       </div>
 
       <p className="hint">
-        签发 <code>pmt_</code> 个人访问令牌用于命令行客户端（4.0.0+）、研究台脚本或算力机接入（<code>PROOFMESH_TOKEN</code>）；直接调用 HTTP/MCP 接口时请携带 <code>Accept-Encoding: gzip</code>。明文仅在签发当次展示一次，刷新页面后仅保留前缀记录；吊销单条令牌不会影响当前网页登录会话。
+        客户端和脚本通过 <code>PROOFMESH_TOKEN</code> 接入。明文只在签发时显示一次。
+        轮换时请先验证替代令牌能正常接入。若凭据泄露，可直接吊销。
       </p>
+      <details className="hint">
+        <summary>客户端与接口接入要求</summary>
+        请使用 4.0.0 或更高版本的命令行客户端。直接调用 HTTP/MCP 接口时请携带 <code>Accept-Encoding: gzip</code>。
+      </details>
 
       {endpointUnavailable ? (
         <p className="hint">当前 Host 暂未开启个人访问令牌自签发接口。</p>
       ) : endpointForbidden ? (
-        <p className="hint">当前凭据无权管理个人访问令牌，请使用具名成员账号登录。</p>
+        <p className="hint">当前凭据无权读取令牌列表。请核对成员的任务读取权限，或联系管理员。</p>
       ) : (
         <>
-          <form className="account-pat-form" onSubmit={(event) => void handleCreate(event)}>
-            <div className="account-pat-form-grid">
-              <div className="field">
-                <label className="field-label" htmlFor={labelInputId}>
-                  令牌备注（可选）
-                </label>
-                <input
-                  id={labelInputId}
-                  type="text"
-                  className="input"
-                  value={label}
-                  maxLength={MAX_LABEL_BYTES}
-                  placeholder="例如：本机 CLI / 725 算力机 / Lean4 研究台"
-                  autoComplete="off"
-                  disabled={creating}
-                  onChange={(event) => {
-                    setLabel(event.target.value);
-                    if (formError) setFormError('');
-                  }}
-                />
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor={expirySelectId}>
-                  有效期
-                </label>
-                <select
-                  id={expirySelectId}
-                  className="input"
-                  value={expiresHours}
-                  disabled={creating}
-                  onChange={(event) => setExpiresHours(event.target.value)}
-                >
-                  {EXPIRY_OPTIONS.map((option) => (
-                    <option key={option.value || 'never'} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {normalizedRoles.length > 1 ? (
-              <fieldset className="account-role-fieldset">
-                <legend>授予角色（仅限当前账号已拥有角色的范围内）</legend>
-                <div className="account-role-options">
-                  {normalizedRoles.map((role) => {
-                    const checked = selectedRoles.includes(role);
-                    return (
-                      <label key={role} className="account-role-option" data-checked={checked}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={creating}
-                          onChange={() => toggleRole(role)}
-                        />
-                        <span>{role}</span>
-                      </label>
-                    );
-                  })}
+          {usingPat ? (
+            <p className="account-access-note">
+              当前使用个人访问令牌（PAT）登录，可查看和吊销自己的令牌，不能再签发令牌。
+              {bootstrap.github_enabled ? '请改用已绑定的 GitHub 账号或获准签发的成员凭据。' : '请改用获准签发的成员凭据。'}
+            </p>
+          ) : mintForbidden ? (
+            <p className="account-access-note">Host 拒绝了签发请求。请核对当前凭据的签发权限。</p>
+          ) : null}
+          {canMint ? (
+            <form className="account-pat-form" onSubmit={(event) => void handleCreate(event)}>
+              <div className="account-pat-form-grid">
+                <div className="field">
+                  <label className="field-label" htmlFor={labelInputId}>
+                    令牌备注（可选）
+                  </label>
+                  <input
+                    id={labelInputId}
+                    type="text"
+                    className="input"
+                    value={label}
+                    maxLength={MAX_LABEL_BYTES}
+                    placeholder="例如：本机 CLI / 725 算力机 / Lean4 研究台"
+                    autoComplete="off"
+                    disabled={creating}
+                    onChange={(event) => {
+                      setLabel(event.target.value);
+                      if (formError) setFormError('');
+                    }}
+                  />
                 </div>
-              </fieldset>
-            ) : null}
 
-            {formError ? (
-              <p className="field-error" role="alert">
-                {formError}
-              </p>
-            ) : null}
+                <div className="field">
+                  <label className="field-label" htmlFor={expirySelectId}>
+                    有效期
+                  </label>
+                  <select
+                    id={expirySelectId}
+                    className="input"
+                    value={expiresHours}
+                    disabled={creating}
+                    onChange={(event) => setExpiresHours(event.target.value)}
+                  >
+                    {EXPIRY_OPTIONS.map((option) => (
+                      <option key={option.value || 'never'} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
-            <div className="account-pat-form-actions">
-              <button type="submit" className="button button-primary" disabled={creating || createdPat !== null}>
-                {creating ? '签发中…' : '签发个人令牌'}
-              </button>
-            </div>
-          </form>
+              {normalizedRoles.length > 1 ? (
+                <fieldset className="account-role-fieldset">
+                  <legend>授予角色 · 建议只勾选本次接入需要的权限</legend>
+                  <div className="account-role-options">
+                    {normalizedRoles.map((role) => {
+                      const checked = selectedRoles.includes(role);
+                      return (
+                        <label key={role} className="account-role-option" data-checked={checked}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={creating}
+                            onChange={() => toggleRole(role)}
+                          />
+                          <span>{role}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              ) : null}
+
+              {formError ? (
+                <p className="field-error" role="alert">
+                  {formError}
+                </p>
+              ) : null}
+
+              <div className="account-pat-form-actions">
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={creating || createdPat !== null || revokingId !== null || activeCount >= MAX_ACTIVE_PATS}
+                >
+                  {creating ? '签发中…' : '签发个人令牌'}
+                </button>
+                <span className="hint">
+                  {activeCount >= MAX_ACTIVE_PATS
+                    ? '已达有效令牌上限。'
+                    : `已选 ${selectedRoles.length} 项权限 · ${EXPIRY_OPTIONS.find((item) => item.value === expiresHours)?.label}`}
+                </span>
+              </div>
+            </form>
+          ) : null}
 
           {createdPat ? (
             <div className="account-pat-secret-banner" role="region" aria-label="新签发的个人令牌">
@@ -452,6 +531,11 @@ export function PersonalTokensSection({
                 </button>
               </div>
               <p className="account-welcome-sub">
+                成员 {createdPat.member_id} · ID {createdPat.token_id} ·{' '}
+                {(createdPat.roles.length ? createdPat.roles : [createdPat.role]).join('、')} ·{' '}
+                {createdPat.expires_at ? `到期于 ${formatTimestamp(createdPat.expires_at)}` : '永不过期'}
+              </p>
+              <p className="account-welcome-sub">
                 此明文令牌仅显示这一次，刷新或离开页面后将无法再次查看，请立即复制保存。
               </p>
               <div className="account-pat-secret-row">
@@ -465,7 +549,7 @@ export function PersonalTokensSection({
 
           {tokensQuery.error ? (
             <div className="notice" role="alert">
-              <span>暂时无法读取个人访问令牌列表：{errorMessage(tokensQuery.error)}</span>{' '}
+              <span>暂时无法读取个人访问令牌列表：{sanitizeSecretError(errorMessage(tokensQuery.error), token)}</span>{' '}
               <button
                 type="button"
                 className="button button-small button-quiet"
@@ -483,7 +567,7 @@ export function PersonalTokensSection({
               loading={tokensQuery.loading && !tokensQuery.data}
               pageSize={10}
               maxHeight="360px"
-              empty="暂无个人访问令牌。可在上方表单签发 pmt_ 令牌供客户端或脚本接入。"
+              empty={canMint ? '暂无个人访问令牌。可在上方签发令牌供客户端或脚本接入。' : '暂无个人访问令牌。'}
             />
           )}
         </>

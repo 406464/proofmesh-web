@@ -1,11 +1,5 @@
-/* Public read-only project progress: work list/detail and delivery list/detail.
- *
- * These views only call GET /api/v4/projects/{p}/work*, /deliveries* — the
- * same routes anonymous and unbound browser sessions may read for a public
- * project. No write control is rendered here; member action queues stay in
- * MemberQueues and require a bound member identity. */
-
-import { useState } from 'react';
+/* Public project reads share the member views. The embedded editors
+ * independently gate every write on the current role and fresh detail. */
 import { Link } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { Badge, type BadgeTone } from '@/components/ui';
@@ -23,6 +17,8 @@ import {
   type WorkSummary,
 } from './memberReads';
 import { DeliveryReviewControls, WorkActionControls } from './ProjectWorkbenchControls';
+import { useResearchDetail } from './researchDetail';
+import { ResearchFinder, useResearchList, useResearchOrigin } from './researchLists';
 import { evidenceLabel, researchKindLabel, verificationLabel } from './verification';
 import './ProjectBrowser.css';
 export { evidenceLabel, researchKindLabel };
@@ -161,17 +157,18 @@ function ListError({
 }
 
 function WorkRow({ projectId, work }: { projectId: string; work: WorkSummary }) {
+  const state = useResearchOrigin();
   return (
     <li>
       <div className="cluster project-browser-row-head">
         <strong>
-          <Link to={workPath(projectId, work.work_id)}>{work.title}</Link>
+          <Link state={state} to={workPath(projectId, work.work_id)}>{work.title}</Link>
         </strong>
         <Badge tone={workStatusTone(work.status)}>{workStatusLabel(work.status)}</Badge>
       </div>
       <p>{work.bench_id} · {researchKindLabel(work.kind)} · 清单 {work.manifest_version}</p>
       <p>
-        工作版本 {work.work_version} · 租约轮次 {work.lease_epoch} · {work.claimable ? '可认领' : '当前不可认领'}
+        工作版本 {work.work_version} · 租约轮次 {work.lease_epoch} · {work.claimable && work.enabled && work.status === 'OPEN' ? '项目成员可申请，需通过调度检查' : '当前不可认领'}
       </p>
       <p className="hint">
         工单 ID <code>{work.work_id}</code> · {verificationLabel(work.verification_status)}
@@ -181,11 +178,11 @@ function WorkRow({ projectId, work }: { projectId: string; work: WorkSummary }) 
       ) : work.sources.length > 1 ? <p className="hint">来源交付 {work.sources.length} 份，详见工单详情</p> : null}
       {work.delivery_id ? (
         <p className="hint">
-          当前交付 <Link to={deliveryPath(projectId, work.delivery_id)}>{work.delivery_id}</Link>
+          当前交付 <Link state={state} to={deliveryPath(projectId, work.delivery_id)}>{work.delivery_id}</Link>
         </p>
       ) : null}
       <p>
-        <Link className="button button-small button-quiet" to={workPath(projectId, work.work_id)}>
+        <Link className="button button-small button-quiet" state={state} to={workPath(projectId, work.work_id)}>
           查看工单详情
         </Link>
       </p>
@@ -194,11 +191,12 @@ function WorkRow({ projectId, work }: { projectId: string; work: WorkSummary }) 
 }
 
 function DeliveryRow({ projectId, item }: { projectId: string; item: DeliverySummary }) {
+  const state = useResearchOrigin();
   return (
     <li>
       <div className="cluster project-browser-row-head">
         <strong>
-          <Link to={deliveryPath(projectId, item.delivery_id)}>
+          <Link state={state} to={deliveryPath(projectId, item.delivery_id)}>
             {item.work_id} · 版本 {item.version}
           </Link>
         </strong>
@@ -210,7 +208,7 @@ function DeliveryRow({ projectId, item }: { projectId: string; item: DeliverySum
         交付 ID <code>{item.delivery_id}</code> · {item.is_current ? '当前版本' : '历史版本'}
       </p>
       <p>
-        <Link className="button button-small button-quiet" to={deliveryPath(projectId, item.delivery_id)}>
+        <Link className="button button-small button-quiet" state={state} to={deliveryPath(projectId, item.delivery_id)}>
           查看交付详情
         </Link>
       </p>
@@ -220,13 +218,15 @@ function DeliveryRow({ projectId, item }: { projectId: string; item: DeliverySum
 
 function WorkBrowser({ projectId, refreshToken = 0 }: { projectId: string; refreshToken?: number }) {
   const session = useSession();
-  const [history, setHistory] = useState<string[]>([]);
+  const list = useResearchList('工单', projectId);
+  const { history, setHistory } = list;
   const after = history.at(-1);
   const { data, error, loading, refresh } = useQuery({
     key: JSON.stringify(['browser-work', projectId, after ?? null, session.authEpoch, refreshToken]),
     fetcher: (signal) => readWorkList(session.client, signal, projectId, after),
   });
   const next = data?.next_after;
+  const rows = data?.items.filter((work) => list.matches(work.title, work.work_id)) ?? [];
   const restart = after ? () => setHistory([]) : refresh;
   return (
     <section className="card member-queue" aria-label="工单列表" aria-busy={loading}>
@@ -236,15 +236,18 @@ function WorkBrowser({ projectId, refreshToken = 0 }: { projectId: string; refre
           {after ? '刷新并返回首页' : '刷新'}
         </button>
       </header>
+      <ResearchFinder kind="工单" list={list} path={(id) => workPath(projectId, id)} />
       {error ? (
         <ListError error={error} loading={loading} retry={refresh} what="工单列表" />
       ) : loading || !data ? (
         <p role="status">正在读取工单…</p>
       ) : data.items.length === 0 ? (
         <p role="status">{after ? '本页已无工单' : '暂无可浏览的工单'}</p>
+      ) : rows.length === 0 ? (
+        <p role="status">本页没有匹配的工单。</p>
       ) : (
-        <ul>
-          {data.items.map((work) => (
+        <ul {...list.listProps} tabIndex={0} aria-label="工单滚动列表">
+          {rows.map((work) => (
             <WorkRow key={work.work_id} projectId={projectId} work={work} />
           ))}
         </ul>
@@ -290,13 +293,15 @@ function VerificationGuide() {
 
 function DeliveryBrowser({ projectId, refreshToken = 0 }: { projectId: string; refreshToken?: number }) {
   const session = useSession();
-  const [history, setHistory] = useState<string[]>([]);
+  const list = useResearchList('交付', projectId);
+  const { history, setHistory } = list;
   const after = history.at(-1);
   const { data, error, loading, refresh } = useQuery({
     key: JSON.stringify(['browser-deliveries', projectId, after ?? null, session.authEpoch, refreshToken]),
     fetcher: (signal) => readDeliveryList(session.client, signal, projectId, after),
   });
   const next = data?.next_after;
+  const rows = data?.items.filter((item) => list.matches(item.delivery_id, item.work_id, item.author_id)) ?? [];
   const restart = after ? () => setHistory([]) : refresh;
   return (
     <section className="card member-queue" aria-label="交付列表" aria-busy={loading}>
@@ -307,15 +312,18 @@ function DeliveryBrowser({ projectId, refreshToken = 0 }: { projectId: string; r
         </button>
       </header>
       <VerificationGuide />
+      <ResearchFinder kind="交付" list={list} path={(id) => deliveryPath(projectId, id)} />
       {error ? (
         <ListError error={error} loading={loading} retry={refresh} what="交付列表" />
       ) : loading || !data ? (
         <p role="status">正在读取交付记录…</p>
       ) : data.items.length === 0 ? (
         <p role="status">{after ? '本页已无交付' : '暂无交付记录'}</p>
+      ) : rows.length === 0 ? (
+        <p role="status">本页没有匹配的交付。</p>
       ) : (
-        <ul tabIndex={0} aria-label="交付记录滚动列表">
-          {[...data.items]
+        <ul {...list.listProps} tabIndex={0} aria-label="交付记录滚动列表">
+          {rows
             .map((item, index) => ({ item, index }))
             .sort((a, b) => Number(Boolean(b.item.is_current)) - Number(Boolean(a.item.is_current)) || a.index - b.index)
             .map(({ item }) => (
@@ -400,18 +408,20 @@ function DetailFailure({
   );
 }
 
-export function WorkDetailView({ projectId, workId }: { projectId: string; workId: string }) {
+export function WorkDetailView({ projectId, workId, stale = false }: { projectId: string; workId: string; stale?: boolean }) {
   const session = useSession();
-  const { data, error, loading, refresh } = useQuery<WorkDetail>({
+  const state = useResearchOrigin();
+  const { data, error, loading, refresh } = useResearchDetail<WorkDetail>({
     key: JSON.stringify(['work-detail', projectId, workId, session.authEpoch]),
     fetcher: (signal) => readWorkDetail(session.client, signal, projectId, workId),
-  });
-  if (error) {
+  }, 'work');
+  if (error && !data) {
     return <DetailFailure error={error} loading={loading} retry={refresh} what="工单" />;
   }
   if (!data) return <p role="status">正在读取工单详情…</p>;
   return (
     <article className="card project-detail" aria-label="工单详情">
+      {error && <StaleDetail error={error} loading={loading} retry={refresh} what="工单" />}
       <div className="cluster project-browser-row-head">
         <h2>{data.title}</h2>
         <Badge tone={workStatusTone(data.status)}>{workStatusLabel(data.status)}</Badge>
@@ -437,7 +447,7 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
         <dt>当前交付</dt>
         <dd>
           {data.delivery_id ? (
-            <Link to={deliveryPath(projectId, data.delivery_id)}>{data.delivery_id}</Link>
+            <Link state={state} to={deliveryPath(projectId, data.delivery_id)}>{data.delivery_id}</Link>
           ) : (
             '—'
           )}
@@ -450,7 +460,7 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
           {data.sources.map((source) => (
             <div key={JSON.stringify([source.delivery_id, source.version])}>
               <p>
-                <Link to={deliveryPath(projectId, source.delivery_id)}>{source.delivery_id}</Link>
+                <Link state={state} to={deliveryPath(projectId, source.delivery_id)}>{source.delivery_id}</Link>
                 {' '}· 版本 {source.version} · {evidenceLabel(fieldText(source.evidence_level))} ·{' '}
                 {reviewStatusLabel(fieldText(source.review_status))}
               </p>
@@ -463,7 +473,7 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
           ))}
         </section>
       ) : null}
-      <WorkActionControls work={data} onUpdated={refresh} />
+      <WorkActionControls work={data} onUpdated={refresh} stale={stale || loading || Boolean(error)} />
       <details className="project-detail-section">
         <summary>查看工单规格原始 JSON</summary>
         <pre className="project-json" style={{ marginTop: 8 }}>{JSON.stringify(data.spec ?? null, null, 2)}</pre>
@@ -491,7 +501,7 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
                   {eventDeliveryId ? (
                     <>
                       {' '}· 交付{' '}
-                      <Link to={deliveryPath(projectId, eventDeliveryId)}>
+                      <Link state={state} to={deliveryPath(projectId, eventDeliveryId)}>
                         {eventDeliveryId}
                       </Link>
                     </>
@@ -507,25 +517,36 @@ export function WorkDetailView({ projectId, workId }: { projectId: string; workI
   );
 }
 
-export function DeliveryDetailView({ projectId, deliveryId }: { projectId: string; deliveryId: string }) {
+function StaleDetail(props: Parameters<typeof DetailFailure>[0]) {
+  return (
+    <div className="stack" data-gap="xs">
+      <p role="status">{props.what}刷新失败。已保留当前输入和上次读取的数据，重新读取成功前暂停写入。</p>
+      <DetailFailure {...props} />
+    </div>
+  );
+}
+
+export function DeliveryDetailView({ projectId, deliveryId, stale = false }: { projectId: string; deliveryId: string; stale?: boolean }) {
   const session = useSession();
-  const { data, error, loading, refresh } = useQuery<DeliveryDetail>({
+  const state = useResearchOrigin();
+  const { data, error, loading, refresh } = useResearchDetail<DeliveryDetail>({
     key: JSON.stringify(['delivery-detail', projectId, deliveryId, session.authEpoch]),
     fetcher: (signal) => readDeliveryDetail(session.client, signal, projectId, deliveryId),
-  });
-  if (error) {
+  }, 'delivery');
+  if (error && !data) {
     return <DetailFailure error={error} loading={loading} retry={refresh} what="交付" />;
   }
   if (!data) return <p role="status">正在读取交付详情…</p>;
   return (
     <article className="card project-detail" aria-label="交付详情">
+      {error && <StaleDetail error={error} loading={loading} retry={refresh} what="交付" />}
       <div className="cluster project-browser-row-head">
         <h2>交付 {data.delivery_id}</h2>
         <Badge tone={reviewStatusTone(data.review_status)}>{reviewStatusLabel(data.review_status)}</Badge>
       </div>
       <p className="hint">
         项目 <code>{data.project_id}</code> · 工单{' '}
-        <Link to={workPath(projectId, data.work_id)}>{data.work_id}</Link>
+        <Link state={state} to={workPath(projectId, data.work_id)}>{data.work_id}</Link>
       </p>
       <dl className="project-detail-grid">
         <dt>版本</dt>
@@ -588,7 +609,12 @@ export function DeliveryDetailView({ projectId, deliveryId }: { projectId: strin
         <h3>报告原文</h3>
         <pre className="project-delivery-content">{data.content}</pre>
       </section>
-      <DeliveryReviewControls key={JSON.stringify([data.delivery_id, data.version, data.content_sha256])} delivery={data} onReviewed={refresh} />
+      <DeliveryReviewControls
+        key={JSON.stringify([data.delivery_id, data.version, data.content_sha256, data.author_id])}
+        delivery={data}
+        onReviewed={refresh}
+        stale={stale || loading || Boolean(error)}
+      />
     </article>
   );
 }

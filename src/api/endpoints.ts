@@ -8,7 +8,7 @@
 
 import { apiBase } from './config';
 import type { LiveSnapshot } from './live';
-import type { TreeOverview, TreePage, TreePath, TreeScope } from './taskTree';
+import type { EditorIndex, TaskChoice, TreeOverview, TreePage, TreePath, TreeScope } from './taskTree';
 import type {
   AdminNodeDetail,
   AdminOverview,
@@ -283,6 +283,10 @@ export const reads = {
 
   /* tasks & workbench */
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
+  taskSwitcher: (api: Reader, signal: Signal) =>
+    api.get<TaskChoice[]>(withQuery(paths.tasks(), { view: 'switcher' }), { signal, noCache: true }),
+  taskEditor: (api: Reader, taskId: string, signal: Signal) =>
+    api.get<EditorIndex>(withQuery(paths.taskTree(taskId), { view: 'editor' }), { signal, noCache: true }),
   task: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 1 }), { signal }),
   taskNode: (api: Reader, taskId: string, nodeId: string, signal?: Signal) =>

@@ -10,6 +10,7 @@ export function VerifierCapacityTable({ capacity, caption = '各验证档位' }:
   const tiers = Object.entries(capacity ?? {});
   if (!tiers.length) return null;
   const legacy = tiers.some(([, row]) => row.reported === undefined);
+  const partial = tiers.some(([, row]) => row.reported === false || row.free_slots == null || row.workers == null);
   const missingQueue = tiers.some(([, row]) => row.queue_reported === false);
   return (
     <div className="stack" data-gap="sm">
@@ -42,6 +43,7 @@ export function VerifierCapacityTable({ capacity, caption = '各验证档位' }:
       </table>
       <p className="hint">
         各档位可能共用槽位，请勿相加。
+        {partial && '部分档位数据不完整，未上报的容量无法判断。'}
         {missingQueue && '“—”表示未提供该档位的排队数。'}
         {legacy && '旧版数据未区分零值和未上报。'}
       </p>

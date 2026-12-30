@@ -96,14 +96,14 @@ describe('join page — quick start (v3+ installer without legacy client-bundle 
     fireEvent.click(screen.getByRole('tab', { name: 'Windows' }));
     await waitFor(() =>
       expect(document.querySelector('.install-command')).toHaveTextContent(
-        'irm https://host.proofmesh.test/install.ps1 | iex',
+        '& ([scriptblock]::Create((irm https://host.proofmesh.test/install.ps1))) prover',
       ),
     );
 
     fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
     await waitFor(() =>
       expect(document.querySelector('.install-command')).toHaveTextContent(
-        'curl -fsSL https://host.proofmesh.test/install.sh | sh',
+        'curl -fsSL https://host.proofmesh.test/install.sh | sh -s -- prover',
       ),
     );
 
@@ -113,7 +113,7 @@ describe('join page — quick start (v3+ installer without legacy client-bundle 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '复制安装命令' }));
     });
-    expect(writeText).toHaveBeenCalledWith('curl -fsSL https://host.proofmesh.test/install.sh | sh');
+    expect(writeText).toHaveBeenCalledWith('curl -fsSL https://host.proofmesh.test/install.sh | sh -s -- prover');
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
     expect(screen.queryByText('邀请码兑换')).not.toBeInTheDocument();
   });
@@ -144,7 +144,7 @@ describe('join page — Verifier node onboarding', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
     await waitFor(() =>
       expect(document.querySelector('.install-command')).toHaveTextContent(
-        `curl -fsSL ${production}/client/v3/install.sh | sh`,
+        `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover`,
       ),
     );
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
@@ -169,7 +169,7 @@ describe('join page — Verifier node onboarding', () => {
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
     fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
     await waitFor(() =>
-      expect(document.querySelector('.install-command')).toHaveTextContent(`curl -fsSL ${origin}/install.sh | sh`),
+      expect(document.querySelector('.install-command')).toHaveTextContent(`curl -fsSL ${origin}/install.sh | sh -s -- prover`),
     );
     expect(screen.queryByText(/DEV 测试版/)).not.toBeInTheDocument();
     expect(screen.queryByText(/worker enroll/)).not.toBeInTheDocument();
@@ -238,7 +238,7 @@ describe('join page — Verifier node onboarding', () => {
     );
   });
 
-  it('defaults Verifier auto-upgrade ON and toggles command, security notice, and AI prompt on stable v3 channels', async () => {
+  it('defaults Verifier auto-upgrade OFF and toggles command, security notice, and AI prompt on stable v3 channels', async () => {
     const production = 'https://prod-fixture.example';
     vi.stubEnv('VITE_PRODUCTION_ORIGIN', production);
     vi.stubEnv('VITE_API_BASE', production);
@@ -262,9 +262,9 @@ describe('join page — Verifier node onboarding', () => {
     expect(wizard).not.toHaveTextContent('/var/run/docker.sock');
     expect(wizard).not.toHaveTextContent('Watchtower');
     fireEvent.click(within(wizard).getByRole('tab', { name: 'Linux / WSL' }));
-    const posixBase = `curl -fsSL ${production}/client/v3/install.sh | sh`;
-    const posixAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- --auto-upgrade`;
-    const posixNoAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- --no-auto-upgrade`;
+    const posixBase = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover`;
+    const posixAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover verifier --auto-upgrade`;
+    const posixNoAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover verifier --no-auto-upgrade`;
     expect(document.querySelector('.install-command')).toHaveTextContent(posixBase);
     await act(async () => {
       fireEvent.click(within(wizard).getByRole('button', { name: '复制AI 代装提示词' }));
@@ -272,10 +272,15 @@ describe('join page — Verifier node onboarding', () => {
     expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining(`使用安装命令 ${posixBase}。`));
     expect(writeText).not.toHaveBeenLastCalledWith(expect.stringContaining('--auto-upgrade'));
 
-    // Selecting Verifier reveals the auto-upgrade toggle (default ON) and attaches --auto-upgrade.
+    // Selecting Verifier never opts the participant into Docker management.
     const verifierCheckbox = within(wizard).getByRole('checkbox', { name: /^Verifier/ });
     fireEvent.click(verifierCheckbox);
     const toggle = within(wizard).getByRole('switch', { name: /开启验证节点自动更新/ });
+    expect(toggle).not.toBeChecked();
+    expect(wizard).toHaveTextContent('/var/run/docker.sock');
+    expect(wizard).toHaveTextContent('主机 root');
+    expect(document.querySelector('.install-command')?.textContent).toBe(posixNoAuto);
+    fireEvent.click(toggle);
     expect(toggle).toBeChecked();
     expect(document.querySelector('.install-command')).toHaveTextContent(posixAuto);
     await act(async () => {
@@ -283,12 +288,15 @@ describe('join page — Verifier node onboarding', () => {
     });
     expect(writeText).toHaveBeenCalledWith(posixAuto);
 
-    // Windows + Verifier attaches -AutoUpgrade by default.
+    // Switching the target platform requires a new decision.
     fireEvent.click(within(wizard).getByRole('tab', { name: 'Windows' }));
-    const winAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) -AutoUpgrade`;
-    const winNoAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) -NoAutoUpgrade`;
-    expect(document.querySelector('.install-command')).toHaveTextContent(winAuto);
-    expect(within(wizard).getByText(/我已确认开启 Verifier 自动更新/)).toHaveTextContent(winAuto);
+    const winAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) -AutoUpgrade prover verifier`;
+    const winNoAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) -NoAutoUpgrade prover verifier`;
+    expect(toggle).not.toBeChecked();
+    expect(document.querySelector('.install-command')?.textContent).toBe(winNoAuto);
+    fireEvent.click(toggle);
+    expect(document.querySelector('.install-command')?.textContent).toBe(winAuto);
+    expect(within(wizard).getByText(/执行前请再次向我确认该权限/)).toHaveTextContent(winAuto);
     await act(async () => {
       fireEvent.click(within(wizard).getByRole('button', { name: '复制AI 代装提示词' }));
     });
@@ -298,7 +306,7 @@ describe('join page — Verifier node onboarding', () => {
     fireEvent.click(toggle);
     expect(toggle).not.toBeChecked();
     expect(document.querySelector('.install-command')).toHaveTextContent(winNoAuto);
-    expect(within(wizard).getByText(/我已选择关闭 Verifier 自动更新/)).toHaveTextContent(winNoAuto);
+    expect(within(wizard).getByText(/仅使用固定镜像/)).toHaveTextContent(winNoAuto);
 
     fireEvent.click(within(wizard).getByRole('tab', { name: 'Linux / WSL' }));
     expect(document.querySelector('.install-command')).toHaveTextContent(posixNoAuto);
@@ -468,7 +476,7 @@ it('uses the local staging device installer without probing retired invitations'
   await screen.findByText(/无需复制个人令牌/);
   fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
   expect(document.querySelector('.install-command')).toHaveTextContent(
-    'curl -fsSL https://stage-fixture.example/client/v3/install.sh | sh',
+    'curl -fsSL https://stage-fixture.example/client/v3/install.sh | sh -s -- prover',
   );
   expect(screen.queryByText('邀请码兑换')).not.toBeInTheDocument();
   expect(calls.some(({ path }) => path === '/api/github/join')).toBe(false);
