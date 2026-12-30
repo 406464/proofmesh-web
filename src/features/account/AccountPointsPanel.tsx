@@ -1,4 +1,4 @@
-﻿import { Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useMemo } from 'react';
 import { ApiError, errorMessage, type ApiClient } from '@/api/client';
 import type { GithubAccount, WorkNodeRef } from '@/api/types';
@@ -23,9 +23,13 @@ const pollIntervalMs = 90_000;
 
 export function AccountPointsPanel({ memberId, client, capabilities, credits, solved = [] }: Props) {
   const hasDetail = capabilities?.includes('member_points') ?? false;
-  const fetcher = useMemo(() => createPointsReader(client, memberId ?? '', hasDetail), [client, memberId, hasDetail]);
+  const needsHistoricalMember = !isFiniteNumber(credits?.internal?.score);
+  const fetcher = useMemo(
+    () => createPointsReader(client, memberId ?? '', hasDetail, needsHistoricalMember),
+    [client, memberId, hasDetail, needsHistoricalMember],
+  );
   const query = useQuery({
-    key: memberId ? JSON.stringify([memberId, hasDetail]) : null,
+    key: memberId ? JSON.stringify([memberId, hasDetail, needsHistoricalMember]) : null,
     fetcher,
     interval: pollIntervalMs,
     clearDataOnUnauthorized: true,
@@ -64,6 +68,24 @@ function PointsContent({
   const member = ranked?.member;
   const internal = credits?.internal;
   const mainSite = credits?.main_site;
+  const isPointsSeason = boardData?.historical_available === true;
+  const historicalSummary = isPointsSeason
+    ? isFiniteNumber(internal?.score)
+      ? {
+          total_score: internal!.score,
+          rank: internal?.rank,
+          verified_leaves: undefined as number | undefined,
+        }
+      : data?.historicalMember
+        ? {
+            total_score: data.historicalMember.total_score,
+            rank: data.historicalMember.rank,
+            verified_leaves: data.historicalMember.verified_leaves,
+          }
+        : null
+    : null;
+  const hasHistoricalRecord =
+    historicalSummary !== null && isFiniteNumber(historicalSummary.total_score) && historicalSummary.total_score > 0;
   const legacyFallback = boardError instanceof ApiError && boardError.status === 404;
   const score = boardData ? (member ? member.total_score : 0) : legacyFallback ? internal?.score : undefined;
   const share = boardData ? member?.share_pct : legacyFallback ? internal?.share_pct : undefined;
@@ -82,8 +104,9 @@ function PointsContent({
         <div>
           <dt>内部贡献分</dt>
           <dd className="account-points-score">
-            {isFiniteNumber(score) ? (boardData ? formatInteger(score) : formatScore(score)) : '—'}
+            {isFiniteNumber(score) ? formatScore(score) : '—'}
           </dd>
+          {isPointsSeason && <dd className="hint">S1 动态奖池赛季</dd>}
         </div>
         <div>
           <dt>全站排名</dt>
@@ -93,6 +116,18 @@ function PointsContent({
           <dt>全站贡献占比</dt>
           <dd>{isFiniteNumber(share) ? `占比 ${formatPercent(share)}` : '—'}</dd>
         </div>
+        {hasHistoricalRecord && historicalSummary && (
+          <div>
+            <dt>历史累计贡献分</dt>
+            <dd className="account-points-score">{formatScore(historicalSummary.total_score)}</dd>
+            <dd className="hint">
+              {isFiniteNumber(historicalSummary.rank) ? `历史排名 #${formatInteger(historicalSummary.rank)}` : '历史累计'}
+              {isFiniteNumber(historicalSummary.verified_leaves)
+                ? ` · ${formatInteger(historicalSummary.verified_leaves)} 叶子`
+                : ''}
+            </dd>
+          </div>
+        )}
         {mainSite && isFiniteNumber(mainSite.points) && (
           <div>
             <dt>主站积分</dt>
@@ -104,11 +139,17 @@ function PointsContent({
           </div>
         )}
       </dl>
-      {zero && <p>暂无积分。<Link to="/workbench">前往工作台</Link>认领节点，开始贡献。</p>}
+      {zero && (
+        hasHistoricalRecord ? (
+          <p>当前 S1 新赛季暂无入账积分（历史累计贡献已保留）。<Link to="/workbench">前往工作台</Link>认领节点，参与动态奖池。</p>
+        ) : (
+          <p>暂无积分。<Link to="/workbench">前往工作台</Link>认领节点，开始贡献。</p>
+        )
+      )}
       {(boardData || detailData) && (
         <div className="account-points-grid">
           <section aria-label="贡献来源">
-            <h3>贡献来源</h3>
+            <h3>{isPointsSeason ? '本赛季贡献来源' : '贡献来源'}</h3>
             <ContributionChart parts={breakdown.parts} unit={breakdown.unit} />
             {breakdown.counts && <ContributionChart parts={breakdown.counts} unit="次" />}
             {member && (

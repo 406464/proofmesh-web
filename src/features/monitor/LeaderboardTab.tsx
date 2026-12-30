@@ -14,7 +14,7 @@ import type { LiveEfficiencyRow, LiveProverState, LiveSnapshot } from '@/api/liv
 import type { CreditMember, Leaderboard } from '@/api/types';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
 import { StatusId } from '@/components/StatusId';
-import { formatClock, formatCompact, formatInteger, formatMillis, formatPercent } from '@/core/format';
+import { formatBoardScore, formatClock, formatCompact, formatInteger, formatMillis, formatPercent } from '@/core/format';
 import { normalizeProverState, PROVER_STATE_META } from '@/core/proverPresence';
 import { githubBindingState, useSession } from '@/core/session';
 import { QueryTime } from './QueryTime';
@@ -43,10 +43,29 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
     fetcher: (signal) => reads.leaderboard(client, signal),
   });
 
+  const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
+  const hasDualBoards = leaderboardQuery.data?.historical_available === true;
+  const activeScope: 'season' | 'historical' = hasDualBoards && boardScope === 'historical' ? 'historical' : 'season';
+
+  const historicalQuery = useMonitorQuery<Leaderboard>({
+    key: canReadBoard && activeScope === 'historical' ? `monitor-leaderboard-historical:${authEpoch}` : null,
+    enabled: active && activeScope === 'historical',
+    fetcher: async (signal) => {
+      const board = await reads.historicalLeaderboard(client, signal);
+      if (board?.scoring_source === 'proofmesh-points') {
+        throw new Error('当前 Host 尚未支持历史总贡献榜按需查询');
+      }
+      return board;
+    },
+  });
+
+  const activeBoardQuery = activeScope === 'historical' ? historicalQuery : leaderboardQuery;
   const unauthorized =
     (bootstrapReady && !canReadBoard) ||
-    (leaderboardQuery.error instanceof ApiError && leaderboardQuery.error.unauthorized);
-  const leaderboardLoading = !bootstrapReady || (canReadBoard && !leaderboardQuery.data && !leaderboardQuery.error);
+    (leaderboardQuery.error instanceof ApiError && leaderboardQuery.error.unauthorized) ||
+    (activeScope === 'historical' && historicalQuery.error instanceof ApiError && historicalQuery.error.unauthorized);
+  const leaderboardLoading =
+    !bootstrapReady || (canReadBoard && !activeBoardQuery.data && !activeBoardQuery.error);
 
   const tokens = useMemo(() => {
     const snap = snapshot?.tokens;
@@ -77,10 +96,23 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
     return states;
   }, [snapshot, canReadBoard]);
 
+  const seasonMembers = leaderboardQuery.data?.members ?? [];
+  const historicalCount =
+    historicalQuery.data?.members.length ??
+    (typeof leaderboardQuery.data?.historical_members_total === 'number'
+      ? leaderboardQuery.data.historical_members_total
+      : null);
+  const activeRawMembers = activeBoardQuery.data?.members ?? [];
+  const activeFormula = activeBoardQuery.data?.scoring_formula;
+
   const rankedMembers = useMemo<RankedMember[]>(
     () =>
-      (leaderboardQuery.data?.members ?? []).map((item, index) => {
-        const online = presenceByMember.get(item.member);
+      activeRawMembers.map((item, index) => {
+        const online = presenceByMember.has(item.member)
+          ? presenceByMember.get(item.member)
+          : typeof item.online === 'boolean'
+            ? item.online
+            : undefined;
         const proverState = online !== false ? proverStateByMember.get(item.member) : undefined;
         return {
           ...item,
@@ -89,7 +121,7 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
           proverState,
         };
       }),
-    [leaderboardQuery.data, presenceByMember, proverStateByMember],
+    [activeRawMembers, presenceByMember, proverStateByMember],
   );
 
   const hasOnlinePresence = useMemo(
@@ -152,7 +184,7 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
         align: 'right',
         mono: true,
         sortValue: (row) => row.total_score,
-        render: (row) => formatInteger(row.total_score),
+        render: (row) => formatBoardScore(row.total_score),
       },
       {
         key: 'share',
@@ -382,8 +414,14 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
         <div className="section-head">
           <div>
             <h2 id="member-leaderboard-heading">贡献者排行榜</h2>
-            {!unauthorized && <QueryTime source="贡献分" query={leaderboardQuery} />}
-            <p className="section-intro">基于已验证叶子、采纳拆解与协助交接计算的规范成员贡献。在线状态来自集群快照。</p>
+            {!unauthorized && <QueryTime source="贡献分" query={activeBoardQuery} />}
+            <p className="section-intro">
+              {hasDualBoards
+                ? activeScope === 'season'
+                  ? 'S1 动态奖池赛季榜（自启用动态激励引擎起按 3 小时锁价实时结算）；过往累计战绩可切换至「历史总贡献榜」查看。'
+                  : '历史总贡献榜（汇总全站所有历史已验证叶子、采纳拆解与协助交接的累计贡献）。'
+                : '基于已验证叶子、采纳拆解与协助交接计算的规范成员贡献。在线状态来自集群快照。'}
+            </p>
             {!unauthorized && (!leaderboardQuery.error || leaderboardQuery.data) ? (
               <ul className="legend leaderboard-legend" aria-label="在线状态图例">
                 <li data-status="online">绿色 = 在线</li>
@@ -402,6 +440,31 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
             </span>
           ) : null}
         </div>
+
+        {!unauthorized && hasDualBoards ? (
+          <div className="filter-pills" role="group" aria-label="排行榜口径">
+            <button
+              type="button"
+              className="filter-pill"
+              aria-pressed={activeScope === 'season'}
+              onClick={() => setBoardScope('season')}
+            >
+              S1 动态积分榜
+              <span className="filter-pill-count">{formatInteger(seasonMembers.length)}</span>
+            </button>
+            <button
+              type="button"
+              className="filter-pill"
+              aria-pressed={activeScope === 'historical'}
+              onClick={() => setBoardScope('historical')}
+            >
+              历史总贡献榜
+              {historicalCount !== null ? (
+                <span className="filter-pill-count">{formatInteger(historicalCount)}</span>
+              ) : null}
+            </button>
+          </div>
+        ) : null}
 
         {unauthorized ? (
           <div className="auth-callout" role="status">
@@ -427,10 +490,10 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
               ) : null}
             </div>
           </div>
-        ) : leaderboardQuery.error && !leaderboardQuery.data ? (
+        ) : activeBoardQuery.error && !activeBoardQuery.data ? (
           <div className="empty-state" role="alert">
-            <p>暂时无法读取排行榜：{errorMessage(leaderboardQuery.error)}</p>
-            <button type="button" className="button button-small" disabled={leaderboardQuery.loading} onClick={leaderboardQuery.refresh}>
+            <p>暂时无法读取排行榜：{errorMessage(activeBoardQuery.error)}</p>
+            <button type="button" className="button button-small" disabled={activeBoardQuery.loading} onClick={activeBoardQuery.refresh}>
               重试
             </button>
           </div>
@@ -446,13 +509,15 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
               searchText={(row) => row.member}
               loading={leaderboardLoading}
               pageSize={10}
-              filterKey={onlineFilterActive ? 'online' : 'all'}
+              filterKey={`${activeScope}:${onlineFilterActive ? 'online' : 'all'}`}
               empty={
                 onlineFilterActive
                   ? onlineCount === 0
                     ? '当前暂无在线成员'
                     : '未找到符合条件的在线成员'
-                  : '暂无成员排行数据'
+                  : activeScope === 'season' && hasDualBoards
+                    ? '当前 S1 赛季暂无入账记录，可切换至「历史总贡献榜」查看过往贡献'
+                    : '暂无成员排行数据'
               }
               toolbar={
                 <button
@@ -467,10 +532,10 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
                 </button>
               }
             />
-            {leaderboardQuery.data?.scoring_formula ? (
+            {activeFormula ? (
               <details className="formula-details">
                 <summary>查看计分公式</summary>
-                <pre className="formula-code">{leaderboardQuery.data.scoring_formula}</pre>
+                <pre className="formula-code">{activeFormula}</pre>
               </details>
             ) : null}
           </>
