@@ -2,7 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
+import { MarkdownBody } from '../src/components/MarkdownPreview';
 import { SessionProvider, writeStoredToken } from '../src/core/session';
+import { VerificationsCreditsTab } from '../src/features/workbench/VerificationsCreditsTab';
 import { MonitorPage } from '../src/pages/MonitorPage';
 import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost } from './helpers';
@@ -233,5 +235,74 @@ describe('credits lazy markdown & monitor memoized panels', () => {
     expect(await screen.findByRole('heading', { name: '模型效率榜' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '只看在线' }));
     expect(screen.getByText('antigravity')).toBeInTheDocument();
+  });
+
+  it('recovers from attribution markdown preview chunk failure with retry while keeping raw markdown accessible', async () => {
+    writeStoredToken('pm-test-planner');
+    mockHost({
+      'GET /api/web/bootstrap': {
+        body: {
+          github_enabled: false,
+          capabilities: ['tasks', 'planner'],
+        },
+      },
+      'GET /api/health': {
+        body: {
+          ok: true,
+          role: 'planner',
+          roles: ['planner'],
+          member_id: 'ada',
+        },
+      },
+      'GET /api/tasks/T-recover/credits': {
+        body: {
+          task_id: 'T-recover',
+          attribution_markdown: '## 恢复后标题\n\n- **ada**：3 个叶子',
+          members: [],
+        },
+      },
+    });
+
+    let attempts = 0;
+    const flakyLoader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts <= 3) {
+        throw new Error('Failed to fetch dynamically imported module');
+      }
+      return MarkdownBody;
+    });
+
+    renderAt(
+      '/workbench/T-recover',
+      <VerificationsCreditsTab
+        task={{
+          task_id: 'T-recover',
+          module_name: 'RecoverMod',
+          status: 'ACTIVE',
+          owner_planner: 'ada',
+          priority: 50,
+          dispatch_enabled: true,
+          tags: [],
+          nodes: [],
+        }}
+        loadMarkdownBody={flakyLoader}
+      />,
+    );
+
+    expect(await screen.findByText(/## 恢复后标题/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '复制贡献鸣谢' })).toBeInTheDocument();
+
+    // Preload failed on attempt 1; clicking preview tries attempt 2 and shows recoverable alert.
+    fireEvent.click(screen.getByRole('tab', { name: '预览' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/加载预览组件失败/);
+
+    // User can inspect raw Markdown, come back to preview (attempt 3 fails), then click explicit retry (attempt 4 succeeds).
+    fireEvent.click(screen.getByRole('button', { name: '查看原始 Markdown' }));
+    expect(screen.getByText(/## 恢复后标题/)).toBeVisible();
+
+    fireEvent.click(screen.getByRole('tab', { name: '预览' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/加载预览组件失败/);
+    fireEvent.click(screen.getByRole('button', { name: '重试加载预览' }));
+    expect(await screen.findByRole('heading', { name: '恢复后标题' })).toBeVisible();
   });
 });

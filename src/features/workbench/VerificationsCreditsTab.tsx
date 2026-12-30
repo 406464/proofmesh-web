@@ -1,6 +1,6 @@
 /* Sub-tab 5: Task contribution credits via shared DataTable. */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorMessage } from '@/api/client';
 import { hasPlannerCapability } from '@/api/config';
 import { reads } from '@/api/endpoints';
@@ -10,7 +10,7 @@ import { formatInteger, formatPercent } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
 
-type MarkdownBodyComponent = typeof import('@/components/MarkdownPreview').MarkdownBody;
+export type MarkdownBodyComponent = typeof import('@/components/MarkdownPreview').MarkdownBody;
 
 let resolvedMarkdownBody: MarkdownBodyComponent | null = null;
 let pendingMarkdownBody: Promise<MarkdownBodyComponent> | null = null;
@@ -152,15 +152,61 @@ const EMPTY_CREDIT_MEMBERS: CreditMember[] = [];
 export interface VerificationsCreditsTabProps {
   task: TaskDetail;
   onJumpNode?: (nodeId: string) => void;
+  /** Optional loader override used to exercise chunk-failure recovery in tests. */
+  loadMarkdownBody?: () => Promise<MarkdownBodyComponent>;
 }
 
-export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) {
+export function VerificationsCreditsTab({
+  task,
+  loadMarkdownBody = ensureMarkdownBody,
+}: VerificationsCreditsTabProps) {
   const { client, authEpoch, bootstrap } = useSession();
   const hasPlanner = hasPlannerCapability(bootstrap);
+  const usesDefaultLoader = loadMarkdownBody === ensureMarkdownBody;
   const [attributionView, setAttributionView] = useState<'markdown' | 'preview'>('markdown');
   const [MarkdownBodyView, setMarkdownBodyView] = useState<MarkdownBodyComponent | null>(
-    () => resolvedMarkdownBody,
+    () => (usesDefaultLoader ? resolvedMarkdownBody : null),
   );
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef<Promise<void> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const requestMarkdownBody = useCallback(() => {
+    if (MarkdownBodyView) return;
+    if (usesDefaultLoader && resolvedMarkdownBody) {
+      setMarkdownBodyView(() => resolvedMarkdownBody);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      return;
+    }
+    if (inFlightRef.current) return;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const run = loadMarkdownBody()
+      .then((Component) => {
+        if (!mountedRef.current) return;
+        setMarkdownBodyView(() => Component);
+        setPreviewError(null);
+        setPreviewLoading(false);
+      })
+      .catch((err) => {
+        if (!mountedRef.current) return;
+        setPreviewError(errorMessage(err));
+        setPreviewLoading(false);
+      })
+      .finally(() => {
+        inFlightRef.current = null;
+      });
+    inFlightRef.current = run;
+  }, [MarkdownBodyView, loadMarkdownBody, usesDefaultLoader]);
 
   const creditsQuery = useQuery<TaskCredits>({
     key: hasPlanner ? `wb-credits:${task.task_id}:${authEpoch}` : null,
@@ -177,17 +223,14 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
   );
 
   useEffect(() => {
-    if (!attributionMarkdown || MarkdownBodyView) return;
-    let cancelled = false;
-    void ensureMarkdownBody()
-      .then((Component) => {
-        if (!cancelled) setMarkdownBodyView(() => Component);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [attributionMarkdown, MarkdownBodyView]);
+    if (!attributionMarkdown || MarkdownBodyView || previewError) return;
+    requestMarkdownBody();
+  }, [attributionMarkdown, MarkdownBodyView, previewError, requestMarkdownBody]);
+
+  const openPreview = () => {
+    setAttributionView('preview');
+    if (!MarkdownBodyView) requestMarkdownBody();
+  };
 
   return (
     <div className="stack">
@@ -267,9 +310,9 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
                         role="tab"
                         className="editor-tab"
                         aria-selected={attributionView === 'preview'}
-                        onMouseEnter={() => void ensureMarkdownBody().catch(() => undefined)}
-                        onFocus={() => void ensureMarkdownBody().catch(() => undefined)}
-                        onClick={() => setAttributionView('preview')}
+                        onMouseEnter={requestMarkdownBody}
+                        onFocus={requestMarkdownBody}
+                        onClick={openPreview}
                       >
                         预览
                       </button>
@@ -280,6 +323,22 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
                 {attributionView === 'preview' ? (
                   MarkdownBodyView ? (
                     <MarkdownBodyView source={attributionMarkdown} className="wb-note-body" />
+                  ) : previewError && !previewLoading ? (
+                    <div className="empty-state" role="alert">
+                      <p>加载预览组件失败：{previewError}</p>
+                      <div className="cluster" style={{ gap: 8 }}>
+                        <button type="button" className="button button-small" onClick={requestMarkdownBody}>
+                          重试加载预览
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-small button-quiet"
+                          onClick={() => setAttributionView('markdown')}
+                        >
+                          查看原始 Markdown
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <div className="wb-note-body muted" role="status">
                       正在加载预览组件…
