@@ -96,7 +96,9 @@ export function findRankedMember(board: Leaderboard | null, memberId: string | n
   return index < 0 ? null : { member: board.members[index], rank: index + 1 };
 }
 
-export function contributionBreakdown(row: CreditMember | undefined, details: AccountPointsDetails | null) {
+export function contributionBreakdown(
+  row: CreditMember | undefined, details: AccountPointsDetails | null, includeHandoffCount = true,
+) {
   const breakdown = details?.breakdown;
   const settled = Object.entries(sourceLabels).flatMap(([source, label]) => {
     const value = breakdown?.[source as PointSource];
@@ -107,7 +109,7 @@ export function contributionBreakdown(row: CreditMember | undefined, details: Ac
   const parts = [
     { source: 'proof', label: sourceLabels.proof, value: row?.verified_leaves },
     { source: 'decomposition', label: sourceLabels.decomposition, value: row?.accepted_decompositions },
-    { source: 'handoff', label: sourceLabels.handoff, value: row?.assisted_handoffs },
+    ...(includeHandoffCount ? [{ source: 'handoff', label: sourceLabels.handoff, value: row?.assisted_handoffs }] : []),
   ].map(({ source, label, value }) => ({ source, label, value: isFiniteNumber(value) ? value : 0 }));
   if (!row || !isFiniteNumber(row.solve_score) || !isFiniteNumber(row.compute_score)) {
     return { unit: '次', parts };

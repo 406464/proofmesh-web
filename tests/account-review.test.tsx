@@ -48,6 +48,33 @@ describe('review #317', () => {
     expect(panel.queryByText('活跃 0 分钟 · 自报 Token 0')).not.toBeInTheDocument();
     expect(panel.getByText(/尚未提供/)).toBeInTheDocument();
   });
+  it('hides placeholder handoff counts even without the optional pool scores', async () => {
+    mockHost({ '/api/leaderboard': { body: { scoring_source: 'proofmesh-points', members: [known] } } });
+    const panel = show();
+    await panel.findByText('257');
+    const counts = within(panel.getByRole('list', { name: '贡献构成（次）' }));
+    expect(counts.getByText('10 次')).toBeInTheDocument();
+    expect(counts.getByText('2 次')).toBeInTheDocument();
+    expect(counts.queryByText('协助交接')).not.toBeInTheDocument();
+    expect(panel.getByText(/尚未提供/)).toBeInTheDocument();
+  });
+  it('keeps a native handoff count of zero', async () => {
+    mockHost({ '/api/leaderboard': { body: { members: [known] } } });
+    const panel = show();
+    await panel.findByText('257');
+    const counts = within(panel.getByRole('list', { name: '贡献构成（次）' }));
+    expect(counts.getByText('协助交接')).toHaveTextContent('协助交接 0 次');
+    expect(panel.queryByText(/尚未提供/)).not.toBeInTheDocument();
+  });
+  it('keeps measured handoff points even when leaderboard activity is unavailable', async () => {
+    mockHost({
+      '/api/leaderboard': { body: { scoring_source: 'proofmesh-points', members: [known] } },
+      '/api/me/points': { body: { member_id: 'octo', breakdown: { handoff: 5 } } },
+    });
+    render(<MemoryRouter><AccountPointsPanel client={new ApiClient(() => '')} memberId="octo"
+      capabilities={['member_points']} /></MemoryRouter>);
+    expect(await screen.findByText('协助交接')).toHaveTextContent('协助交接 5 积分');
+  });
   it('does not reset Retry-After by remounting the same account panel', async () => {
     const {calls} = mockHost({'/api/leaderboard':{ status:429, headers:{'Retry-After':'120'} }});
     const client = new ApiClient(() => '');

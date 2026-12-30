@@ -68,15 +68,12 @@ function PointsContent({
   const score = boardData ? (member ? member.total_score : 0) : legacyFallback ? internal?.score : undefined;
   const share = boardData ? member?.share_pct : legacyFallback ? internal?.share_pct : undefined;
   const rank = boardData ? ranked?.rank : legacyFallback ? internal?.rank : undefined;
-  const breakdown = contributionBreakdown(member, detailData);
   const trend = pointsTimeline(detailData, solved);
   const recentTitle = trend.chronological ? '最近贡献' : '贡献记录（节选）';
   // The current points adapter supplies compatibility zeroes, not measurements.
   const placeholderActivity = boardData?.scoring_source === 'proofmesh-points'
     && member?.active_minutes === 0 && member.self_reported_tokens === 0 && member.assisted_handoffs === 0;
-  const counts = placeholderActivity
-    ? breakdown.counts?.filter((part) => part.source !== 'handoff')
-    : breakdown.counts;
+  const breakdown = contributionBreakdown(member, detailData, !placeholderActivity);
   const quota = leaseProgress(detailData);
   const rateLimit = error instanceof ApiError && error.rateLimited ? error : null;
   const zero = score === 0;
@@ -117,9 +114,9 @@ function PointsContent({
           <section aria-label="贡献来源">
             <h3>贡献来源</h3>
             <ContributionChart parts={breakdown.parts} unit={breakdown.unit} />
-            {counts && <ContributionChart parts={counts} unit="次" />}
+            {breakdown.counts && <ContributionChart parts={breakdown.counts} unit="次" />}
             {placeholderActivity ? (
-              <p className="hint">当前积分服务尚未提供协助交接、活跃时长和自报 Token 的实测数据。</p>
+              <p className="hint">当前积分榜尚未提供协助交接次数、活跃时长和自报 Token 的实测数据。</p>
             ) : member && (
               <p className="hint">
                 活跃 {formatInteger(member.active_minutes)} 分钟 · 自报 Token {formatInteger(member.self_reported_tokens)}
