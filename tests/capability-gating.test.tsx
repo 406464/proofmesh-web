@@ -120,7 +120,7 @@ function baseAuthRoutes(
         imports: ['Mathlib'],
       },
     },
-    'GET /api/tasks/L-cap-230/notes': {
+    'GET /api/tasks/L-cap-230/notes?limit=50': {
       body: {
         notes: [
           {
@@ -348,6 +348,9 @@ describe('Full capability deployment remains 100% intact', () => {
     );
 
     const acc = renderPage('/account', '/account', <AccountPage />);
+    // Wait for the report so a transient button cannot mask an account render failure.
+    expect(await screen.findByRole('region', { name: 'GitHub 账号' })).toBeVisible();
+    expect(await screen.findByText('1 / 4')).toBeVisible();
     expect(await screen.findByRole('button', { name: '刷新节点' })).toBeInTheDocument();
     expect(calls.some((c) => c.path === '/api/me/agents?activity=1')).toBe(true);
     acc.unmount();

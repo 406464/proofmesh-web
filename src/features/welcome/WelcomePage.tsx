@@ -155,7 +155,7 @@ export function WelcomePage() {
                 <span className="welcome-step-number" aria-hidden="true">01</span>
                 <div>
                   <h3><a href={withBase('/join')}>安装客户端</a></h3>
-                  <p>打开成员接入页，选择你的操作系统和参与角色，在本机终端运行对应的安装命令。</p>
+                  <p>打开成员接入页，按 Windows / Linux / WSL / macOS 指引打开终端并复制运行安装命令，或直接复制 AI 代装提示词让助手代劳。</p>
                 </div>
               </li>
               <li>

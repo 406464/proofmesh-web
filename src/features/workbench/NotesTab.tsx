@@ -5,16 +5,18 @@ import { useState, type FormEvent } from 'react';
 import { errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
 import { commands, mcpToolResult } from '@/api/endpoints';
-import type { TaskDetail } from '@/api/types';
+import type { TaskDetail, TaskNote } from '@/api/types';
 import { Badge, Modal, useToast } from '@/components/ui';
 import { MarkdownBody, MarkdownEditor } from '@/components/MarkdownPreview';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
+import { summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
 import {
   NOTE_KIND_OPTIONS,
   formatTimestamp,
+  nodeStatusMeta,
   noteKindMeta,
   stripUntrustedDelimiter,
   type NotesEnvelope,
@@ -25,6 +27,9 @@ export interface NotesTabProps {
   query: QueryResult<NotesEnvelope>;
   onJumpNode: (nodeId: string) => void;
   onNotePosted: () => void;
+  historyRows?: TaskNote[];
+  onToggleHistory: () => void;
+  onLoadMoreHistory?: () => void;
 }
 
 // The note stays mounted across tabs. Only leaving this task discards it.
@@ -48,13 +53,15 @@ function UnsavedNoteGuard() {
   );
 }
 
-export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProps) {
+export function NotesTab({
+  task, query, onJumpNode, onNotePosted, historyRows, onToggleHistory, onLoadMoreHistory,
+}: NotesTabProps) {
   const { client, connected, isPlanner, isAdmin, roles, rolesReady, bootstrap } = useSession();
   const toast = useToast();
 
   const { data, error, loading, refresh } = query;
-  const notes = data?.notes ?? task.recent_notes ?? [];
-  const delimiter = data ? data.untrusted_data_delimiter : task.untrusted_data_delimiter;
+  const notes = historyRows ?? data?.notes ?? task.recent_notes ?? [];
+  const delimiter = historyRows ? undefined : data ? data.untrusted_data_delimiter : task.untrusted_data_delimiter;
   const hasMcp = hasMcpCapability(bootstrap);
   const canPost = connected && rolesReady && !isVerifierOnlyRoles(roles) && hasMcp;
   const canBroadcast = isPlanner || isAdmin;
@@ -62,9 +69,12 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
   const [kind, setKind] = useState('proof_idea');
   const [nodeId, setNodeId] = useState('');
   const [content, setContent] = useState('');
+  const target = nodeId ? task.nodes?.find((node) => node.node_id === nodeId) : undefined;
+  const canUseTemplate = target && Number.isInteger(target.version) && (kind === 'proof_idea' || kind === 'blocker');
   const [editorRevision, setEditorRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
+  const [viewingNote, setViewingNote] = useState<{ note: TaskNote; content: string } | null>(null);
 
   const dirty = Boolean(content || nodeId || kind !== 'proof_idea');
   useUnsavedDraftGuard(dirty);
@@ -106,7 +116,10 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
       {dirty && <UnsavedNoteGuard />}
       <section className="card stack" aria-label="笔记与公告时间线">
         <div className="section-head">
-          <h2>{data ? `时间线（${data.notes.length}）` : '时间线'}</h2>
+          <h2>{data || historyRows?.length ? `时间线（${notes.length}）` : '时间线'}</h2>
+          <button type="button" className="button button-small button-quiet" onClick={onToggleHistory}>
+            {historyRows ? '返回最新记录' : '从最早记录浏览'}
+          </button>
           <button type="button" className="button button-small button-quiet" onClick={refresh} disabled={loading}>
             {loading ? '刷新中…' : '刷新'}
           </button>
@@ -120,17 +133,24 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
             </button>
           </div>
         ) : null}
-        {!data && notes.length > 0 ? <p className="hint">仅显示任务摘要中的近期笔记。</p> : null}
+        {onLoadMoreHistory && !error && (
+          <button type="button" className="button button-small button-quiet" disabled={loading} onClick={onLoadMoreHistory}>
+            继续读取记录
+          </button>
+        )}
+        {!historyRows && !data && notes.length > 0 ? <p className="hint">仅显示任务摘要中的近期笔记。</p> : null}
         {data && notes.length === 0 ? (
           <div className="empty">该任务暂无笔记或规划广播。</div>
         ) : null}
         {notes.length > 0 ? (
-          <ol className="wb-timeline">
+          <ol className="wb-timeline wb-history-scroll-lg" tabIndex={0} aria-label="笔记时间线滚动列表">
             {notes.map((note) => {
               const kindMeta = noteKindMeta(note.kind);
               const isAuthoritative =
                 note.authority === 'authoritative'
                 || (note.authority === 'planner' && note.kind === 'planner_broadcast');
+              const cleanContent = stripUntrustedDelimiter(note.content, delimiter);
+              const preview = summarizeText(cleanContent, 180, 3);
               return (
                 <li key={String(note.note_id)} className="wb-timeline-item">
                   <div className="wb-timeline-head">
@@ -151,7 +171,22 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
                     </div>
                     <time className="hint wb-mono">{formatTimestamp(note.created_at)}</time>
                   </div>
-                  <MarkdownBody source={stripUntrustedDelimiter(note.content, delimiter)} className="wb-note-body" />
+                  {preview.truncated ? (
+                    <div className="stack" data-gap="xs">
+                      <p className="wb-summary-text">{preview.summary}</p>
+                      <div>
+                        <button
+                          type="button"
+                          className="button button-small button-quiet"
+                          onClick={() => setViewingNote({ note, content: cleanContent })}
+                        >
+                          查看详情
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <MarkdownBody source={cleanContent} className="wb-note-body" />
+                  )}
                 </li>
               );
             })}
@@ -178,6 +213,7 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
               </label>
               <select
                 id="wb-note-kind"
+                disabled={busy}
                 className="select"
                 value={kind}
                 onChange={(event) => setKind(event.target.value)}
@@ -196,14 +232,15 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
               </label>
               <select
                 id="wb-note-node"
+                disabled={busy}
                 className="select"
                 value={nodeId}
                 onChange={(event) => setNodeId(event.target.value)}
               >
-                <option value="">整个任务（不绑定特定节点）</option>
+                <option value="">整个任务</option>
                 {(task.nodes ?? []).map((node) => (
                   <option key={node.node_id} value={node.node_id}>
-                    {node.node_id} ({node.status})
+                    {node.node_id}（{nodeStatusMeta(node.status).label}）
                   </option>
                 ))}
               </select>
@@ -213,11 +250,29 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
               <label className="field-label" htmlFor="wb-note-content">
                 内容 *
               </label>
+              {canUseTemplate ? (
+                <button
+                  type="button"
+                  className="button button-small"
+                  disabled={busy || content.length > 0}
+                  onClick={() => {
+                    if (busy || content) return;
+                    setContent([
+                      `目标　${target.node_id} v${target.version}`,
+                      '成果　', '条件　', '证据　', '障碍　', '下一步　',
+                    ].join('\n\n'));
+                    setFormError('');
+                  }}
+                >
+                  填写交接模板
+                </button>
+              ) : null}
               <MarkdownEditor
                 key={editorRevision}
                 idPrefix="wb-note"
                 ariaLabel="笔记 Markdown 编辑"
                 textareaId="wb-note-content"
+                readOnly={busy}
                 rows={5}
                 required
                 invalid={Boolean(formError)}
@@ -242,6 +297,44 @@ export function NotesTab({ task, query, onJumpNode, onNotePosted }: NotesTabProp
           </form>
         )}
       </section>
+
+      <Modal
+        open={Boolean(viewingNote)}
+        onClose={() => setViewingNote(null)}
+        title={viewingNote ? `笔记详情 #${viewingNote.note.note_id}` : '笔记详情'}
+        size="md"
+        footer={
+          <button type="button" className="button button-small button-primary" onClick={() => setViewingNote(null)}>
+            关闭
+          </button>
+        }
+      >
+        {viewingNote ? (
+          <div className="stack" data-gap="sm">
+            <div className="cluster" style={{ gap: 8 }}>
+              <Badge tone={noteKindMeta(viewingNote.note.kind).tone}>
+                {noteKindMeta(viewingNote.note.kind).label}
+              </Badge>
+              <strong>{viewingNote.note.author_member || viewingNote.note.author_role}</strong>
+              <span className="hint wb-mono">{formatTimestamp(viewingNote.note.created_at)}</span>
+              {viewingNote.note.node_id ? (
+                <button
+                  type="button"
+                  className="wb-chip wb-chip-button wb-mono"
+                  onClick={() => {
+                    const targetNode = viewingNote.note.node_id!;
+                    setViewingNote(null);
+                    onJumpNode(targetNode);
+                  }}
+                >
+                  节点 {viewingNote.note.node_id}
+                </button>
+              ) : null}
+            </div>
+            <MarkdownBody source={viewingNote.content} className="wb-note-body" />
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

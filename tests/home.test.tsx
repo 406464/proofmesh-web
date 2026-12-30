@@ -297,7 +297,7 @@ describe.each(['/', '/join'])('installer on %s', (path) => {
       if (path === '/join') {
         const prompt = screen.getByText(/请帮我接入 ProofMesh/).textContent;
         expect(prompt).toContain(`使用安装命令 ${command}。`);
-        await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制开工提示词' })); });
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制AI 代装提示词' })); });
         expect(writeText).toHaveBeenLastCalledWith(prompt);
       }
     }

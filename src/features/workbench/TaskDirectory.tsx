@@ -63,7 +63,11 @@ export function TaskDirectory({
   const status = readStatus(searchParams.get('status'));
   const attentionOnly = searchParams.get('attention') === '1';
 
-  const setFilter = (patch: { q?: string; status?: StatusFilter; attention?: boolean }) => {
+  const leasedOnly = searchParams.get('leased') === '1';
+  const sort = searchParams.get('sort');
+  const order = sort === 'leased-desc' || sort === 'leased-asc' ? sort : 'recent';
+
+  const setFilter = (patch: { q?: string; status?: StatusFilter; attention?: boolean; leased?: boolean; sort?: string }) => {
     const nextQuery = patch.q ?? query;
     const nextStatus = patch.status ?? status;
     const nextAttention = patch.attention ?? attentionOnly;
@@ -74,6 +78,10 @@ export function TaskDirectory({
     else next.set('status', nextStatus);
     if (nextAttention) next.set('attention', '1');
     else next.delete('attention');
+    if (patch.leased ?? leasedOnly) next.set('leased', '1');
+    else next.delete('leased');
+    if (patch.sort === 'recent') next.delete('sort');
+    else if (patch.sort) next.set('sort', patch.sort);
     setSearchParams(next, { replace: true });
   };
 
@@ -102,7 +110,8 @@ export function TaskDirectory({
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return tasks.filter((task) => {
+    const rows = tasks.filter((task) => {
+      if (leasedOnly && (task.leased_nodes ?? 0) <= 0) return false;
       if (attentionOnly && !needsAttention(task)) return false;
       if (status === 'NEEDS_REPLAN') {
         if ((task.needs_replan_nodes ?? 0) <= 0) return false;
@@ -123,18 +132,19 @@ export function TaskDirectory({
         .toLowerCase();
       return hay.includes(needle);
     });
-  }, [tasks, query, status, attentionOnly]);
+    if (order === 'recent') return rows;
+    return rows.sort((a, b) => {
+      const difference = (a.leased_nodes ?? 0) - (b.leased_nodes ?? 0);
+      return (order === 'leased-desc' ? -difference : difference) || a.task_id.localeCompare(b.task_id);
+    });
+  }, [tasks, query, status, attentionOnly, leasedOnly, order]);
 
-  const pager = usePagination(filtered.length, 20);
+  const pager = usePagination(filtered.length, 10);
   const visible = filtered.slice(pager.start, pager.end);
-  const isFiltered = query.trim().length > 0 || status !== 'ALL' || attentionOnly;
+  const isFiltered = query.trim().length > 0 || status !== 'ALL' || attentionOnly || leasedOnly;
 
   const clearFilters = () => {
-    const next = new URLSearchParams(searchParams);
-    next.delete('q');
-    next.delete('status');
-    next.delete('attention');
-    setSearchParams(next, { replace: true });
+    setFilter({ q: '', status: 'ALL', attention: false, leased: false });
     pager.setPage(1);
   };
 
@@ -170,16 +180,35 @@ export function TaskDirectory({
               pager.setPage(1);
             }}
           />
+          <label className="field" style={{ margin: 0 }}>
+            <span className="sr-only">任务排序</span>
+            <select
+              className="select select-small"
+              aria-label="任务排序"
+              value={order}
+              onChange={(event) => {
+                setFilter({ sort: event.target.value });
+                pager.setPage(1);
+              }}
+            >
+              <option value="recent">默认顺序</option>
+              <option value="leased-desc">证明中最多</option>
+              <option value="leased-asc">证明中最少</option>
+            </select>
+          </label>
           <div className="wb-filter-groups">
             <div className="wb-pills" role="group" aria-label="按任务状态筛选">
               {STATUS_PILLS.map((pill) => {
-                if (pill.id !== 'ALL' && statusCounts[pill.id] === 0 && status !== pill.id) return null;
+                const count = statusCounts[pill.id];
                 const active = status === pill.id;
+                const isEmpty = pill.id !== 'ALL' && count === 0 && !active;
                 return (
                   <button
                     key={pill.id}
                     type="button"
                     className="wb-pill"
+                    data-empty={isEmpty ? 'true' : undefined}
+                    title={isEmpty ? `当前暂无「${pill.label}」任务` : undefined}
                     aria-pressed={active}
                     onClick={() => {
                       setFilter({ status: pill.id });
@@ -187,7 +216,7 @@ export function TaskDirectory({
                     }}
                   >
                     <span>{pill.label}</span>
-                    <span className="wb-pill-count">{formatInteger(statusCounts[pill.id])}</span>
+                    <span className="wb-pill-count">{formatInteger(count)}</span>
                   </button>
                 );
               })}
@@ -195,6 +224,8 @@ export function TaskDirectory({
             <button
               type="button"
               className="wb-pill wb-pill-attention"
+              data-empty={attentionCount === 0 && !attentionOnly ? 'true' : undefined}
+              title={attentionCount === 0 ? '当前暂无需要关注的任务（待重规划、待审提案或已暂停）' : undefined}
               aria-pressed={attentionOnly}
               onClick={() => {
                 setFilter({ attention: !attentionOnly });
@@ -205,6 +236,17 @@ export function TaskDirectory({
               <span className="wb-pill-count">{formatInteger(attentionCount)}</span>
             </button>
           </div>
+          <label className="cluster" style={{ gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={leasedOnly}
+              onChange={(event) => {
+                setFilter({ leased: event.target.checked });
+                pager.setPage(1);
+              }}
+            />
+            仅显示证明中的任务
+          </label>
         </div>
       </section>
 
@@ -258,6 +300,7 @@ export function TaskDirectory({
               const pausedCount = task.paused_count ?? 0;
               const openCount = task.open_nodes ?? 0;
               const leasedCount = task.leased_nodes ?? 0;
+              const verifyingCount = typeof task.verifying_nodes === 'number' ? task.verifying_nodes : 0;
               const replanCount = task.needs_replan_nodes ?? 0;
               const pendingProposals = task.pending_replan_proposals ?? 0;
               const dispatchOff = task.dispatch_enabled === false || task.dispatch_enabled === 0;
@@ -307,6 +350,7 @@ export function TaskDirectory({
                     <div className="wb-task-metrics">
                       <span>待认领 {formatInteger(openCount)}</span>
                       <span>证明中 {formatInteger(leasedCount)}</span>
+                      {verifyingCount > 0 ? <span>核验中 {formatInteger(verifyingCount)}</span> : null}
                       {replanCount > 0 ? <span className="wb-metric-warn">待重规划 {formatInteger(replanCount)}</span> : null}
                       {pendingProposals > 0 ? <span className="wb-metric-warn">待审提案 {formatInteger(pendingProposals)}</span> : null}
                       {pausedCount > 0 ? <span className="wb-metric-warn">暂停 {formatInteger(pausedCount)}</span> : null}
@@ -329,7 +373,7 @@ export function TaskDirectory({
               );
             })}
           </ul>
-          {filtered.length > pager.pageSize ? (
+          {filtered.length > 0 ? (
             <Pager
               page={pager.page}
               pageCount={pager.pageCount}
