@@ -70,6 +70,13 @@ function PointsContent({
   const rank = boardData ? ranked?.rank : legacyFallback ? internal?.rank : undefined;
   const breakdown = contributionBreakdown(member, detailData);
   const trend = pointsTimeline(detailData, solved);
+  const recentTitle = trend.chronological ? '最近贡献' : '贡献记录（节选）';
+  // The current points adapter supplies compatibility zeroes, not measurements.
+  const placeholderActivity = boardData?.scoring_source === 'proofmesh-points'
+    && member?.active_minutes === 0 && member.self_reported_tokens === 0 && member.assisted_handoffs === 0;
+  const counts = placeholderActivity
+    ? breakdown.counts?.filter((part) => part.source !== 'handoff')
+    : breakdown.counts;
   const quota = leaseProgress(detailData);
   const rateLimit = error instanceof ApiError && error.rateLimited ? error : null;
   const zero = score === 0;
@@ -110,8 +117,10 @@ function PointsContent({
           <section aria-label="贡献来源">
             <h3>贡献来源</h3>
             <ContributionChart parts={breakdown.parts} unit={breakdown.unit} />
-            {breakdown.counts && <ContributionChart parts={breakdown.counts} unit="次" />}
-            {member && (
+            {counts && <ContributionChart parts={counts} unit="次" />}
+            {placeholderActivity ? (
+              <p className="hint">当前积分服务尚未提供协助交接、活跃时长和自报 Token 的实测数据。</p>
+            ) : member && (
               <p className="hint">
                 活跃 {formatInteger(member.active_minutes)} 分钟 · 自报 Token {formatInteger(member.self_reported_tokens)}
               </p>
@@ -124,8 +133,11 @@ function PointsContent({
           </section>
         </div>
       )}
-      <section aria-label="最近贡献">
-        <h3>最近贡献</h3>
+      <section aria-label={recentTitle}>
+        <h3>{recentTitle}</h3>
+        {trend.recent.length > 0 && !trend.chronological && (
+          <p className="hint">部分记录缺少时间，无法确定先后顺序。这里只展示接口返回的部分记录。</p>
+        )}
         {trend.recent.length > 0 ? (
           <ul className="account-points-events">
             {trend.recent.map((entry, index) => (
@@ -139,7 +151,7 @@ function PointsContent({
               </li>
             ))}
           </ul>
-        ) : <p className="hint">暂无最近贡献明细。</p>}
+        ) : <p className="hint">暂无贡献明细。</p>}
       </section>
       {quota && (
         <section aria-label="并发租约积分权益">

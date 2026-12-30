@@ -49,16 +49,32 @@ export interface PointsSnapshot {
   details: AccountPointsDetails | null;
 }
 
+// Keep only the cooldown, never an account payload. The same client can return
+// to /account before Retry-After expires after a route change.
+const pointsCooldowns = new WeakMap<ApiClient, Map<string, ApiError>>();
+
 export function createPointsReader(client: ApiClient, memberId: string, hasDetail: boolean) {
+  const deadlines = pointsCooldowns.get(client) ?? new Map<string, ApiError>();
+  pointsCooldowns.set(client, deadlines);
+  const key = memberId.toLowerCase();
   const retry = { error: null as ApiError | null };
   const recordLimit = (error: ApiError) => {
+    if (error.retryAfterAt && error.retryAfterAt > (deadlines.get(key)?.retryAfterAt ?? Date.now())) {
+      deadlines.set(key, new ApiError('HTTP 429', {
+        path: error.path, status: 429, retryAfterAt: error.retryAfterAt, retryAfterSeconds: error.retryAfterSeconds,
+      }));
+    }
     if (retry.error === null || (error.retryAfterAt ?? 0) > (retry.error.retryAfterAt ?? 0)) {
       retry.error = error;
     }
   };
 
   return async (signal: AbortSignal): Promise<PointsSnapshot> => {
-    if (retry.error && (retry.error.retryAfterAt ?? 0) > Date.now()) throw retry.error;
+    for (const [member, error] of deadlines) {
+      if ((error.retryAfterAt ?? 0) <= Date.now()) deadlines.delete(member);
+    }
+    const blocked = deadlines.get(key);
+    if (blocked) throw blocked;
     retry.error = null;
     // A denied read drops the snapshot immediately. The sibling can still report its retry deadline.
     const [board, details] = await Promise.all([
@@ -136,6 +152,7 @@ export function pointsTimeline(details: AccountPointsDetails | null, solved: Wor
   }
 
   return {
+    chronological: recent.length > 0 && recent.every((entry) => dayUtc(entry.at) !== null),
     days: Array.from(buckets, ([day, score]) => ({ day, score })).sort((a, b) => a.day.localeCompare(b.day)).slice(-14),
     unit: serverDays.length || entries.length ? '入账积分' : '已解决节点数',
     recent: recent.sort((a, b) => (dayUtc(b.at) ? b.at! : 0) - (dayUtc(a.at) ? a.at! : 0)).slice(0, 8),
