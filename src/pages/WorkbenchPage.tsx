@@ -7,7 +7,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { hasMcpCapability, hasVerifierPool } from '@/api/config';
+import { hasMcpCapability, hasPlannerFlow, hasVerifierPool } from '@/api/config';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult, NOTE_PAGE_SIZE, reads } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskListItem, TaskNote } from '@/api/types';
@@ -105,7 +105,14 @@ export function WorkbenchPage() {
     session.bootstrapReady && session.canOpenWorkbench && session.rolesReady && !verifierOnly;
   const canVerifyDraft = showDraft && hasMcp && session.connected && session.rolesReady && !verifierOnly;
 
-  const [createOpen, setCreateOpen] = useState(false);
+  // A health poll may suspend creation for the same member. Keep their
+  // unsent draft mounted, but never transfer it to a different session.
+  const createIdentity = JSON.stringify([session.authEpoch, session.memberId]);
+  const [createOwner, setCreateOwner] = useState<string | null>(null);
+  useEffect(() => {
+    setCreateOwner(owner => owner === createIdentity ? owner : null);
+  }, [createIdentity]);
+  const [guideKey, setGuideKey] = useState<string | null>(null);
   const editorKey = JSON.stringify([taskId, session.memberId, session.authEpoch]);
   const [visitedTabs, setVisitedTabs] = useState<Set<WorkbenchTabId>>(() => new Set());
   const selectTab = useCallback((tab: WorkbenchTabId, replace = false) => {
@@ -120,6 +127,7 @@ export function WorkbenchPage() {
   const activeTab = hiddenTab ? 'tree' : selectedTab;
   useEffect(() => {
     setVisitedTabs(new Set());
+    setGuideKey((key) => key === editorKey ? key : null);
   }, [editorKey]);
 
   useEffect(() => {
@@ -338,7 +346,7 @@ export function WorkbenchPage() {
           error={tasksQuery.error}
           canCreate={canCreateTask}
           onRefresh={tasksQuery.refresh}
-          onOpenCreate={() => setCreateOpen(true)}
+          onOpenCreate={() => setCreateOwner(createIdentity)}
         />
       ) : (
         <div className="stack">
@@ -391,7 +399,7 @@ export function WorkbenchPage() {
                 <button
                   type="button"
                   className="button button-small button-primary"
-                  onClick={() => setCreateOpen(true)}
+                  onClick={() => setCreateOwner(createIdentity)}
                 >
                   创建任务
                 </button>
@@ -399,6 +407,9 @@ export function WorkbenchPage() {
             </div>
           </div>
 
+          {guideKey === editorKey && canCreateTask && hasPlannerFlow(session.bootstrap) && (
+            <FirstSplitGuide taskId={taskId} onDismiss={() => setGuideKey(null)} />
+          )}
           {taskQuery.error && task ? (
             <p className="notice" role="alert">
               任务刷新失败，仍显示最近成功的数据：{errorMessage(taskQuery.error)}
@@ -525,14 +536,30 @@ export function WorkbenchPage() {
       )}
 
       <CreateTaskModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        key={createIdentity}
+        open={createOwner === createIdentity}
+        onClose={() => setCreateOwner(null)}
         onCreated={(created) => {
+          setGuideKey(JSON.stringify([created.task_id, session.memberId, session.authEpoch]));
           tasksQuery.refresh();
           openTask(created.task_id);
         }}
       />
     </div>
+  );
+}
+
+function FirstSplitGuide({ taskId, onDismiss }: { taskId: string; onDismiss: () => void }) {
+  const prompt = `请通过 proofmesh-planner 调用 inspect_task 读取任务 ${JSON.stringify(taskId)} 的根命题和依赖。先判断能否直接证明。需要协作时，提出首轮拆题方案，说明各引理的用途和依赖，等我确认后再调用 decompose_node。`;
+  return (
+    <section className="card stack wb-first-split" aria-label="首轮拆题引导">
+      <div className="cluster">
+        <strong>让已连接 proofmesh-planner 的 AI 助手规划首轮拆题</strong>
+        <CopyButton text={prompt} label="首轮拆题提示词" />
+        <button type="button" className="button button-small button-quiet" onClick={onDismiss}>收起引导</button>
+      </div>
+      <p className="hint">{prompt}</p>
+    </section>
   );
 }
 
