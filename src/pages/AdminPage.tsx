@@ -26,7 +26,7 @@ import { DraftCounter } from '@/features/admin/configDrafts';
 import type { ConfigTabProps } from '@/features/admin/ConfigTab';
 import '@/styles/admin.css';
 
-export type AdminTabId = 'overview' | 'access' | 'config' | 'verifiers' | 'github' | 'goldbach' | 'attribution';
+export type AdminTabId = 'overview' | 'access' | 'config' | 'verifiers' | 'github' | 'goldbach' | 'attribution' | 'models';
 
 /* Administrative panels are intentionally split by tab: opening the console
  * should not download/parse every operator surface up front. */
@@ -36,6 +36,7 @@ const loadConfigTab = () => import('@/features/admin/ConfigTab');
 const loadVerifiersTab = () => import('@/features/admin/VerifiersTab');
 const loadGithubTab = () => import('@/features/admin/GithubTab');
 const loadGoldbachTab = () => import('@/features/admin/GoldbachTab');
+const loadModelTiersTab = () => import('@/features/admin/ModelTiersTab');
 const loadAttributionTab = () => import('@/features/admin/AttributionTab');
 
 const OverviewTab = lazy(() => loadOverviewTab().then((module) => ({ default: module.OverviewTab })));
@@ -44,6 +45,7 @@ const ConfigTab = lazy(() => loadConfigTab().then((module) => ({ default: module
 const VerifiersTab = lazy(() => loadVerifiersTab().then((module) => ({ default: module.VerifiersTab })));
 const GithubTab = lazy(() => loadGithubTab().then((module) => ({ default: module.GithubTab })));
 const GoldbachTab = lazy(() => loadGoldbachTab().then((module) => ({ default: module.GoldbachTab })));
+const ModelTiersTab = lazy(() => loadModelTiersTab().then((module) => ({ default: module.ModelTiersTab })));
 const AttributionTab = lazy(() => loadAttributionTab().then((module) => ({ default: module.AttributionTab })));
 
 const ADMIN_TAB_PREFETCH: Record<AdminTabId, () => Promise<unknown>> = {
@@ -53,6 +55,7 @@ const ADMIN_TAB_PREFETCH: Record<AdminTabId, () => Promise<unknown>> = {
   verifiers: loadVerifiersTab,
   github: loadGithubTab,
   goldbach: loadGoldbachTab,
+  models: loadModelTiersTab,
   attribution: loadAttributionTab,
 };
 
@@ -60,7 +63,7 @@ function prefetchAdminTab(tab: AdminTabId): void {
   void ADMIN_TAB_PREFETCH[tab]().catch(() => undefined);
 }
 
-const VALID_TABS: readonly AdminTabId[] = ['overview', 'access', 'config', 'verifiers', 'github', 'goldbach', 'attribution'];
+const VALID_TABS: readonly AdminTabId[] = ['overview', 'access', 'config', 'verifiers', 'github', 'goldbach', 'attribution', 'models'];
 
 function parseTab(raw: string | null): AdminTabId {
   return VALID_TABS.includes(raw as AdminTabId) ? (raw as AdminTabId) : 'overview';
@@ -206,6 +209,7 @@ export function AdminPage() {
     { id: 'github', label: 'GitHub 团队' },
     ...(showGoldbach ? [{ id: 'goldbach' as const, label: 'Goldbach 同步' }] : []),
     { id: 'attribution', label: '归属更正' },
+    { id: 'models', label: '模型目录' },
   ];
 
   return (
@@ -321,6 +325,8 @@ export function AdminPage() {
                   overviewError={overviewQuery.error}
                   onRefreshOverview={overviewQuery.refresh}
                 />
+              ) : activeTab === 'models' ? (
+                <ModelTiersTab key={authEpoch} />
               ) : activeTab === 'goldbach' && showGoldbach ? (
                 <GoldbachTab overview={overview} onRefreshOverview={overviewQuery.refresh} />
               ) : activeTab === 'attribution' ? (
