@@ -1,4 +1,4 @@
-﻿import type { ApiClient } from '@/api/client';
+import type { ApiClient } from '@/api/client';
 import { ApiError } from '@/api/client';
 import { paths, reads } from '@/api/endpoints';
 import type { AccountPointsDetails, CreditMember, Leaderboard, PointSource, WorkNodeRef } from '@/api/types';
@@ -74,8 +74,11 @@ function matchesMember(value: unknown, memberId: string) {
   return typeof value === 'string' && value.toLowerCase() === memberId.toLowerCase();
 }
 
-export function findRankedMember(board: Leaderboard | null, memberId: string | null | undefined) {
-  if (!board || !memberId) return null;
+export function findRankedMember(
+  board: { members: CreditMember[] } | null | undefined,
+  memberId: string | null | undefined,
+) {
+  if (!board || !Array.isArray(board.members) || !memberId) return null;
   const index = board.members.findIndex((entry) => matchesMember(entry?.member, memberId));
   return index < 0 ? null : { member: board.members[index], rank: index + 1 };
 }

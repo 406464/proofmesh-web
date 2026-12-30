@@ -14,6 +14,14 @@ export function formatInteger(value: number | null | undefined): string {
   return isNumber(value) ? Math.round(value).toLocaleString('zh-CN') : NOT_REPORTED;
 }
 
+/** Formats integer scores without decimals and dynamic-pool fractional scores up to 2 decimals (e.g. 0.27 → "0.27"). */
+export function formatBoardScore(value: number | null | undefined): string {
+  if (!isNumber(value)) return NOT_REPORTED;
+  const rounded = Number(value.toFixed(2));
+  if (Number.isInteger(rounded)) return rounded.toLocaleString('zh-CN');
+  return rounded.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+
 /** 12,345 → "1.2 万", 259,053,267 → "2.59 亿". */
 export function formatCompact(value: number | null | undefined): string {
   if (!isNumber(value)) return NOT_REPORTED;

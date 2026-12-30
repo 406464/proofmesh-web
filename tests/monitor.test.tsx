@@ -1789,6 +1789,110 @@ describe('monitor leaderboard tab', () => {
     fireEvent.click(onlyOnline);
     expect(memberRows(card)).toHaveLength(3);
   });
+
+  it('switches between S1 dynamic season leaderboard and historical all-time leaderboard with fractional scores', async () => {
+    mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 120,
+              tasks_merged: 45,
+              scoring_formula: 'Dynamic Pool & Incentive Engine (3h Price-Locked)',
+              members: [
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 15.36,
+                  share_pct: 98.3,
+                  verified_leaves: 2,
+                  accepted_decompositions: 1,
+                  assisted_handoffs: 5,
+                  research_events: 1,
+                  active_minutes: 145,
+                  verify_calls: 31,
+                  research_self_reported_tokens: 400,
+                  self_reported_tokens: 15000,
+                },
+                {
+                  member: 'qiudaozhe',
+                  online: false,
+                  total_score: 0.27,
+                  share_pct: 1.7,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 30,
+                  verify_calls: 4,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 2000,
+                },
+              ],
+              historical_leaderboard: {
+                scoring_source: 'legacy',
+                scoring_formula: 'legacy impact formula',
+                members: [
+                  {
+                    member: 'grace',
+                    online: true,
+                    total_score: 420,
+                    share_pct: 80,
+                    verified_leaves: 60,
+                    accepted_decompositions: 12,
+                    assisted_handoffs: 8,
+                    research_events: 2,
+                    active_minutes: 512,
+                    verify_calls: 95,
+                    research_self_reported_tokens: 1500,
+                    self_reported_tokens: 60000,
+                  },
+                  {
+                    member: 'ada',
+                    online: true,
+                    total_score: 105,
+                    share_pct: 20,
+                    verified_leaves: 18,
+                    accepted_decompositions: 4,
+                    assisted_handoffs: 5,
+                    research_events: 1,
+                    active_minutes: 145,
+                    verify_calls: 31,
+                    research_self_reported_tokens: 400,
+                    self_reported_tokens: 15000,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    // Fractional dynamic scores (0.27, 15.36) are rendered accurately instead of rounding to 0
+    expect(within(card).getByText('15.36')).toBeInTheDocument();
+    expect(within(card).getByText('0.27')).toBeInTheDocument();
+    expect(within(card).queryByText('grace')).toBeNull();
+    expect(within(card).getByText('Dynamic Pool & Incentive Engine (3h Price-Locked)')).toBeInTheDocument();
+
+    const switcher = within(card).getByRole('group', { name: '排行榜口径' });
+    const seasonBtn = within(switcher).getByRole('button', { name: /S1 动态积分榜/ });
+    const histBtn = within(switcher).getByRole('button', { name: /历史总贡献榜/ });
+    expect(seasonBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(histBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(histBtn);
+    expect(histBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(seasonBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(within(card).getByText('grace')).toBeInTheDocument();
+    expect(within(card).getByText('420')).toBeInTheDocument();
+    expect(within(card).getByText('legacy impact formula')).toBeInTheDocument();
+  });
 });
 
 describe('monitor helpers', () => {
