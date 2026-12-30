@@ -4,7 +4,7 @@
  * v2 avocado minimalist aesthetic with shared UI primitives.
  */
 
-import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { hasMcpCapability, hasPlannerFlow, hasVerifierPool } from '@/api/config';
@@ -25,7 +25,6 @@ import { TaskContext } from '@/features/workbench/TaskContext';
 import { TaskDirectory } from '@/features/workbench/TaskDirectory';
 import { useWorkbenchReads } from '@/features/workbench/useWorkbenchReads';
 import {
-  LARGE_SELECT_THRESHOLD,
   canManageTask,
   capSelectOptions,
   taskNodeCounts,
@@ -33,6 +32,7 @@ import {
   taskStatusMeta,
   stripUntrustedDelimiter,
   unwrapNotesEnvelope,
+  useCappedSelectFilter,
 } from '@/features/workbench/utils';
 import '@/styles/workbench.css';
 
@@ -144,17 +144,21 @@ export function WorkbenchPage() {
     showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
   } = useWorkbenchReads(taskId, canLoadWorkbench, needsNodes);
   const tasks: TaskListItem[] = tasksQuery.data ?? [];
-  const [switcherFilter, setSwitcherFilter] = useState('');
-  const deferredSwitcherFilter = useDeferredValue(switcherFilter);
+  const {
+    isLarge: isLargeSwitcher,
+    filter: switcherFilter,
+    setFilter: setSwitcherFilter,
+    effectiveQuery: effectiveSwitcherQuery,
+  } = useCappedSelectFilter(switcherChoices.length);
   const cappedSwitcher = useMemo(
     () =>
       capSelectOptions(switcherChoices, {
-        query: deferredSwitcherFilter,
+        query: effectiveSwitcherQuery,
         selectedKey: taskId,
         keyOf: (item) => item.task_id,
         textOf: (item) => `${item.module_name} ${item.task_id}`,
       }),
-    [switcherChoices, deferredSwitcherFilter, taskId],
+    [switcherChoices, effectiveSwitcherQuery, taskId],
   );
   const task = taskQuery.data?.task_id === taskId ? taskQuery.data : null;
   // Anchor the Host clock when the task arrives, even if the draft tab opens much later.
@@ -379,7 +383,7 @@ export function WorkbenchPage() {
                 <span className="hint" role="status">正在读取目录…</span>
               ) : switcherChoices.length > 0 ? (
                 <div className="cluster" style={{ gap: 6 }}>
-                  {switcherChoices.length > LARGE_SELECT_THRESHOLD ? (
+                  {isLargeSwitcher ? (
                     <input
                       type="search"
                       className="input select-small"

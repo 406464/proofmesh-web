@@ -1,7 +1,7 @@
 /* Sub-tab 3: Task notes & planner broadcasts timeline + composer. */
 
 import { useBeforeUnload, useBlocker } from 'react-router-dom';
-import { useDeferredValue, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
 import { commands, mcpToolResult } from '@/api/endpoints';
@@ -14,13 +14,13 @@ import type { QueryResult } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
 import {
-  LARGE_SELECT_THRESHOLD,
   NOTE_KIND_OPTIONS,
   capSelectOptions,
   formatTimestamp,
   nodeStatusMeta,
   noteKindMeta,
   stripUntrustedDelimiter,
+  useCappedSelectFilter,
   type NotesEnvelope,
 } from './utils';
 
@@ -70,19 +70,23 @@ export function NotesTab({
 
   const [kind, setKind] = useState('proof_idea');
   const [nodeId, setNodeId] = useState('');
-  const [nodeFilter, setNodeFilter] = useState('');
-  const deferredNodeFilter = useDeferredValue(nodeFilter);
   const [content, setContent] = useState('');
   const allNodes = task.nodes ?? [];
+  const {
+    isLarge: isLargeNodeList,
+    filter: nodeFilter,
+    setFilter: setNodeFilter,
+    effectiveQuery: effectiveNodeFilter,
+  } = useCappedSelectFilter(allNodes.length);
   const cappedNodes = useMemo(
     () =>
       capSelectOptions(allNodes, {
-        query: deferredNodeFilter,
+        query: effectiveNodeFilter,
         selectedKey: nodeId,
         keyOf: (node) => node.node_id,
         textOf: (node) => `${node.node_id} ${node.status}`,
       }),
-    [allNodes, deferredNodeFilter, nodeId],
+    [allNodes, effectiveNodeFilter, nodeId],
   );
   const target = nodeId ? task.nodes?.find((node) => node.node_id === nodeId) : undefined;
   const canUseTemplate = target && Number.isInteger(target.version) && (kind === 'proof_idea' || kind === 'blocker');
@@ -245,7 +249,7 @@ export function NotesTab({
               <label className="field-label" htmlFor="wb-note-node">
                 关联节点（可选）
               </label>
-              {allNodes.length > LARGE_SELECT_THRESHOLD ? (
+              {isLargeNodeList ? (
                 <input
                   type="search"
                   className="input wb-mono-input"

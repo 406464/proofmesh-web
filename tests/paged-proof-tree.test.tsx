@@ -52,7 +52,11 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function open(extra: Record<string, Route> = {}, search = '') {
+function open(
+  extra: Record<string, Route> = {},
+  search = '',
+  initialEntry = `/workbench/${taskId}${search}`,
+) {
   writeStoredToken('synthetic');
   const { calls } = mockHost({
     '/api/web/bootstrap': { body: { github_enabled: false, task_tree_pages: true } },
@@ -68,7 +72,7 @@ function open(extra: Record<string, Route> = {}, search = '') {
         <ToastProvider><ConfirmProvider><WorkbenchPage /></ConfirmProvider></ToastProvider>
       </SessionProvider>
     ),
-  }], { initialEntries: [`/workbench/${taskId}${search}`] });
+  }], { initialEntries: [initialEntry] });
   render(<RouterProvider router={router} />);
   return {
     router,
@@ -1223,5 +1227,227 @@ describe('STAGED first-proof siblings on the workbench route', () => {
     await waitFor(() =>
       expect(Array.from(switcherSelect.options).some((opt) => opt.value === 'T-bulk-419')).toBe(true),
     );
+  });
+
+  it('verifies draft node detail task_id + node_id + version, refreshes stale editor index, and surfaces detail read errors with retry', async () => {
+    let editorVersion = 1;
+    let failLeafDetail = true;
+    const leaseExpiry = Math.floor(Date.now() / 1000) + 3600;
+    const { taskReads } = open(
+      {
+        '/api/web/bootstrap': {
+          body: {
+            github_enabled: false,
+            remote_verifier: true,
+            capabilities: ['tasks', 'mcp'],
+            task_tree_pages: true,
+            task_editor_index: true,
+            task_switcher: true,
+          },
+        },
+        [`${tree}?view=editor`]: () => {
+          const currentVersion = editorVersion;
+          // Advance the server index right after the initial v1 read so the automatic refresh resolves v2.
+          editorVersion = 2;
+          return {
+            body: {
+              task_id: taskId,
+              server_time: Math.floor(Date.now() / 1000),
+              nodes: [
+                {
+                  node_id: 'node_0',
+                  version: currentVersion,
+                  status: 'LEASED',
+                  claimed_by: 'Member:cli',
+                  draft_lease_matches: true,
+                  lease_epoch: currentVersion === 1 ? 3 : 4,
+                  lease_expires_at: leaseExpiry,
+                },
+                {
+                  node_id: 'node_err',
+                  version: 1,
+                  status: 'OPEN',
+                },
+              ],
+            },
+          };
+        },
+        [`${nodes}/node_0`]: () => ({
+          body: {
+            task_id: taskId,
+            node_id: 'node_0',
+            version: 2,
+            status: 'LEASED',
+            statement: 'theorem node_0_v2_statement : 2 + 2 = 4',
+            depends_on: [],
+            imports: [],
+          },
+        }),
+        [`${nodes}/node_err`]: () => {
+          if (failLeafDetail) {
+            return { status: 502, body: { error: 'node detail upstream timeout' } };
+          }
+          return {
+            body: {
+              task_id: taskId,
+              node_id: 'node_err',
+              version: 1,
+              status: 'OPEN',
+              statement: 'theorem node_err_recovered : True',
+              depends_on: [],
+              imports: [],
+            },
+          };
+        },
+      },
+      '?tab=draft',
+    );
+
+    // Initial v1 editor index detects v2 detail mismatch, triggers view=editor refresh, and then displays v2 cleanly.
+    expect(await screen.findByText(/node_0_v2_statement/)).toBeVisible();
+    expect(taskReads().filter((p) => p === `${tree}?view=editor`).length).toBeGreaterThanOrEqual(2);
+
+    // Selecting node_err when detail read fails must show an explicit alert and retry button (never silently empty).
+    fireEvent.change(screen.getByLabelText('目标节点 *'), { target: { value: 'node_err' } });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('读取目标节点冻结命题失败');
+    expect(alert).toHaveTextContent('node detail upstream timeout');
+
+    failLeafDetail = false;
+    fireEvent.click(within(alert).getByRole('button', { name: '重试读取命题' }));
+    expect(await screen.findByText(/node_err_recovered/)).toBeVisible();
+  });
+
+  it('clears leftover select filters when a >300 node/task list shrinks back to <=300 after refresh', async () => {
+    let shrink = false;
+    open(
+      {
+        '/api/web/bootstrap': {
+          body: {
+            github_enabled: false,
+            remote_verifier: true,
+            capabilities: ['tasks', 'mcp'],
+            task_tree_pages: true,
+            task_editor_index: true,
+            task_switcher: true,
+          },
+        },
+        [`${tree}?view=editor`]: () => ({
+          body: {
+            task_id: taskId,
+            server_time: Math.floor(Date.now() / 1000),
+            nodes: Array.from({ length: shrink ? 12 : 340 }, (_, i) => ({
+              node_id: i === 0 ? 'keep_only_target' : `small_node_${i}`,
+              version: 1,
+              status: 'OPEN',
+            })),
+          },
+        }),
+        '/api/tasks?view=switcher': () => ({
+          body: Array.from({ length: shrink ? 8 : 320 }, (_, i) => ({
+            task_id: i === 0 ? taskId : `T-shrink-${i}`,
+            module_name: i === 1 ? 'Conjectures.OnlyMatch' : `Conjectures.Other.${i}`,
+          })),
+        }),
+        [`${nodes}/keep_only_target`]: {
+          body: {
+            task_id: taskId,
+            node_id: 'keep_only_target',
+            version: 1,
+            status: 'OPEN',
+            statement: 'theorem keep_only_goal : True',
+            depends_on: [],
+            imports: [],
+          },
+        },
+      },
+      '?tab=draft',
+    );
+
+    expect(await screen.findByText(/keep_only_goal/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('筛选目标节点'), { target: { value: 'keep_only_target' } });
+    const draftSelect = screen.getByLabelText('目标节点 *') as HTMLSelectElement;
+    await waitFor(() => expect(draftSelect.options.length).toBe(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '快速切换任务' }));
+    const switcherSelect = (await screen.findByRole('combobox', { name: '快速切换任务' })) as HTMLSelectElement;
+    fireEvent.change(screen.getByLabelText('筛选切换任务'), { target: { value: 'OnlyMatch' } });
+    await waitFor(() => expect(switcherSelect.options.length).toBe(2));
+
+    // Shrink both lists below 300 and refresh: filter inputs disappear AND all items become selectable again.
+    shrink = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('筛选目标节点')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('筛选切换任务')).not.toBeInTheDocument();
+      expect((screen.getByLabelText('目标节点 *') as HTMLSelectElement).options.length).toBe(12);
+      expect((screen.getByRole('combobox', { name: '快速切换任务' }) as HTMLSelectElement).options.length).toBe(8);
+    });
+  });
+
+  it('reuses directory cache on first switcher open and fetches lightweight /api/tasks?view=switcher on explicit refresh', async () => {
+    let remoteUpdated = false;
+    const { taskReads } = open(
+      {
+        '/api/web/bootstrap': {
+          body: {
+            github_enabled: false,
+            remote_verifier: true,
+            capabilities: ['tasks', 'mcp'],
+            task_tree_pages: true,
+            task_editor_index: true,
+            task_switcher: true,
+          },
+        },
+        '/api/tasks': {
+          body: [
+            head,
+            { ...head, task_id: 'T-peer-1', module_name: 'Conjectures.Peer.Initial' },
+          ],
+        },
+        '/api/tasks?view=switcher': () => ({
+          body: remoteUpdated
+            ? [
+                { task_id: taskId, module_name: head.module_name },
+                { task_id: 'T-peer-1', module_name: 'Conjectures.Peer.Renamed' },
+                { task_id: 'T-peer-2', module_name: 'Conjectures.Peer.NewlyCreated' },
+              ]
+            : [
+                { task_id: taskId, module_name: head.module_name },
+                { task_id: 'T-peer-1', module_name: 'Conjectures.Peer.Initial' },
+              ],
+        }),
+      },
+      '',
+      '/workbench',
+    );
+
+    // 1. Directory loads full /api/tasks once, then user enters task detail.
+    const taskLink = await screen.findByRole('link', { name: head.module_name });
+    expect(taskReads().filter((p) => p === '/api/tasks').length).toBe(1);
+    fireEvent.click(taskLink);
+    await screen.findByRole('heading', { level: 1, name: head.module_name });
+
+    // 2. First open of quick switcher reuses cached directory with 0 extra network requests.
+    fireEvent.click(screen.getByRole('button', { name: '快速切换任务' }));
+    const switcherSelect = (await screen.findByRole('combobox', { name: '快速切换任务' })) as HTMLSelectElement;
+    expect(Array.from(switcherSelect.options).map((o) => o.textContent)).toContain(
+      'Conjectures.Peer.Initial · T-peer-1',
+    );
+    expect(taskReads()).not.toContain('/api/tasks?view=switcher');
+    expect(taskReads().filter((p) => p === '/api/tasks').length).toBe(1);
+
+    // 3. Another member renames T-peer-1 and creates T-peer-2; clicking refresh fetches lightweight view=switcher only.
+    remoteUpdated = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await waitFor(() => {
+      const texts = Array.from(
+        (screen.getByRole('combobox', { name: '快速切换任务' }) as HTMLSelectElement).options,
+      ).map((o) => o.textContent);
+      expect(texts).toContain('Conjectures.Peer.Renamed · T-peer-1');
+      expect(texts).toContain('Conjectures.Peer.NewlyCreated · T-peer-2');
+    });
+    expect(taskReads().filter((p) => p === '/api/tasks?view=switcher').length).toBe(1);
+    expect(taskReads().filter((p) => p === '/api/tasks').length).toBe(1);
   });
 });

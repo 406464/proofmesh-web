@@ -16,19 +16,37 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
   const lightSwitcher = Boolean(taskId) && paged && bootstrap.task_switcher === true;
   const scope = enabled && taskId ? JSON.stringify([taskId, authEpoch, memberId, paged]) : null;
   const [switcher, setSwitcher] = useState<string | null>(null);
+  const [switcherRefreshAt, setSwitcherRefreshAt] = useState(0);
   const showDirectory = !paged || !taskId || switcher === scope;
   const tasksQuery = useQuery({
     key: enabled ? `wb-tasks:${authEpoch}` : null,
     enabled: !taskId || (!lightSwitcher && showDirectory),
     fetcher: (signal) => reads.tasks(client, signal),
   });
+  const needsLightSwitcher = !tasksQuery.data || switcherRefreshAt > tasksQuery.updatedAt;
   const switcherOnlyQuery = useQuery({
     key: enabled && lightSwitcher ? `wb-switcher:${authEpoch}` : null,
-    enabled: showDirectory && lightSwitcher && !tasksQuery.data,
+    enabled: showDirectory && lightSwitcher && needsLightSwitcher,
     fetcher: (signal) => reads.taskSwitcher(client, signal),
   });
-  const switcherQuery = tasksQuery.data ? tasksQuery : (lightSwitcher ? switcherOnlyQuery : tasksQuery);
-  const switcherChoices: TaskSwitcherChoice[] = tasksQuery.data ?? switcherOnlyQuery.data ?? [];
+  const refreshSwitcher = useCallback(() => {
+    if (lightSwitcher) {
+      setSwitcherRefreshAt(Math.max(performance.now(), tasksQuery.updatedAt + 1));
+      switcherOnlyQuery.refresh();
+    } else {
+      tasksQuery.refresh();
+    }
+  }, [lightSwitcher, tasksQuery.updatedAt, tasksQuery.refresh, switcherOnlyQuery.refresh]);
+  const preferLightSwitcher = Boolean(
+    lightSwitcher
+    && switcherOnlyQuery.data
+    && (!tasksQuery.data || switcherOnlyQuery.updatedAt >= tasksQuery.updatedAt),
+  );
+  const activeSwitcherState = lightSwitcher && needsLightSwitcher ? switcherOnlyQuery : tasksQuery;
+  const switcherQuery = { ...activeSwitcherState, refresh: refreshSwitcher };
+  const switcherChoices: TaskSwitcherChoice[] = preferLightSwitcher
+    ? switcherOnlyQuery.data!
+    : (tasksQuery.data ?? switcherOnlyQuery.data ?? []);
 
   // Editors stay mounted to preserve drafts, but only a visible editor may
   // request the complete list on a paged Host.

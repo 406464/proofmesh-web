@@ -8,6 +8,7 @@ import type {
   TaskNote,
   TaskNotesResponse,
 } from '@/api/types';
+import { useDeferredValue, useEffect, useState } from 'react';
 import type { BadgeTone } from '@/components/ui';
 import { difficultyLabel, failureClassLabel, nodeStatusMeta } from '@/core/proofLabels';
 import type { SessionAccess } from '@/core/session';
@@ -529,6 +530,21 @@ export function statementFirstLine(statement: string): string {
 /** Cap native `<select>` option counts on 10k+ node/task views so mounting never freezes the DOM. */
 export const LARGE_SELECT_THRESHOLD = 300;
 
+export function useCappedSelectFilter(itemCount: number, limit = LARGE_SELECT_THRESHOLD) {
+  const [filter, setFilter] = useState('');
+  const deferredFilter = useDeferredValue(filter);
+  const isLarge = itemCount > limit;
+
+  useEffect(() => {
+    if (!isLarge && filter !== '') {
+      setFilter('');
+    }
+  }, [isLarge, filter]);
+
+  const effectiveQuery = isLarge ? (filter === '' ? '' : deferredFilter) : '';
+  return { isLarge, filter, setFilter, effectiveQuery };
+}
+
 export function capSelectOptions<T>(
   items: readonly T[],
   options: {
@@ -541,10 +557,11 @@ export function capSelectOptions<T>(
   },
 ): { visible: T[]; totalMatched: number; truncated: boolean } {
   const limit = options.limit ?? LARGE_SELECT_THRESHOLD;
-  const needle = options.query.trim().toLowerCase();
-  if (items.length <= limit && !needle) {
+  // Small lists hide the filter box in the UI, so never trap them behind a leftover query.
+  if (items.length <= limit) {
     return { visible: items as T[], totalMatched: items.length, truncated: false };
   }
+  const needle = options.query.trim().toLowerCase();
   const selectedKey = options.selectedKey ?? '';
   let selectedItem: T | undefined;
   const priorityMatches: T[] = [];
