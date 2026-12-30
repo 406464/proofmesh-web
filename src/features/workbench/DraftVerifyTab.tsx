@@ -10,7 +10,7 @@ import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { formatMillis, summarizeText } from '@/core/format';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
-import { nodeStatusMeta, parseListInput } from './utils';
+import { nodeStatusMeta, parseListInput, STAGED_HINT } from './utils';
 
 interface DraftDiagnostic {
   severity?: string;
@@ -90,6 +90,7 @@ export interface DraftVerifyTabProps {
 
 function leaseProblem(node: NodeRow | null, memberId: string | null, clockOffsetMs: number) {
   if (!node) return '请选择目标证明节点';
+  if (node.status === 'STAGED') return STAGED_HINT;
   if (node.status === 'VERIFYING') return '该节点正在正式核验锁定中，核验结束前不可认领或验证草稿。';
   if (node.status !== 'LEASED') return '请先认领节点后再验证草稿（可直接在下方点击「认领此节点」或通过客户端认领）。';
   if (!(node.draft_lease_matches ?? (memberId && node.claimed_by === memberId))) {
@@ -381,7 +382,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                           : '草稿验证需要先持有节点租约。'
                         : selectedNode.status === 'VERIFYING'
                           ? '该节点已提交正式证明并进入核验锁定，核验结束前不可认领或运行草稿验证。'
-                          : selectedNode.status === 'LEASED'
+                          : selectedNode.status === 'LEASED' || selectedNode.status === 'STAGED'
                             ? unavailable
                             : `当前节点状态为「${nodeStatusMeta(selectedNode.status).label}」，无法直接运行草稿验证。`}
                     </span>

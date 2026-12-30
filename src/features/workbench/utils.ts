@@ -137,10 +137,24 @@ export function isNodeClaimable(
 ): boolean {
   return Boolean(node && node.status === 'OPEN' && !node.dispatch_paused);
 }
+
+export const STAGED_HINT =
+  '正在等待首证核验或拆分回滚。本节点暂存，不可认领、验证草稿或重规划。若拆分回滚，请刷新任务并返回父节点。';
+
+export const FIRST_PROOF_RELEASE_WARNING =
+  '若这是拆题人自留的首证子题，强制释放会触发拆分回滚。请刷新任务，核对父节点状态。';
+
+export function nodeChangeError(message: string): string {
+  return /\bFIRST_PROOF_PENDING\b/.test(message)
+    ? '关联节点正在等待首证。请等自留子题通过正式核验或拆分回滚后，刷新任务并核对节点版本，再提交修改。'
+    : message;
+}
+
 const CHECK_LABELS: Record<string, string> = {
   LEAN_CHECKED: 'Lean 已核验',
   MOCK_CHECKED: 'Mock 已检查',
   UNVERIFIED: '待证明',
+  STAGED: '等待首证',
   COUNTEREXAMPLE_REPORTED: '反例待复核',
   COUNTEREXAMPLE_CONFIRMED: '反例已确认',
   PRUNED: '已撤下',
@@ -296,7 +310,7 @@ export function applyObservedNodeDetail(task: TaskDetail, detail: NodeDetail): T
   const statusChanged = existing.status !== nextStatus;
   const versionAdvanced = typeof existing.version === 'number' && detail.version > existing.version;
   const clearingLease =
-    (nextStatus === 'VERIFYING' || (existing.status === 'LEASED' && nextStatus !== 'LEASED')) &&
+    (nextStatus === 'VERIFYING' || nextStatus === 'STAGED' || (existing.status === 'LEASED' && nextStatus !== 'LEASED')) &&
     Boolean(
       existing.claimed_by != null ||
         existing.lease_epoch != null ||
@@ -317,12 +331,14 @@ export function applyObservedNodeDetail(task: TaskDetail, detail: NodeDetail): T
     ...existing,
     version: detail.version,
     status: nextStatus,
+    leaf_check: nextStatus === 'STAGED' ? 'STAGED' : existing.leaf_check === 'STAGED' ? null : existing.leaf_check,
     statement: nextStatement,
     depends_on: nextDependsOn,
     pause_reason: nextPauseReason,
     pause_category: nextPauseCategory,
     planner_guidance: nextGuidance,
-    ...(nextStatus === 'VERIFYING' || (existing.status === 'LEASED' && nextStatus !== 'LEASED')
+    ...(existing.status === 'STAGED' || nextStatus === 'VERIFYING' || nextStatus === 'STAGED' ||
+      (existing.status === 'LEASED' && nextStatus !== 'LEASED')
       ? {
           claimed_by: null,
           lease_epoch: null,

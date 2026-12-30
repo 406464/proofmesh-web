@@ -13,6 +13,7 @@ const NODE_FILTERS: Array<{ id: TreeFilter; label: string }> = [
   { id: 'ALL', label: '全部' },
   { id: 'OPEN', label: '待认领' },
   { id: 'LEASED', label: '证明中' },
+  { id: 'STAGED', label: '等待首证' },
   { id: 'VERIFYING', label: '核验中' },
   { id: 'VERIFIED', label: '已验证' },
   { id: 'DECOMPOSED', label: '已拆解' },
@@ -63,6 +64,7 @@ export function ProofTreeTab({
       ALL: flatNodes.length,
       OPEN: 0,
       LEASED: 0,
+      STAGED: 0,
       VERIFYING: 0,
       VERIFIED: 0,
       DECOMPOSED: 0,
@@ -73,6 +75,7 @@ export function ProofTreeTab({
     for (const { node, hasFailures } of flatNodes) {
       if (node.status === 'OPEN') counts.OPEN += 1;
       else if (node.status === 'LEASED') counts.LEASED += 1;
+      else if (node.status === 'STAGED') counts.STAGED += 1;
       else if (node.status === 'VERIFYING') counts.VERIFYING += 1;
       else if (node.status === 'VERIFIED') counts.VERIFIED += 1;
       else if (node.status === 'DECOMPOSED') counts.DECOMPOSED += 1;
@@ -88,7 +91,9 @@ export function ProofTreeTab({
   // New servers expose an explicit count even when it is zero. Full lists
   // filter locally, so a positive observation there is sufficient.
   const hasVerifying = Number.isSafeInteger(counts.VERIFYING) && (counts.VERIFYING ?? -1) >= (tree ? 0 : 1);
-  const unsupported = (requestedFilter === 'FAILED_HISTORY' && missingHistory > 0) ||
+  const hasStaged = Number.isSafeInteger(counts.STAGED) && (counts.STAGED ?? -1) >= (tree ? 0 : 1);
+  const unsupported = (requestedFilter === 'STAGED' && !hasStaged) ||
+    (requestedFilter === 'FAILED_HISTORY' && missingHistory > 0) ||
     (requestedFilter === 'VERIFYING' && !hasVerifying);
   const filter = unsupported ? 'ALL' : requestedFilter;
   useEffect(() => {
@@ -216,7 +221,9 @@ export function ProofTreeTab({
           </div>
 
           <div className="wb-pills" role="group" aria-label="按节点状态筛选">
-            {NODE_FILTERS.filter(item => item.id !== 'VERIFYING' || hasVerifying).map((item) => {
+            {NODE_FILTERS.filter(item =>
+              (item.id !== 'VERIFYING' || hasVerifying) && (item.id !== 'STAGED' || hasStaged),
+            ).map((item) => {
               const count = counts[item.id];
               const unavailableHistory = item.id === 'FAILED_HISTORY' && missingHistory > 0;
               const isEmpty = !unavailableHistory && item.id !== 'ALL' && count === 0 && filter !== item.id;
