@@ -11,7 +11,7 @@ import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { canApproveProposals, useSession } from '@/core/session';
-import { canManageTask, checkLabel, difficultyLabel, parseListInput } from './utils';
+import { canManageTask, checkLabel, difficultyLabel, nodeChangeError, parseListInput } from './utils';
 
 export interface ProposalsPolicyTabProps {
   task: TaskDetail;
@@ -202,7 +202,7 @@ export function ProposalsPolicyTab({
       setReviewTarget(null);
       onMutated();
     } catch (caught) {
-      setReviewError(errorMessage(caught));
+      setReviewError(nodeChangeError(errorMessage(caught)));
       setReviewDiagnostic(extractReviewDiagnostic(caught));
     } finally {
       setReviewBusy(false);

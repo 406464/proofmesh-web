@@ -18,7 +18,7 @@ import {
   installCommand,
   installerChannel,
   type Platform,
-} from '@/features/join/install';
+} from '@/core/install';
 import '@/styles/home-flow.css';
 
 export function HomePage() {

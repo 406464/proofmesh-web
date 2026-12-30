@@ -1,7 +1,9 @@
 import type { ApiClient } from '@/api/client';
 import { ApiError } from '@/api/client';
 import { paths, reads } from '@/api/endpoints';
-import type { AccountPointsDetails, CreditMember, Leaderboard, PointSource, WorkNodeRef } from '@/api/types';
+import type {
+  AccountPointsDetails, CreditMember, HistoricalMemberSummary, Leaderboard, PointSource, WorkNodeRef,
+} from '@/api/types';
 import { isAbortError } from '@/core/hooks';
 import { isFiniteNumber } from './format';
 
@@ -47,19 +49,24 @@ async function readPointsSource<T>(read: Promise<T>, recordLimit: (error: ApiErr
 export interface PointsSnapshot {
   board: { data: Leaderboard | null; error: unknown };
   details: AccountPointsDetails | null;
+  historicalMember?: HistoricalMemberSummary | null;
 }
 
-// Both guards survive route changes without keeping account payloads. A retry
-// deadline expiring is not proof of access to a previously denied snapshot.
+// Preserve rate limits and denied reads across remounts without storing account data.
 const pointsCooldowns = new WeakMap<ApiClient, Map<string, ApiError>>();
-type DeniedSnapshot = 'board' | 'withDetails';
+type DeniedSnapshot = { detail: boolean; historical: boolean };
 const pointsDenials = new WeakMap<ApiClient, Map<string, DeniedSnapshot>>();
 
 export function pointsAccessDenied(client: ApiClient, memberId: string) {
   return pointsDenials.get(client)?.has(memberId.toLowerCase()) ?? false;
 }
 
-export function createPointsReader(client: ApiClient, memberId: string, hasDetail: boolean) {
+export function createPointsReader(
+  client: ApiClient,
+  memberId: string,
+  hasDetail: boolean,
+  needsHistoricalMember = false,
+) {
   const deadlines = pointsCooldowns.get(client) ?? new Map<string, ApiError>();
   pointsCooldowns.set(client, deadlines);
   const denials = pointsDenials.get(client) ?? new Map<string, DeniedSnapshot>();
@@ -84,22 +91,38 @@ export function createPointsReader(client: ApiClient, memberId: string, hasDetai
     const blocked = deadlines.get(key);
     if (blocked) throw blocked;
     retry.error = null;
-    // A denied read drops the snapshot immediately. The sibling can still report its retry deadline.
-    const [board, details] = await Promise.all([
-      readPointsSource(readAccountLeaderboard(client, signal), recordLimit),
-      hasDetail ? readPointsSource(readAccountPoints(client, memberId, signal), recordLimit) : null,
-    ]).catch((error: unknown) => {
+    // A partial snapshot must never clear an earlier access denial.
+    let readingHistorical = false;
+    try {
+      const [board, details] = await Promise.all([
+        readPointsSource(readAccountLeaderboard(client, signal), recordLimit),
+        hasDetail ? readPointsSource(readAccountPoints(client, memberId, signal), recordLimit) : null,
+      ]);
+      if (retry.error) throw retry.error;
+      let historicalMember: HistoricalMemberSummary | null = null;
+      let historicalRead = false;
+      if ((needsHistoricalMember || denials.get(key)?.historical) && memberId && board.data?.historical_available === true) {
+        readingHistorical = true;
+        const hist = await readPointsSource(reads.accountHistoricalMember(client, memberId, signal), recordLimit);
+        if (retry.error) throw retry.error;
+        const summary = hist.data?.member_summary;
+        if (summary && matchesMember(summary.member, memberId)) historicalMember = summary;
+        historicalRead = summary === null || historicalMember !== null;
+      }
+      const denied = denials.get(key);
+      if (!signal.aborted && board.data && (!hasDetail || details?.data)
+        && (!denied?.detail || details?.data) && (!denied?.historical || historicalRead)) denials.delete(key);
+      return { board, details: details?.data ?? null, historicalMember };
+    } catch (error) {
       if (!signal.aborted && error instanceof ApiError && error.unauthorized) {
-        if (hasDetail || !denials.has(key)) denials.set(key, hasDetail ? 'withDetails' : 'board');
+        const previous = denials.get(key);
+        denials.set(key, {
+          detail: hasDetail || Boolean(previous?.detail),
+          historical: readingHistorical || Boolean(previous?.historical),
+        });
       }
       throw error;
-    });
-    if (retry.error) throw retry.error;
-    // Optional sources may return a partial snapshot on outage. A denied
-    // account needs a complete, fresh read before parent-provided data is safe.
-    if (!signal.aborted && board.data && (!hasDetail || details?.data)
-      && (hasDetail || denials.get(key) !== 'withDetails')) denials.delete(key);
-    return { board, details: details?.data ?? null };
+    }
   };
 }
 
@@ -130,7 +153,7 @@ export function contributionBreakdown(
     { source: 'proof', label: sourceLabels.proof, value: row?.verified_leaves },
     { source: 'decomposition', label: sourceLabels.decomposition, value: row?.accepted_decompositions },
     ...(includeHandoffCount ? [{ source: 'handoff', label: sourceLabels.handoff, value: row?.assisted_handoffs }] : []),
-  ].map(({ source, label, value }) => ({ source, label, value: isFiniteNumber(value) ? value : 0 }));
+  ].flatMap(({ source, label, value }) => isFiniteNumber(value) ? [{ source, label, value }] : []);
   if (!row || !isFiniteNumber(row.solve_score) || !isFiniteNumber(row.compute_score)) {
     return { unit: '次', parts };
   }

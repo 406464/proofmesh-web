@@ -17,6 +17,61 @@ function show(solved: {task_id:string; node_id:string; solved_at?:number}[]=node
 }
 
 describe('review #317', () => {
+  it('does not invent activity zeroes for a missing S1 member or copy counts from a historical summary', async () => {
+    mockHost({
+      '/api/leaderboard': { body: { historical_available: true, scoring_source: 'proofmesh-points', members: [] } },
+      '/api/leaderboard?scope=historical&member=octo': {
+        body: { member_summary: { member: 'octo', total_score: 4.09, verified_leaves: 10, rank: 3 } },
+      },
+    });
+    const panel = show();
+    expect(await panel.findByText('4.09')).toBeVisible();
+    expect(panel.getByText('历史排名 #3 · 10 叶子')).toBeVisible();
+    expect(panel.getByText(/尚未提供个人贡献分项/)).toBeVisible();
+    expect(panel.queryByRole('list', { name: '贡献构成（次）' })).toBeNull();
+    expect(within(panel.getByLabelText('积分来源')).getByText('0')).toBeVisible();
+  });
+  it('keeps a zero historical score from account credits without requesting a second board', async () => {
+    const { calls } = mockHost({
+      '/api/leaderboard': { body: { historical_available: true, scoring_source: 'proofmesh-points', members: [known] } },
+    });
+    render(<MemoryRouter><AccountPointsPanel client={new ApiClient(() => '')} memberId="octo"
+      credits={{ internal: { score: 0 } }} /></MemoryRouter>);
+    const history = await screen.findByText('历史累计贡献分');
+    expect(history.parentElement).toHaveTextContent('历史累计贡献分0');
+    expect(calls.map(({ path }) => path)).toEqual(['/api/leaderboard']);
+  });
+  it('honors explicit historical availability over obsolete embedded results', async () => {
+    const { calls } = mockHost({
+      '/api/leaderboard': { body: {
+        historical_available: false, scoring_source: 'proofmesh-points', members: [known],
+        historical_leaderboard: { members: [{ ...known, total_score: 920 }] },
+      } },
+    });
+    const panel = show();
+    await panel.findByText('257');
+    expect(panel.queryByText('920')).toBeNull();
+    expect(calls.map(({ path }) => path)).toEqual(['/api/leaderboard']);
+  });
+  it('keeps denied historical reads private until the member summary can be read again', async () => {
+    let status = 403;
+    mockHost({
+      '/api/leaderboard': { body: { historical_available: true, scoring_source: 'proofmesh-points', members: [known] } },
+      '/api/leaderboard?scope=historical&member=octo': () => status === 200
+        ? { body: { member_summary: { member: 'octo', total_score: 0.03, rank: 4 } } }
+        : { status },
+    });
+    const panel = show();
+    await panel.findByText(/当前会话无法读取/);
+    status = 500;
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(panel.queryByText('1,280')).toBeNull();
+    status = 200;
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(await panel.findByText('0.03')).toBeVisible();
+    expect(panel.getByText('257')).toBeVisible();
+    expect(panel.getByText('1,280')).toBeVisible();
+  });
   it('preserves hundredths in leaderboard totals and pool splits', async () => {
     mockHost({ '/api/leaderboard': { body: {
       scoring_source: 'proofmesh-points',

@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useMemo } from 'react';
 import { ApiError, errorMessage, type ApiClient } from '@/api/client';
-import type { GithubAccount, WorkNodeRef } from '@/api/types';
+import type { GithubAccount, Leaderboard, WorkNodeRef } from '@/api/types';
 import { Badge } from '@/components/ui';
 import { formatInteger, formatPercent } from '@/core/format';
 import { useQuery } from '@/core/hooks';
@@ -24,9 +24,13 @@ const pollIntervalMs = 90_000;
 
 export function AccountPointsPanel({ memberId, client, capabilities, credits, solved = [] }: Props) {
   const hasDetail = capabilities?.includes('member_points') ?? false;
-  const fetcher = useMemo(() => createPointsReader(client, memberId ?? '', hasDetail), [client, memberId, hasDetail]);
+  const needsHistoricalMember = !isFiniteNumber(credits?.internal?.score);
+  const fetcher = useMemo(
+    () => createPointsReader(client, memberId ?? '', hasDetail, needsHistoricalMember),
+    [client, memberId, hasDetail, needsHistoricalMember],
+  );
   const query = useQuery({
-    key: memberId ? JSON.stringify([memberId, hasDetail]) : null,
+    key: memberId ? JSON.stringify([memberId, hasDetail, needsHistoricalMember]) : null,
     fetcher,
     interval: pollIntervalMs,
     clearDataOnUnauthorized: true,
@@ -64,13 +68,24 @@ function PointsContent({
   const boardError = data?.board.error;
   const detailData = data?.details ?? null;
   const ranked = findRankedMember(boardData, memberId);
-  const historicalRanked = findRankedMember(boardData?.historical_leaderboard, memberId);
-  const hasHistoricalRecord =
-    historicalRanked !== null && isFiniteNumber(historicalRanked.member.total_score) && historicalRanked.member.total_score > 0;
   const member = ranked?.member;
-  const displayMember = member ?? historicalRanked?.member;
   const internal = credits?.internal;
   const mainSite = credits?.main_site;
+  // Older Hosts inline the historical board. Never fetch the full history or
+  // let that legacy field override a modern Host's explicit capability flag.
+  const legacyHistory = boardData && boardData.historical_available === undefined
+    ? (boardData as Leaderboard & { historical_leaderboard?: Leaderboard }).historical_leaderboard
+    : undefined;
+  const historicalRanked = findRankedMember(legacyHistory, memberId);
+  const displayMember = member ?? historicalRanked?.member;
+  const isPointsSeason = boardData?.historical_available === true || Boolean(legacyHistory);
+  const historicalSummary = !isPointsSeason ? null
+    : internal && isFiniteNumber(internal.score)
+      ? { total_score: internal.score, rank: internal.rank, verified_leaves: undefined }
+      : historicalRanked
+        ? { ...historicalRanked.member, rank: historicalRanked.rank }
+        : data?.historicalMember ?? null;
+  const hasHistoricalRecord = historicalSummary !== null && isFiniteNumber(historicalSummary.total_score);
   const legacyFallback = boardError instanceof ApiError && boardError.status === 404;
   const score = boardData ? (member ? member.total_score : 0) : legacyFallback ? internal?.score : undefined;
   const share = boardData ? member?.share_pct : legacyFallback ? internal?.share_pct : undefined;
@@ -78,7 +93,7 @@ function PointsContent({
   const trend = pointsTimeline(detailData, solved);
   const recentTitle = trend.chronological ? '最近贡献' : '贡献记录（节选）';
   // The current points adapter supplies compatibility zeroes, not measurements.
-  const activitySource = member ? boardData?.scoring_source : boardData?.historical_leaderboard?.scoring_source;
+  const activitySource = member ? boardData?.scoring_source : legacyHistory?.scoring_source;
   const placeholderActivity = activitySource === 'proofmesh-points'
     && displayMember?.active_minutes === 0 && displayMember.self_reported_tokens === 0
     && displayMember.assisted_handoffs === 0;
@@ -96,7 +111,7 @@ function PointsContent({
           <dd className="account-points-score">
             {formatScore(score)}
           </dd>
-          {boardData?.historical_leaderboard && <dd className="hint">S1 动态奖池赛季</dd>}
+          {isPointsSeason && <dd className="hint">S1 动态奖池赛季</dd>}
         </div>
         <div>
           <dt>全站排名</dt>
@@ -106,12 +121,15 @@ function PointsContent({
           <dt>全站贡献占比</dt>
           <dd>{isFiniteNumber(share) ? `占比 ${formatPercent(share)}` : '—'}</dd>
         </div>
-        {hasHistoricalRecord && historicalRanked && (
+        {hasHistoricalRecord && historicalSummary && (
           <div>
             <dt>历史累计贡献分</dt>
-            <dd className="account-points-score">{formatScore(historicalRanked.member.total_score)}</dd>
+            <dd className="account-points-score">{formatScore(historicalSummary.total_score)}</dd>
             <dd className="hint">
-              历史排名 #{formatInteger(historicalRanked.rank)} · {formatInteger(historicalRanked.member.verified_leaves)} 叶子
+              {isFiniteNumber(historicalSummary.rank) ? `历史排名 #${formatInteger(historicalSummary.rank)}` : '历史累计'}
+              {isFiniteNumber(historicalSummary.verified_leaves)
+                ? ` · ${formatInteger(historicalSummary.verified_leaves)} 叶子`
+                : ''}
             </dd>
           </div>
         )}
@@ -136,11 +154,12 @@ function PointsContent({
       {(boardData || detailData) && (
         <div className="account-points-grid">
           <section aria-label="贡献来源">
-            <h3>贡献来源</h3>
+            <h3>{isPointsSeason ? '本赛季贡献来源' : '贡献来源'}</h3>
             {!member && historicalRanked && (breakdown.unit === '次' || breakdown.counts) && (
               <p className="hint">本赛季暂无个人记录，以下分项来自历史榜。</p>
             )}
-            <ContributionChart parts={breakdown.parts} unit={breakdown.unit} />
+            {breakdown.parts.length ? <ContributionChart parts={breakdown.parts} unit={breakdown.unit} />
+              : <p className="hint">当前积分榜尚未提供个人贡献分项。</p>}
             {breakdown.counts && <ContributionChart parts={breakdown.counts} unit="次" />}
             {placeholderActivity ? (
               <p className="hint">当前积分榜尚未提供协助交接次数、活跃时长和自报 Token 的实测数据。</p>

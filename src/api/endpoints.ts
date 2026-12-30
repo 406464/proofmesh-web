@@ -12,6 +12,13 @@ import type { LiveSnapshot } from './live';
 import type { TreeOverview, TreePage, TreePath, TreeScope } from './taskTree';
 import type {
   AdminNodeDetail,
+  AdminFeedbackPage,
+  FeedbackQuery,
+  FeedbackResolution,
+  FeedbackSubmission,
+  FeedbackTicket,
+  PlannerAudit,
+  PlannerStatus,
   AdminOverview,
   AdminSettingsResponse,
   AgentNoticesResponse,
@@ -43,6 +50,7 @@ import type {
   GithubSession,
   GoldbachCatalogue,
   GoldbachGap,
+  HistoricalMemberResponse,
   GoldbachPlan,
   HostHealth,
   HostRuntime,
@@ -117,7 +125,8 @@ export const paths = {
     }),
   siteNotices: () => '/api/site-notices',
   agentNotices: () => '/api/notices',
-  leaderboard: () => '/api/leaderboard',
+  leaderboard: (scope?: 'season' | 'historical', member?: string) =>
+    withQuery('/api/leaderboard', { scope, member: member?.trim() || undefined }),
   modelTiers: (modelId?: string) => withQuery('/api/models/tiers', { model_id: modelId?.trim() }),
   verifiers: () => '/api/verifiers',
   dispatchQueue: (params: { model_id?: string; ready_only?: boolean } = {}) =>
@@ -141,6 +150,13 @@ export const paths = {
   githubLogout: () => '/auth/github/logout',
   mePoints: () => '/api/me/points',
   meAgents: () => '/api/me/agents',
+  plannerStatus: () => '/api/me/planner/status',
+  applyPlanner: () => '/api/me/planner/apply',
+  myFeedback: () => '/api/me/feedback',
+  adminFeedback: (params: FeedbackQuery) => withQuery('/api/admin/feedback', { ...params }),
+  resolveFeedback: (ticketId: string) => `/api/admin/feedback/${enc(ticketId)}/resolve`,
+  auditPlanner: () => '/api/admin/planner/audit',
+  setPlannerQuota: (memberId: string) => `/api/admin/members/${enc(memberId)}/quota`,
   meAgentsActivity: () => '/api/me/agents?activity=1',
   meAgentsRevoke: () => '/api/me/agents/revoke',
   meTokens: () => '/api/me/tokens',
@@ -246,6 +262,12 @@ export const reads = {
   health: (api: Reader, signal?: Signal, timeoutMs?: number) =>
     api.get<HostHealth>(paths.health(), { signal, timeoutMs }),
   githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession(), { omitAuth: true }),
+  plannerStatus: (api: Reader, signal?: Signal) =>
+    api.get<PlannerStatus>(paths.plannerStatus(), { signal, noCache: true }),
+  myFeedback: (api: Reader, signal?: Signal) =>
+    api.get<{ tickets: FeedbackTicket[] }>(paths.myFeedback(), { signal, noCache: true }),
+  adminFeedback: (api: Reader, params: FeedbackQuery, signal?: Signal) =>
+    api.get<AdminFeedbackPage>(paths.adminFeedback(params), { signal, noCache: true }),
 
   /* public & observability */
   clusterLive: (api: Reader, publicView: boolean, signal?: Signal, view: LiveView = 'full') =>
@@ -253,6 +275,8 @@ export const reads = {
   siteNotices: (api: Reader, signal?: Signal) => api.get<SiteNoticesResponse>(paths.siteNotices(), { signal }),
   agentNotices: (api: Reader, signal?: Signal) => api.get<AgentNoticesResponse>(paths.agentNotices(), { signal }),
   leaderboard: (api: Reader, signal?: Signal) => api.get<Leaderboard>(paths.leaderboard(), { signal }),
+  historicalLeaderboard: (api: Reader, signal?: Signal) =>
+    api.get<Leaderboard>(paths.leaderboard('historical'), { signal }),
   modelTiers: (api: Reader, modelId?: string, signal?: Signal) =>
     api.get<ModelCatalog>(paths.modelTiers(modelId), { signal }),
   verifiers: (api: Reader, signal?: Signal) => api.get<VerifierPool>(paths.verifiers(), { signal }),
@@ -262,6 +286,8 @@ export const reads = {
   /* account */
   accountLeaderboard: (api: Reader, signal?: Signal) =>
     api.get<Leaderboard>(paths.leaderboard(), optionalAccountRead(signal)),
+  accountHistoricalMember: (api: Reader, memberId: string, signal?: Signal) =>
+    api.get<HistoricalMemberResponse>(paths.leaderboard('historical', memberId), optionalAccountRead(signal)),
   mePoints: (api: Reader, signal?: Signal) =>
     api.get<AccountPointsDetails>(paths.mePoints(), optionalAccountRead(signal)),
   meAgents: (api: Reader, signal?: Signal) => api.get<AgentsReport>(paths.meAgents(), { signal }),
@@ -340,6 +366,14 @@ export const reads = {
 let mcpRequestId = 0;
 
 export const commands = {
+  applyPlanner: (api: Writer) => api.post<PlannerStatus>(paths.applyPlanner(), {}),
+  submitFeedback: (api: Writer, body: FeedbackSubmission) =>
+    api.post<unknown>(paths.myFeedback(), body),
+  resolveFeedback: (api: Writer, ticketId: string, body: FeedbackResolution) =>
+    api.post<unknown>(paths.resolveFeedback(ticketId), body),
+  auditPlanner: (api: Writer, body: PlannerAudit) => api.post<unknown>(paths.auditPlanner(), body),
+  setPlannerQuota: (api: Writer, memberId: string, limit: number | null, version?: number) =>
+    api.post<unknown>(paths.setPlannerQuota(memberId), { hourly_task_limit: limit, expected_profile_version: version }),
   /* account */
   githubAccount: (api: Writer, signal?: Signal) =>
     api.post<GithubAccount>(paths.githubAccount(), {}, { signal }),

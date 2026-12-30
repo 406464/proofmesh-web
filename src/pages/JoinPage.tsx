@@ -6,7 +6,7 @@
 
 import { useEffect } from 'react';
 import { useSession } from '@/core/session';
-import { installerChannel } from '@/features/join/install';
+import { installerChannel } from '@/core/install';
 import { CommunityHelpSection } from '@/features/join/CommunityHelpSection';
 import { QuickStartSection } from '@/features/join/QuickStartSection';
 import { VerifierEnrollSection } from '@/features/join/VerifierEnrollSection';

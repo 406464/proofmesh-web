@@ -3,6 +3,7 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { SITE } from '@/config/site';
+import { hasPlannerFlow } from '@/api/config';
 import { InstallCommand } from '@/components/InstallCommand';
 import { CopyButton } from '@/components/ui';
 import { useSession } from '@/core/session';
@@ -15,7 +16,7 @@ import {
   type installerChannel,
   type InstallRole,
   type Platform,
-} from './install';
+} from '@/core/install';
 
 const ONBOARDING_DOC_URL = 'https://github.com/ProofMesh-org/ProofMesh/blob/main/docs/MEMBER_ONBOARDING.md';
 const CLIENT_DOC_URL = 'https://github.com/ProofMesh-org/proofmesh-client#独立验证节点verifier';
@@ -56,7 +57,10 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
   const prompt = [
     `请帮我接入 ProofMesh，参与身份为 ${selected.join('+')}，使用 Host 返回的成员 ID。`,
     `使用安装命令 ${command}。`,
-    `授权步骤由我本人${authorization}（Planner 角色需管理员授权）。`,
+    `授权步骤由我本人${authorization}。`,
+    selected.includes('planner')
+      ? (hasPlannerFlow(bootstrap) ? '未开通 Planner 时，请提醒我前往个人中心申请。' : 'Planner 角色需管理员授权。')
+      : '',
     verifierSelected
       ? `请先检查 Docker 与 Compose v2（2.17+），安装后核对 Lean 内存预算至少为 ${SITE.verifierRequirements.minMemoryGiB} GiB，并确认草稿自检通过。`
       : '',
@@ -114,7 +118,7 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
 
       {bootstrapReady && dev && <p className="hint">DEV 测试版 · 仅连接预发站，使用独立的安装目录和身份授权。</p>}
       {v3 && origin && (
-        <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={canInstallVerifier} />
+        <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={canInstallVerifier} platform={platform} />
       )}
       {canAutoUpgrade && verifierSelected && (
         <div className="auto-upgrade-box">

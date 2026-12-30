@@ -1790,8 +1790,8 @@ describe('monitor leaderboard tab', () => {
     expect(memberRows(card)).toHaveLength(3);
   });
 
-  it('switches between S1 dynamic season leaderboard and historical all-time leaderboard with fractional scores', async () => {
-    mockHost(
+  it('loads historical all-time leaderboard on demand via scope=historical and renders fractional S1 scores', async () => {
+    const { calls } = mockHost(
       authenticatedHost(
         { body: sampleSnapshot() },
         {
@@ -1801,6 +1801,8 @@ describe('monitor leaderboard tab', () => {
               tasks_total: 120,
               tasks_merged: 45,
               scoring_formula: 'Dynamic Pool & Incentive Engine (3h Price-Locked)',
+              historical_available: true,
+              historical_members_total: 2,
               members: [
                 {
                   member: 'ada',
@@ -1809,12 +1811,12 @@ describe('monitor leaderboard tab', () => {
                   share_pct: 98.3,
                   verified_leaves: 2,
                   accepted_decompositions: 1,
-                  assisted_handoffs: 5,
-                  research_events: 1,
-                  active_minutes: 145,
-                  verify_calls: 31,
-                  research_self_reported_tokens: 400,
-                  self_reported_tokens: 15000,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
                 },
                 {
                   member: 'qiudaozhe',
@@ -1825,46 +1827,50 @@ describe('monitor leaderboard tab', () => {
                   accepted_decompositions: 0,
                   assisted_handoffs: 0,
                   research_events: 0,
-                  active_minutes: 30,
-                  verify_calls: 4,
+                  active_minutes: 0,
+                  verify_calls: 0,
                   research_self_reported_tokens: 0,
-                  self_reported_tokens: 2000,
+                  self_reported_tokens: 0,
                 },
               ],
-              historical_leaderboard: {
-                scoring_source: 'legacy',
-                scoring_formula: 'legacy impact formula',
-                members: [
-                  {
-                    member: 'grace',
-                    online: true,
-                    total_score: 420,
-                    share_pct: 80,
-                    verified_leaves: 60,
-                    accepted_decompositions: 12,
-                    assisted_handoffs: 8,
-                    research_events: 2,
-                    active_minutes: 512,
-                    verify_calls: 95,
-                    research_self_reported_tokens: 1500,
-                    self_reported_tokens: 60000,
-                  },
-                  {
-                    member: 'ada',
-                    online: true,
-                    total_score: 105,
-                    share_pct: 20,
-                    verified_leaves: 18,
-                    accepted_decompositions: 4,
-                    assisted_handoffs: 5,
-                    research_events: 1,
-                    active_minutes: 145,
-                    verify_calls: 31,
-                    research_self_reported_tokens: 400,
-                    self_reported_tokens: 15000,
-                  },
-                ],
-              },
+            },
+          },
+          '/api/leaderboard?scope=historical': {
+            body: {
+              scoring_source: 'legacy',
+              tasks_total: 120,
+              tasks_merged: 45,
+              scoring_formula: 'legacy impact formula',
+              members: [
+                {
+                  member: 'grace',
+                  online: true,
+                  total_score: 420,
+                  share_pct: 80,
+                  verified_leaves: 60,
+                  accepted_decompositions: 12,
+                  assisted_handoffs: 8,
+                  research_events: 2,
+                  active_minutes: 512,
+                  verify_calls: 95,
+                  research_self_reported_tokens: 1500,
+                  self_reported_tokens: 60000,
+                },
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 105,
+                  share_pct: 20,
+                  verified_leaves: 18,
+                  accepted_decompositions: 4,
+                  assisted_handoffs: 5,
+                  research_events: 1,
+                  active_minutes: 145,
+                  verify_calls: 31,
+                  research_self_reported_tokens: 400,
+                  self_reported_tokens: 15000,
+                },
+              ],
             },
           },
         },
@@ -1879,6 +1885,8 @@ describe('monitor leaderboard tab', () => {
     expect(within(card).getByText('0.27')).toBeInTheDocument();
     expect(within(card).queryByText('grace')).toBeNull();
     expect(within(card).getByText('Dynamic Pool & Incentive Engine (3h Price-Locked)')).toBeInTheDocument();
+    // Historical board is NOT fetched until the user switches tabs
+    expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(false);
 
     const switcher = within(card).getByRole('group', { name: '排行榜口径' });
     const seasonBtn = within(switcher).getByRole('button', { name: /S1 动态积分榜/ });
@@ -1889,9 +1897,99 @@ describe('monitor leaderboard tab', () => {
     fireEvent.click(histBtn);
     expect(histBtn).toHaveAttribute('aria-pressed', 'true');
     expect(seasonBtn).toHaveAttribute('aria-pressed', 'false');
-    expect(within(card).getByText('grace')).toBeInTheDocument();
+    expect(await within(card).findByText('grace')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(true);
     expect(within(card).getByText('420')).toBeInTheDocument();
     expect(within(card).getByText('legacy impact formula')).toBeInTheDocument();
+  });
+
+  it('keeps the board scope switcher available when scope=historical fails so users can return to S1', async () => {
+    mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 12,
+              tasks_merged: 3,
+              scoring_formula: 'S1 formula',
+              historical_available: true,
+              historical_members_total: 50,
+              members: [
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 9.85,
+                  share_pct: 100,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+              ],
+            },
+          },
+          '/api/leaderboard?scope=historical': { status: 503, body: { error: 'historical unavailable' } },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    const switcher = within(card).getByRole('group', { name: '排行榜口径' });
+    fireEvent.click(within(switcher).getByRole('button', { name: /历史总贡献榜/ }));
+    expect(await within(card).findByText(/暂时无法读取排行榜/)).toBeInTheDocument();
+    // Switcher stays mounted outside the DataTable error state so user can switch back to S1
+    const stillVisibleSwitcher = within(card).getByRole('group', { name: '排行榜口径' });
+    fireEvent.click(within(stillVisibleSwitcher).getByRole('button', { name: /S1 动态积分榜/ }));
+    expect(await within(card).findByText('ada')).toBeInTheDocument();
+    expect(within(card).getByText('9.85')).toBeInTheDocument();
+  });
+
+  it('retains single-board experience on older points Hosts without historical_available capability flag', async () => {
+    const { calls } = mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 10,
+              tasks_merged: 2,
+              scoring_formula: 'S1 formula',
+              members: [
+                {
+                  member: 'ada',
+                  total_score: 0.42,
+                  share_pct: 100,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+              ],
+            },
+          },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    expect(within(card).getByText('0.42')).toBeInTheDocument();
+    expect(within(card).queryByRole('group', { name: '排行榜口径' })).toBeNull();
+    expect(calls.some((call) => call.path.includes('scope=historical'))).toBe(false);
   });
 });
 
