@@ -44,15 +44,19 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
   });
 
   const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
-  const hasDualBoards = Boolean(
-    leaderboardQuery.data?.historical_available || leaderboardQuery.data?.scoring_source === 'proofmesh-points',
-  );
+  const hasDualBoards = leaderboardQuery.data?.historical_available === true;
   const activeScope: 'season' | 'historical' = hasDualBoards && boardScope === 'historical' ? 'historical' : 'season';
 
   const historicalQuery = useMonitorQuery<Leaderboard>({
     key: canReadBoard && activeScope === 'historical' ? `monitor-leaderboard-historical:${authEpoch}` : null,
     enabled: active && activeScope === 'historical',
-    fetcher: (signal) => reads.historicalLeaderboard(client, signal),
+    fetcher: async (signal) => {
+      const board = await reads.historicalLeaderboard(client, signal);
+      if (board?.scoring_source === 'proofmesh-points') {
+        throw new Error('当前 Host 尚未支持历史总贡献榜按需查询');
+      }
+      return board;
+    },
   });
 
   const activeBoardQuery = activeScope === 'historical' ? historicalQuery : leaderboardQuery;
@@ -437,6 +441,31 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
           ) : null}
         </div>
 
+        {!unauthorized && hasDualBoards ? (
+          <div className="filter-pills" role="group" aria-label="排行榜口径">
+            <button
+              type="button"
+              className="filter-pill"
+              aria-pressed={activeScope === 'season'}
+              onClick={() => setBoardScope('season')}
+            >
+              S1 动态积分榜
+              <span className="filter-pill-count">{formatInteger(seasonMembers.length)}</span>
+            </button>
+            <button
+              type="button"
+              className="filter-pill"
+              aria-pressed={activeScope === 'historical'}
+              onClick={() => setBoardScope('historical')}
+            >
+              历史总贡献榜
+              {historicalCount !== null ? (
+                <span className="filter-pill-count">{formatInteger(historicalCount)}</span>
+              ) : null}
+            </button>
+          </div>
+        ) : null}
+
         {unauthorized ? (
           <div className="auth-callout" role="status">
             <p>
@@ -491,42 +520,16 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
                     : '暂无成员排行数据'
               }
               toolbar={
-                <>
-                  {hasDualBoards ? (
-                    <div className="filter-pills" role="group" aria-label="排行榜口径">
-                      <button
-                        type="button"
-                        className="filter-pill"
-                        aria-pressed={activeScope === 'season'}
-                        onClick={() => setBoardScope('season')}
-                      >
-                        S1 动态积分榜
-                        <span className="filter-pill-count">{formatInteger(seasonMembers.length)}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="filter-pill"
-                        aria-pressed={activeScope === 'historical'}
-                        onClick={() => setBoardScope('historical')}
-                      >
-                        历史总贡献榜
-                        {historicalCount !== null ? (
-                          <span className="filter-pill-count">{formatInteger(historicalCount)}</span>
-                        ) : null}
-                      </button>
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="filter-pill"
-                    aria-pressed={onlineFilterActive}
-                    disabled={!hasOnlinePresence}
-                    title={hasOnlinePresence ? undefined : '实时在线状态暂不可用'}
-                    onClick={() => setOnlineOnly((current) => !current)}
-                  >
-                    只看在线
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="filter-pill"
+                  aria-pressed={onlineFilterActive}
+                  disabled={!hasOnlinePresence}
+                  title={hasOnlinePresence ? undefined : '实时在线状态暂不可用'}
+                  onClick={() => setOnlineOnly((current) => !current)}
+                >
+                  只看在线
+                </button>
               }
             />
             {activeFormula ? (

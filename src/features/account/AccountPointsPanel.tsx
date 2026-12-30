@@ -68,7 +68,7 @@ function PointsContent({
   const member = ranked?.member;
   const internal = credits?.internal;
   const mainSite = credits?.main_site;
-  const isPointsSeason = Boolean(boardData?.historical_available || boardData?.scoring_source === 'proofmesh-points');
+  const isPointsSeason = boardData?.historical_available === true;
   const historicalSummary = isPointsSeason
     ? isFiniteNumber(internal?.score)
       ? {

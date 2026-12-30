@@ -78,7 +78,7 @@ export function createPointsReader(
     if (
       needsHistoricalMember &&
       memberId &&
-      (board.data?.historical_available || board.data?.scoring_source === 'proofmesh-points')
+      board.data?.historical_available === true
     ) {
       const hist = await readPointsSource(reads.accountHistoricalMember(client, memberId, signal), recordLimit);
       if (retry.error) throw retry.error;

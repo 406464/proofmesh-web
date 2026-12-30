@@ -1902,6 +1902,95 @@ describe('monitor leaderboard tab', () => {
     expect(within(card).getByText('420')).toBeInTheDocument();
     expect(within(card).getByText('legacy impact formula')).toBeInTheDocument();
   });
+
+  it('keeps the board scope switcher available when scope=historical fails so users can return to S1', async () => {
+    mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 12,
+              tasks_merged: 3,
+              scoring_formula: 'S1 formula',
+              historical_available: true,
+              historical_members_total: 50,
+              members: [
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 9.85,
+                  share_pct: 100,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+              ],
+            },
+          },
+          '/api/leaderboard?scope=historical': { status: 503, body: { error: 'historical unavailable' } },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    const switcher = within(card).getByRole('group', { name: '排行榜口径' });
+    fireEvent.click(within(switcher).getByRole('button', { name: /历史总贡献榜/ }));
+    expect(await within(card).findByText(/暂时无法读取排行榜/)).toBeInTheDocument();
+    // Switcher stays mounted outside the DataTable error state so user can switch back to S1
+    const stillVisibleSwitcher = within(card).getByRole('group', { name: '排行榜口径' });
+    fireEvent.click(within(stillVisibleSwitcher).getByRole('button', { name: /S1 动态积分榜/ }));
+    expect(await within(card).findByText('ada')).toBeInTheDocument();
+    expect(within(card).getByText('9.85')).toBeInTheDocument();
+  });
+
+  it('retains single-board experience on older points Hosts without historical_available capability flag', async () => {
+    const { calls } = mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 10,
+              tasks_merged: 2,
+              scoring_formula: 'S1 formula',
+              members: [
+                {
+                  member: 'ada',
+                  total_score: 0.42,
+                  share_pct: 100,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+              ],
+            },
+          },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    expect(within(card).getByText('0.42')).toBeInTheDocument();
+    expect(within(card).queryByRole('group', { name: '排行榜口径' })).toBeNull();
+    expect(calls.some((call) => call.path.includes('scope=historical'))).toBe(false);
+  });
 });
 
 describe('monitor helpers', () => {
