@@ -432,7 +432,7 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
             >
               {deactivated ? '恢复成员' : '调整角色'}
             </button>
-            {plannerFlow && row.hourly_task_limit !== undefined ? (
+            {plannerFlow && !deactivated && row.hourly_task_limit !== undefined ? (
               <button
                 type="button"
                 className="button button-small button-quiet"
@@ -669,6 +669,7 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
           globalLimit={overview.config?.controls?.find((setting) => setting.key === PLANNER_DEFAULT_KEY)?.value}
           changed={!filteredMembers.some((member) =>
             member.github_id === editingQuota.github_id && member.member_id === editingQuota.member_id &&
+            member.profile_version === editingQuota.profile_version &&
             member.hourly_task_limit === editingQuota.hourly_task_limit)}
           onClose={() => setQuotaTarget(null)}
           onSaved={refreshAll}
@@ -763,21 +764,27 @@ function MemberQuotaDialog({ member, globalLimit, changed, onClose, onSaved }: {
 }) {
   const { client } = useSession();
   const toast = useToast();
+  const [conflict, setConflict] = useState(false);
   const [draft, setDraft] = useState(String(member.hourly_task_limit ?? ''));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   const save = async (limit: number | null) => {
-    if (busy || changed || limit === member.hourly_task_limit) return;
+    if (busy || changed || conflict || limit === member.hourly_task_limit) return;
     setBusy(true);
     setError('');
     try {
-      await commands.setPlannerQuota(client, member.member_id, limit);
+      await commands.setPlannerQuota(client, member.member_id, limit, member.profile_version);
       client.clearReadCache();
       toast.show(`已更新 ${member.member_id} 的建题配额`, { tone: 'success' });
       onSaved();
       onClose();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflict(true);
+        client.clearReadCache();
+        onSaved();
+      }
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -797,19 +804,19 @@ function MemberQuotaDialog({ member, globalLimit, changed, onClose, onSaved }: {
         <label className="field">
           <span className="field-label">每小时建题上限</span>
           <input className="input" type="number" min={0} max={MAX_PLANNER_QUOTA} step={1} required
-            placeholder="跟随全局默认" disabled={busy || changed} value={draft}
+            placeholder="跟随全局默认" disabled={busy || changed || conflict} value={draft}
             onChange={(event) => setDraft(event.target.value)} />
         </label>
-        {changed ? (
-          <p className="field-error" role="alert">成员或配额已更新，请关闭后重新打开。</p>
+        {changed || conflict ? (
+          <p className="field-error" role="alert">成员或配额已更新，请关闭后重新打开。{error}</p>
         ) : error ? <p className="field-error" role="alert">{error}</p> : null}
         <div className="cluster">
           <button className="button button-small button-primary" type="submit"
-            disabled={busy || changed || !validPlannerQuota(draft) || Number(draft) === member.hourly_task_limit}>
+            disabled={busy || changed || conflict || !validPlannerQuota(draft) || Number(draft) === member.hourly_task_limit}>
             保存配额
           </button>
           <button className="button button-small button-quiet" type="button"
-            disabled={busy || changed || member.hourly_task_limit === null} onClick={() => void save(null)}>
+            disabled={busy || changed || conflict || member.hourly_task_limit === null} onClick={() => void save(null)}>
             恢复全局默认
           </button>
         </div>

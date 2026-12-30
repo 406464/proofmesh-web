@@ -980,6 +980,7 @@ export interface AdminWorker {
 }
 
 export interface GithubBinding {
+  profile_version?: number;
   /** Per-member override. null follows the global hourly limit. */
   hourly_task_limit?: number | null;
   login: string;
@@ -1021,6 +1022,7 @@ export interface FeedbackSubmission {
 }
 
 export interface FeedbackTicket extends FeedbackSubmission {
+  profile_version?: number;
   ticket_id: string;
   member_id: string;
   status: FeedbackStatus;
@@ -1033,6 +1035,7 @@ export interface FeedbackTicket extends FeedbackSubmission {
 }
 
 export interface PendingPlanner {
+  profile_version?: number;
   member_id: string;
   github_login?: string | null;
   audit_status: 'provisional';
@@ -1063,12 +1066,14 @@ export interface FeedbackQuery {
 }
 
 export interface FeedbackResolution {
+  expected_profile_version?: number;
   status: Exclude<FeedbackStatus, 'pending'>;
   admin_reply: string;
   grant_hourly_limit?: number;
 }
 
 export interface PlannerAudit {
+  expected_profile_version?: number;
   member_id: string;
   action: 'approve' | 'revoke';
   review_note?: string;

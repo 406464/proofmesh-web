@@ -23,6 +23,7 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const query = useQuery({
+    clearDataOnUnauthorized: true,
     key: `admin-feedback:${authEpoch}:${JSON.stringify(filters)}:${page}:${plannerPage}`,
     fetcher: (signal) => reads.adminFeedback(client, {
       ...filters, limit: PAGE, offset: (page - 1) * PAGE,
@@ -67,8 +68,12 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
       refresh();
       toast.show(success, { tone: 'success' });
     } catch (caught) {
-      setError(errorMessage(caught));
-      if (caught instanceof ApiError && caught.status === 409) refresh();
+      if (caught instanceof ApiError && caught.status === 409) {
+        setError(`记录已变更，请刷新列表并核对后重新处理。 ${errorMessage(caught)}`);
+        refresh();
+      } else {
+        setError(errorMessage(caught));
+      }
     } finally {
       setBusy(false);
     }
@@ -116,7 +121,7 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
           <>
             {!data.tickets.length && <p className="hint">没有符合条件的工单。</p>}
             {data.tickets.map((ticket) => (
-              <Ticket key={ticket.ticket_id} ticket={ticket} locked={locked} write={write} />
+              <Ticket key={JSON.stringify([ticket.ticket_id, ticket.profile_version])} ticket={ticket} locked={locked} write={write} />
             ))}
             {pages > 1 && <Pager page={page} pageCount={pages} pageSize={PAGE} total={data.total}
               onPage={(next) => { if (!busy) setPage(next); }} />}
@@ -128,7 +133,7 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
           <h2>Planner 待后审</h2>
           {!data.provisional_planners.length && <p className="hint">暂无待后审成员。</p>}
           {data.provisional_planners.filter((p) => p.audit_status === 'provisional').map((planner) => (
-            <Planner key={planner.member_id} planner={planner} locked={locked} write={write} />
+            <Planner key={JSON.stringify([planner.member_id, planner.profile_version, planner.applied_at])} planner={planner} locked={locked} write={write} />
           ))}
           {plannerPages > 1 && <Pager page={plannerPage} pageCount={plannerPages} pageSize={PAGE} total={data.planner_total}
             onPage={(next) => { if (!busy) setPlannerPage(next); }} />}
@@ -150,7 +155,9 @@ function Ticket({ ticket, locked, write }: ActionProps & { ticket: FeedbackTicke
     if (!pending || !reply.trim()) return;
     void write(() => commands.resolveFeedback(client, ticket.ticket_id, {
       status, admin_reply: reply.trim(),
-      ...(canGrant && grant !== '' ? { grant_hourly_limit: Number(grant) } : {}),
+      ...(canGrant && grant !== '' ? {
+        grant_hourly_limit: Number(grant), expected_profile_version: ticket.profile_version,
+      } : {}),
     }), '工单已处理');
   };
 
@@ -201,7 +208,7 @@ function Planner({ planner, locked, write }: ActionProps & { planner: PendingPla
   const [note, setNote] = useState('');
   const audit = (action: 'approve' | 'revoke') => {
     void write(() => commands.auditPlanner(client, {
-      member_id: planner.member_id, action,
+      member_id: planner.member_id, action, expected_profile_version: planner.profile_version,
       ...(action === 'revoke' && hours !== '' ? { cooldown_hours: Number(hours) } : {}),
       ...(action === 'revoke' && note.trim() ? { review_note: note.trim() } : {}),
     }), action === 'approve' ? 'Planner 已转正' : 'Planner 权限已回收');

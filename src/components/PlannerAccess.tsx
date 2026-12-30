@@ -21,9 +21,10 @@ export function PlannerAccess(props: Props) {
 }
 
 function AccessPanel({ platform = detectPlatform(), onApplied }: Props) {
-  const { client, bootstrap, isAdmin, isPlanner, token, refreshHealth } = useSession();
+  const { client, bootstrap, isAdmin, isPlanner, verifierOnly, token, refreshHealth } = useSession();
   const query = useQuery({
     key: 'planner-status',
+    clearDataOnUnauthorized: true,
     fetcher: (signal) => reads.plannerStatus(client, signal),
   });
   const [busy, setBusy] = useState(false);
@@ -90,7 +91,9 @@ function AccessPanel({ platform = detectPlatform(), onApplied }: Props) {
         <>
           <p>开通后立即生效，管理员后续审核，未通过会收回权限。
             {status.hourly_task_limit_overridden ? '个人' : '默认'}每小时最多创建 {status.hourly_task_limit} 题。</p>
-          {cooling ? (
+          {verifierOnly ? (
+            <p>纯验证身份无法申请出题权限。请切换成员身份或<Link to="/account?tab=feedback&category=planner_appeal">提交反馈</Link>。</p>
+          ) : cooling ? (
             <p>冷却剩余 {formatDuration(Math.ceil(deadline - now))}，至 {formatDateTime(deadline)} 可再次申请。{' '}
               <Link to="/account?tab=feedback&category=planner_appeal">前往反馈申诉</Link>
             </p>

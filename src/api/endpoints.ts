@@ -366,8 +366,8 @@ export const commands = {
   resolveFeedback: (api: Writer, ticketId: string, body: FeedbackResolution) =>
     api.post<unknown>(paths.resolveFeedback(ticketId), body),
   auditPlanner: (api: Writer, body: PlannerAudit) => api.post<unknown>(paths.auditPlanner(), body),
-  setPlannerQuota: (api: Writer, memberId: string, limit: number | null) =>
-    api.post<unknown>(paths.setPlannerQuota(memberId), { hourly_task_limit: limit }),
+  setPlannerQuota: (api: Writer, memberId: string, limit: number | null, version?: number) =>
+    api.post<unknown>(paths.setPlannerQuota(memberId), { hourly_task_limit: limit, expected_profile_version: version }),
   /* account */
   githubAccount: (api: Writer, signal?: Signal) =>
     api.post<GithubAccount>(paths.githubAccount(), {}, { signal }),

@@ -10,11 +10,11 @@ const list = '/api/admin/feedback?limit=10&offset=0&planner_limit=10&planner_off
 const resolve = '/api/admin/feedback/test%20id/resolve';
 const audit = '/api/admin/planner/audit';
 const ticket = {
-  ticket_id: 'test id', member_id: 'alice', category: 'quota_increase', status: 'pending',
+  ticket_id: 'test id', profile_version: 0, member_id: 'alice', category: 'quota_increase', status: 'pending',
   title: '研究题批量建题', body: '计划增加例题', requested_hourly_limit: 7, created_at: 1798531000,
 };
 const planner = {
-  member_id: 'alice', github_login: 'example', audit_status: 'provisional', applied_at: 1798532000,
+  member_id: 'alice', profile_version: 4, github_login: 'example', audit_status: 'provisional', applied_at: 1798532000,
   hourly_task_limit: 2, hourly_task_limit_overridden: false,
 };
 const page = { tickets: [ticket], total: 1, provisional_planners: [planner], planner_total: 1 };
@@ -75,7 +75,7 @@ describe('Planner administration', () => {
     expect(screen.queryByLabelText('回复成员')).not.toBeInTheDocument();
     await waitFor(() => expect(calls.filter((call) => call.path === '/api/admin/overview')).toHaveLength(2));
     expect(calls.filter((call) => call.method === 'POST')).toEqual([{
-      method: 'POST', path: resolve, body: { admin_reply: '已核准', status: 'approved', grant_hourly_limit: 6 },
+      method: 'POST', path: resolve, body: { admin_reply: '已核准', status: 'approved', grant_hourly_limit: 6, expected_profile_version: 0 },
     }]);
   });
 
@@ -89,7 +89,7 @@ describe('Planner administration', () => {
     fireEvent.change(screen.getByLabelText(/批复每小时上限/), { target: { value: '7' } });
     fireEvent.change(screen.getByLabelText('处理结果'), { target: { value: 'rejected' } });
     fireEvent.click(screen.getByRole('button', { name: '提交处理结果' }));
-    expect(await screen.findByText('状态已更新')).toBeInTheDocument();
+    expect(await screen.findByText(/状态已更新/)).toBeInTheDocument();
     expect(screen.getByLabelText('回复成员')).toHaveValue('请补全材料');
     expect(calls.find((call) => call.path === resolve)?.body).toEqual({
       admin_reply: '请补全材料', status: 'rejected',
@@ -101,7 +101,26 @@ describe('Planner administration', () => {
     const calls = mount({ [`POST ${audit}`]: { body: {} } });
     fireEvent.click(await screen.findByRole('button', { name: '审核通过（转正）' }));
     expect(await screen.findByText('Planner 已转正')).toBeInTheDocument();
-    expect(calls.find((call) => call.path === audit)?.body).toEqual({ member_id: 'alice', action: 'approve' });
+    expect(calls.find((call) => call.path === audit)?.body).toEqual({ member_id: 'alice', action: 'approve', expected_profile_version: 4 });
+  });
+
+  it('drops the old reviewer draft after a conflict and never retries the decision automatically', async () => {
+    let version = 4;
+    const calls = mount({
+      [list]: () => ({ body: { ...page, provisional_planners: [{ ...planner, profile_version: version }] } }),
+      [`POST ${audit}`]: () => {
+        version = 6;
+        return { status: 409, body: { error: 'profile changed' } };
+      },
+    });
+    const article = within(await screen.findByRole('article', { name: 'alice' }));
+    fireEvent.click(article.getByText('驳回并回收权限'));
+    fireEvent.change(article.getByLabelText(/审核说明/), { target: { value: '旧申请的意见' } });
+    fireEvent.click(article.getByRole('button', { name: '确认回收权限' }));
+    await screen.findByText(/记录已变更/);
+    await waitFor(() => expect(screen.getByLabelText(/审核说明/)).toHaveValue(''));
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(calls.find((call) => call.path === audit)?.body).toMatchObject({ expected_profile_version: 4 });
   });
 
   it('shows each available risk signal without treating a missing source as zero', async () => {
@@ -132,7 +151,7 @@ describe('Planner administration', () => {
     fireEvent.click(article.getByRole('button', { name: '确认回收权限' }));
     expect(await screen.findByText('Planner 权限已回收')).toBeInTheDocument();
     expect(calls.find((call) => call.path === audit)?.body).toEqual({
-      action: 'revoke', member_id: 'alice', review_note: '重复出题', cooldown_hours: 36,
+      action: 'revoke', member_id: 'alice', expected_profile_version: 4, review_note: '重复出题', cooldown_hours: 36,
     });
   });
 

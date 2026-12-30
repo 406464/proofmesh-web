@@ -32,6 +32,7 @@ pages/ & App.tsx (路由装配、懒加载与预取)
   - 仅当 Host 明确声明 `planner_flow` 时，已登录成员才可从接入页或个人中心申请开通。旧令牌不会自动增加 Planner 权限。工作台遵照服务端配额，限流期间保留表单，禁止自动重试。
   - 所有已绑定的成员均可通过 `/account?tab=feedback` 查询本人反馈和提出申诉。工单正文及回复按纯文本显示。
   - `/admin?tab=feedback` 需要管理员身份、`admin-control` 和 `planner_flow_admin`。只有通过提额工单时才可随回复提交额度。单成员上限为零表示禁止建题，清空后跟随全局默认。后审中的拆分举报、语义探针拒绝次数与返分惩罚参数独立可选，未提供的数据不显示。
+  - 纯验证身份可查询状态和反馈，申请出题权限须先切换成员身份。收到成员档案版本 `profile_version` 后，后审、随单提额和单独调整配额都会回传 `expected_profile_version`（包括 0）。发生 409 时刷新数据，由管理员重新核对后提交。未提供版本的旧接口无法防止跨管理员覆盖。
   - 本地测试可运行 `npx vitest run tests/planner-*.test.tsx`。这些测试使用模拟响应，独立 Mock 服务仍模拟未开通此能力的旧 Host。
 
 - **URL 单一事实源**：全部后端路径收口在 [src/api/endpoints.ts](src/api/endpoints.ts)（`paths.*` / `reads.*` / `commands.*`），全部部署域名常量收口在 [src/config/site.ts](src/config/site.ts)。

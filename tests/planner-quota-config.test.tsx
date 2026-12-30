@@ -13,7 +13,7 @@ const settingKey = 'planner_hourly_task_limit_default';
 const quotaPath = '/api/admin/members/lin/quota';
 
 function openTab(tab: 'github' | 'config', extra: Record<string, Route> = {}, enabled = true) {
-  const member = { member_id: 'lin', github_id: 3, login: 'test-lin', roles: ['planner'], hourly_task_limit: 5 };
+  const member = { member_id: 'lin', github_id: 3, login: 'test-lin', roles: ['planner'], hourly_task_limit: 5, profile_version: 3 };
   const host = mockHost({
     '/api/web/bootstrap': { body: {
       github_enabled: true, github_bound: true, github_username: 'ada', installer_origin: null,
@@ -73,7 +73,7 @@ describe('Planner 建题配额', () => {
     }
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(calls.filter((call) => call.method === 'POST')).toEqual([
-      { method: 'POST', path: quotaPath, body: { hourly_task_limit: limit } },
+      { method: 'POST', path: quotaPath, body: { hourly_task_limit: limit, expected_profile_version: 3 } },
     ]);
     await waitFor(() => expect(calls.filter((call) => call.path === '/api/admin/overview')).toHaveLength(2));
   });
@@ -87,6 +87,8 @@ describe('Planner 建题配额', () => {
     fireEvent.click(dialog.getByRole('button', { name: '保存配额' }));
     expect(await dialog.findByRole('alert')).toHaveTextContent(/quota conflict/);
     expect(input).toHaveValue(13);
+    expect(dialog.getByRole('button', { name: '保存配额' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: '恢复全局默认' })).toBeDisabled();
   });
 
   it('keeps Planner privileges on a verifier-only edit of a mixed role payload', async () => {

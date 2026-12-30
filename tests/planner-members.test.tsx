@@ -53,6 +53,18 @@ describe('Planner member flow', () => {
     ]);
   });
 
+  it('keeps personal feedback available to a named verifier without offering role changes', async () => {
+    writeStoredToken('test-member');
+    const calls = open('/account?tab=feedback', {
+      '/api/web/bootstrap': { body: { github_enabled: false, capabilities: ['planner_flow'] } },
+      '/api/health': { body: { member_id: 'alice', role: 'draft_verifier', roles: ['draft_verifier'] } },
+    });
+    await screen.findByText(/纯验证身份无法申请/);
+    expect(screen.queryByRole('button', { name: /一键开通/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: '我的反馈' })).toBeInTheDocument();
+    expect(calls.some((c) => c.path === '/api/me/planner/apply')).toBe(false);
+  });
+
   it('offers an appeal and prevents reapplication during cooldown', async () => {
     open('/join', {
       '/api/me/planner/status': { body: { ...profile, audit_status: 'revoked', cooldown_until: Date.now() / 1000 + 5000 } },

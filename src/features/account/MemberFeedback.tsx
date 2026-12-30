@@ -21,7 +21,11 @@ export function MemberFeedback({ category: initial }: { category: string | null 
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
-  const feedback = useQuery({ key: 'my-feedback', fetcher: (signal) => reads.myFeedback(client, signal) });
+  const feedback = useQuery({
+    key: 'my-feedback',
+    clearDataOnUnauthorized: true,
+    fetcher: (signal) => reads.myFeedback(client, signal),
+  });
   const quota = category === 'quota_increase';
 
   useEffect(() => {
