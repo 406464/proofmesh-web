@@ -8,7 +8,9 @@
  */
 
 import { useEffect, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { hasPlannerFlow } from '@/api/config';
+import { MemberFeedback } from '@/features/account/MemberFeedback';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
 import type { GithubAccount } from '@/api/types';
@@ -97,6 +99,10 @@ export function AccountPage() {
 
   const account = accountQuery.data;
   const accountError = accountQuery.error;
+  const feedbackEnabled = memberId && hasPlannerFlow(bootstrap) &&
+    (token || (githubAccountEnabled && account?.member_id === memberId));
+  const search = new URLSearchParams(location.search);
+  const showFeedback = search.get('tab') === 'feedback';
 
   const renderContent = () => {
     if (!bootstrapReady) {
@@ -192,7 +198,12 @@ export function AccountPage() {
     <div className="account">
       <div className="page-head">
         <h1>个人中心</h1>
+        {feedbackEnabled && <Link className="button button-small" to={showFeedback ? '/account' : '/account?tab=feedback'}>
+          {showFeedback ? '收起反馈' : '我的反馈与提额'}
+        </Link>}
       </div>
+      {feedbackEnabled && showFeedback &&
+        <MemberFeedback key={`${authEpoch}:${memberId}`} category={search.get('category')} />}
       {renderContent()}
     </div>
   );

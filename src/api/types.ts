@@ -83,6 +83,7 @@ export interface AdminModelTierBody { tier: string; aliases: string[] }
 
 /** Deployment facts, from `GET /api/web/bootstrap` or derived by `resolveBootstrap()`. */
 export interface BootstrapResponse {
+  planner_flow?: boolean;
   project_api?: 'v4' | 'legacy';
   capabilities?: string[];
   github_enabled: boolean;
@@ -979,6 +980,8 @@ export interface AdminWorker {
 }
 
 export interface GithubBinding {
+  /** Per-member override. null follows the global hourly limit. */
+  hourly_task_limit?: number | null;
   login: string;
   github_id: number;
   member_id: string;
@@ -993,6 +996,83 @@ export interface GithubMemberPage {
   members: GithubBinding[];
   total: number;
   admin_count: number;
+}
+
+export interface PlannerStatus {
+  is_planner: boolean;
+  roles: string[];
+  audit_status: 'none' | 'provisional' | 'approved' | 'revoked';
+  hourly_task_limit: number;
+  hourly_task_limit_overridden: boolean;
+  used_in_last_hour: number;
+  remaining_this_hour: number;
+  next_reset_in_secs: number;
+  cooldown_until: UnixSeconds | null;
+}
+
+export type FeedbackCategory = 'quota_increase' | 'planner_appeal' | 'planner_help' | 'general';
+export type FeedbackStatus = 'pending' | 'approved' | 'rejected' | 'resolved';
+
+export interface FeedbackSubmission {
+  category: FeedbackCategory;
+  title: string;
+  body: string;
+  requested_hourly_limit?: number | null;
+}
+
+export interface FeedbackTicket extends FeedbackSubmission {
+  ticket_id: string;
+  member_id: string;
+  status: FeedbackStatus;
+  created_at: UnixSeconds;
+  updated_at: UnixSeconds;
+  granted_hourly_limit?: number | null;
+  admin_reply?: string | null;
+  handled_at?: UnixSeconds | null;
+  handled_by?: string | null;
+}
+
+export interface PendingPlanner {
+  member_id: string;
+  github_login?: string | null;
+  audit_status: 'provisional';
+  applied_at: UnixSeconds;
+  hourly_task_limit: number;
+  hourly_task_limit_overridden: boolean;
+  low_quality_split_count?: number | null;
+  reflector_rejection_count?: number | null;
+  low_quality_split_penalty?: number | null;
+}
+
+export interface AdminFeedbackPage {
+  tickets: FeedbackTicket[];
+  total: number;
+  provisional_planners: PendingPlanner[];
+  planner_total: number;
+}
+
+export interface FeedbackQuery {
+  status?: FeedbackStatus | '';
+  category?: FeedbackCategory | '';
+  member_id?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+  planner_limit?: number;
+  planner_offset?: number;
+}
+
+export interface FeedbackResolution {
+  status: Exclude<FeedbackStatus, 'pending'>;
+  admin_reply: string;
+  grant_hourly_limit?: number;
+}
+
+export interface PlannerAudit {
+  member_id: string;
+  action: 'approve' | 'revoke';
+  review_note?: string;
+  cooldown_hours?: number;
 }
 
 export interface GithubReport {

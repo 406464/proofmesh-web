@@ -12,6 +12,13 @@ import type { LiveSnapshot } from './live';
 import type { TreeOverview, TreePage, TreePath, TreeScope } from './taskTree';
 import type {
   AdminNodeDetail,
+  AdminFeedbackPage,
+  FeedbackQuery,
+  FeedbackResolution,
+  FeedbackSubmission,
+  FeedbackTicket,
+  PlannerAudit,
+  PlannerStatus,
   AdminOverview,
   AdminSettingsResponse,
   AgentNoticesResponse,
@@ -141,6 +148,13 @@ export const paths = {
   githubLogout: () => '/auth/github/logout',
   mePoints: () => '/api/me/points',
   meAgents: () => '/api/me/agents',
+  plannerStatus: () => '/api/me/planner/status',
+  applyPlanner: () => '/api/me/planner/apply',
+  myFeedback: () => '/api/me/feedback',
+  adminFeedback: (params: FeedbackQuery) => withQuery('/api/admin/feedback', { ...params }),
+  resolveFeedback: (ticketId: string) => `/api/admin/feedback/${enc(ticketId)}/resolve`,
+  auditPlanner: () => '/api/admin/planner/audit',
+  setPlannerQuota: (memberId: string) => `/api/admin/members/${enc(memberId)}/quota`,
   meAgentsActivity: () => '/api/me/agents?activity=1',
   meAgentsRevoke: () => '/api/me/agents/revoke',
   meTokens: () => '/api/me/tokens',
@@ -246,6 +260,12 @@ export const reads = {
   health: (api: Reader, signal?: Signal, timeoutMs?: number) =>
     api.get<HostHealth>(paths.health(), { signal, timeoutMs }),
   githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession(), { omitAuth: true }),
+  plannerStatus: (api: Reader, signal?: Signal) =>
+    api.get<PlannerStatus>(paths.plannerStatus(), { signal, noCache: true }),
+  myFeedback: (api: Reader, signal?: Signal) =>
+    api.get<{ tickets: FeedbackTicket[] }>(paths.myFeedback(), { signal, noCache: true }),
+  adminFeedback: (api: Reader, params: FeedbackQuery, signal?: Signal) =>
+    api.get<AdminFeedbackPage>(paths.adminFeedback(params), { signal, noCache: true }),
 
   /* public & observability */
   clusterLive: (api: Reader, publicView: boolean, signal?: Signal, view: LiveView = 'full') =>
@@ -340,6 +360,14 @@ export const reads = {
 let mcpRequestId = 0;
 
 export const commands = {
+  applyPlanner: (api: Writer) => api.post<PlannerStatus>(paths.applyPlanner(), {}),
+  submitFeedback: (api: Writer, body: FeedbackSubmission) =>
+    api.post<unknown>(paths.myFeedback(), body),
+  resolveFeedback: (api: Writer, ticketId: string, body: FeedbackResolution) =>
+    api.post<unknown>(paths.resolveFeedback(ticketId), body),
+  auditPlanner: (api: Writer, body: PlannerAudit) => api.post<unknown>(paths.auditPlanner(), body),
+  setPlannerQuota: (api: Writer, memberId: string, limit: number | null) =>
+    api.post<unknown>(paths.setPlannerQuota(memberId), { hourly_task_limit: limit }),
   /* account */
   githubAccount: (api: Writer, signal?: Signal) =>
     api.post<GithubAccount>(paths.githubAccount(), {}, { signal }),

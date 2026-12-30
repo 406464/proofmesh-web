@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import type { GithubAccount, WorkGroup } from '@/api/types';
 import { formatInteger } from '@/core/format';
 import { GithubMark } from '@/components/icons';
+import { PlannerAccess } from '@/components/PlannerAccess';
 import { GithubAvatar } from '@/components/GithubAvatar';
 import { Badge, CloseIcon } from '@/components/ui';
 import { roleTone } from './format';
@@ -124,6 +125,7 @@ export function AccountSummaryCard({
         </div>
       </div>
 
+      {account.member_id && <PlannerAccess onApplied={onRefresh} expectedMember={account.member_id} />}
       {!account.member_id && account.pending ? (
         <div className="account-pending-banner" role="status">
           <div className="account-pending-copy">

@@ -12,6 +12,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
+import { hasPlannerFlowAdmin } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
 import type {
   AdminOverview,
@@ -31,7 +32,10 @@ import {
   formatTimestamp,
   fromDateTimeLocal,
   generateRequestKey,
+  MAX_PLANNER_QUOTA,
+  PLANNER_DEFAULT_KEY,
   SETTING_LABELS,
+  validPlannerQuota,
 } from './utils';
 
 interface MergedNoticeRow {
@@ -215,7 +219,8 @@ export interface ConfigTabProps {
 }
 
 export function ConfigTab({ active = true, overview, overviewReady, overviewError, onRefreshOverview }: ConfigTabProps) {
-  const { client, authEpoch } = useSession();
+  const { client, authEpoch, bootstrap } = useSession();
+  const plannerFlow = hasPlannerFlowAdmin(bootstrap);
 
   /* Track which authEpoch a payload was fetched for. `useQuery` keeps the previous
    * `data` for one render after a key change (the reset effect runs post-commit),
@@ -289,13 +294,13 @@ export function ConfigTab({ active = true, overview, overviewReady, overviewErro
     const entries: Array<[string, RuntimeSettingValue]> = [];
     let dropped = 0;
     for (const [key, entry] of Object.entries(data)) {
-      if (RETIRED_SETTING_KEYS.has(key)) continue;
+      if (RETIRED_SETTING_KEYS.has(key) || (key === PLANNER_DEFAULT_KEY && !plannerFlow)) continue;
       if (POINTS_META_SETTING_KEYS.has(key) && !isRuntimeSettingValue(entry)) continue;
       if (isRuntimeSettingValue(entry)) entries.push([key, entry]);
       else dropped += 1;
     }
     return { entries, dropped };
-  }, [settingsQuery.data]);
+  }, [settingsQuery.data, plannerFlow]);
 
   /* Initial `loading:false` is not enough: a request that has not settled yet has
    * `updatedAt === 0`. The epoch guard also keeps the previous identity's stale
@@ -314,8 +319,9 @@ export function ConfigTab({ active = true, overview, overviewReady, overviewErro
   /* Engine 3.1.0 removed this key. Ignore it even if an older snapshot still
      advertises it, so the console can never submit the retired payload shape. */
   const overviewControls = useMemo(
-    () => (overview?.config?.controls ?? []).filter((control) => !RETIRED_SETTING_KEYS.has(control.key)),
-    [overview?.config?.controls],
+    () => (overview?.config?.controls ?? []).filter((control) =>
+      !RETIRED_SETTING_KEYS.has(control.key) && (control.key !== PLANNER_DEFAULT_KEY || plannerFlow)),
+    [overview?.config?.controls, plannerFlow],
   );
 
   return (
@@ -1026,6 +1032,7 @@ function VersionedSettingCardBody({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const meta = SETTING_LABELS[settingKey];
+  const plannerQuota = settingKey === PLANNER_DEFAULT_KEY;
   const expected = typeof base.version === 'number' ? base.version : base.value;
 
   const writeValue = async (value: unknown) => {
@@ -1072,7 +1079,13 @@ function VersionedSettingCardBody({
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     let parsed: unknown;
-    if (isBool) {
+    if (plannerQuota) {
+      if (!validPlannerQuota(draft)) {
+        setLocalError(`请输入 0 到 ${MAX_PLANNER_QUOTA} 之间的整数。`);
+        return;
+      }
+      parsed = Number(draft);
+    } else if (isBool) {
       parsed = Boolean(draft);
     } else if (isNumber) {
       parsed = Number(draft);
@@ -1184,6 +1197,7 @@ function VersionedSettingCardBody({
           <input
             id={inputId}
             type={isNumber ? 'number' : 'text'}
+            {...(plannerQuota ? { min: 0, max: MAX_PLANNER_QUOTA, step: 1, required: true } : {})}
             className="input"
             disabled={busy}
             value={String(draft)}
@@ -1285,6 +1299,10 @@ function ControlSettingCard({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (control.key === PLANNER_DEFAULT_KEY && !validPlannerQuota(draft)) {
+      setLocalError(`请输入 0 到 ${MAX_PLANNER_QUOTA} 之间的整数。`);
+      return;
+    }
     try {
       const parsed = control.json
         ? JSON.parse(String(draft))

@@ -28,6 +28,12 @@ pages/ & App.tsx (路由装配、懒加载与预取)
 
 ## 2. 后端契约与鉴权边界
 
+- **Planner 自助申请与后审**（[Host #1471](https://github.com/ProofMesh-org/ProofMesh/issues/1471)）
+  - 仅当 Host 明确声明 `planner_flow` 时，已登录成员才可从接入页或个人中心申请开通。旧令牌不会自动增加 Planner 权限。工作台遵照服务端配额，限流期间保留表单，禁止自动重试。
+  - 所有已绑定的成员均可通过 `/account?tab=feedback` 查询本人反馈和提出申诉。工单正文及回复按纯文本显示。
+  - `/admin?tab=feedback` 需要管理员身份、`admin-control` 和 `planner_flow_admin`。只有通过提额工单时才可随回复提交额度。单成员上限为零表示禁止建题，清空后跟随全局默认。后审中的拆分举报、语义探针拒绝次数与返分惩罚参数独立可选，未提供的数据不显示。
+  - 本地测试可运行 `npx vitest run tests/planner-*.test.tsx`。这些测试使用模拟响应，独立 Mock 服务仍模拟未开通此能力的旧 Host。
+
 - **URL 单一事实源**：全部后端路径收口在 [src/api/endpoints.ts](src/api/endpoints.ts)（`paths.*` / `reads.*` / `commands.*`），全部部署域名常量收口在 [src/config/site.ts](src/config/site.ts)。
 - **反向代理**：[deploy/nginx.conf.example](deploy/nginx.conf.example) 暴露 `pm-router` v4.2+ 全部公开与成员面路由（含 `/api/`、`/v1/` 12 条 Verifier Worker POST 路由（非 POST 返回 405，内部路径 404）、`/auth/github/`、`/mcp`、`/install.sh`、`/install.ps1`、`/client/v3/`（静态文件）），`/auth/github/account` 按 `Accept` 头协商 SPA HTML 与 API JSON，并对齐 `4m` 请求体上限与默认上游端口 `8788`。
 - **会话与安全边界**：
