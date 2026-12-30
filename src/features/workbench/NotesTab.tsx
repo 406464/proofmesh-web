@@ -4,7 +4,6 @@ import { useBeforeUnload, useBlocker } from 'react-router-dom';
 import {
   memo,
   useCallback,
-  useDeferredValue,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -22,6 +21,7 @@ import { summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
+import { useCappedNodeFilter } from './nodeSelectFilter';
 import {
   NOTE_KIND_OPTIONS,
   formatTimestamp,
@@ -63,7 +63,6 @@ function UnsavedNoteGuard() {
 }
 
 const MAX_NOTE_NODE_OPTIONS = 300;
-const DEFERRED_NOTE_FILTER_THRESHOLD = 250;
 
 const NotesTimeline = memo(function NotesTimeline({
   notes,
@@ -143,10 +142,14 @@ export function NotesTab({
 
   const [kind, setKind] = useState('proof_idea');
   const [nodeId, setNodeId] = useState('');
-  const [nodeFilter, setNodeFilter] = useState('');
-  const deferredNodeFilter = useDeferredValue(nodeFilter);
   const [content, setContent] = useState('');
   const allNodes = task.nodes ?? [];
+  const {
+    nodeFilter,
+    setNodeFilter,
+    effectiveNeedle: effectiveNodeNeedle,
+    showFilterInput,
+  } = useCappedNodeFilter(allNodes.length, MAX_NOTE_NODE_OPTIONS);
   const nodeById = useMemo(
     () => new Map(allNodes.map((node) => [node.node_id, node])),
     [allNodes],
@@ -169,12 +172,7 @@ export function NotesTab({
   );
 
   const noteNodeOptions = useMemo(() => {
-    const rawNeedle = (
-      allNodes.length >= DEFERRED_NOTE_FILTER_THRESHOLD ? deferredNodeFilter : nodeFilter
-    )
-      .trim()
-      .toLowerCase();
-    if (allNodes.length <= MAX_NOTE_NODE_OPTIONS && !rawNeedle) {
+    if (allNodes.length <= MAX_NOTE_NODE_OPTIONS) {
       return {
         options: allNodes.map((node) => ({
           nodeId: node.node_id,
@@ -190,10 +188,10 @@ export function NotesTab({
     for (const node of allNodes) {
       const statusLabel = nodeStatusMeta(node.status).label;
       if (
-        rawNeedle &&
-        !node.node_id.toLowerCase().includes(rawNeedle) &&
-        !node.status.toLowerCase().includes(rawNeedle) &&
-        !statusLabel.toLowerCase().includes(rawNeedle)
+        effectiveNodeNeedle &&
+        !node.node_id.toLowerCase().includes(effectiveNodeNeedle) &&
+        !node.status.toLowerCase().includes(effectiveNodeNeedle) &&
+        !statusLabel.toLowerCase().includes(effectiveNodeNeedle)
       ) {
         continue;
       }
@@ -225,7 +223,7 @@ export function NotesTab({
       matchedCount,
       truncated: matchedCount > MAX_NOTE_NODE_OPTIONS,
     };
-  }, [allNodes, target, nodeFilter, deferredNodeFilter]);
+  }, [allNodes, target, effectiveNodeNeedle]);
 
   const dirty = Boolean(content || nodeId || kind !== 'proof_idea');
   useUnsavedDraftGuard(dirty);
@@ -339,7 +337,7 @@ export function NotesTab({
               <label className="field-label" htmlFor="wb-note-node">
                 关联节点（可选）
               </label>
-              {allNodes.length > MAX_NOTE_NODE_OPTIONS ? (
+              {showFilterInput ? (
                 <input
                   type="search"
                   className="input"

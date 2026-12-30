@@ -151,4 +151,72 @@ describe('DraftVerifyTab & NotesTab large-tree <select> DOM capping', () => {
       expect(Array.from(select.options).some((opt) => opt.value === 'n-525')).toBe(true);
     });
   });
+
+  it('clears hidden filter restriction and keeps selection when a >300 tree shrinks to <=300 after refresh', async () => {
+    writeStoredToken('pm-test-alice');
+    history.replaceState({}, '', '/workbench/T-large?tab=draft');
+    const baseRoutes = buildLargeTaskRoutes();
+    let shrunk = false;
+    const smallNodes = [
+      {
+        node_id: 'n-0',
+        task_id: 'T-large',
+        parent_node_id: null,
+        status: 'DECOMPOSED',
+        statement: 'lemma root : True',
+        version: 2,
+        depends_on: [],
+      },
+      {
+        node_id: 'n-1-other',
+        task_id: 'T-large',
+        parent_node_id: 'n-0',
+        status: 'OPEN',
+        statement: 'lemma other : True',
+        version: 1,
+        depends_on: [],
+      },
+      {
+        node_id: 'n-550',
+        task_id: 'T-large',
+        parent_node_id: 'n-0',
+        status: 'OPEN',
+        statement: 'lemma kept : True',
+        version: 1,
+        depends_on: [],
+      },
+    ];
+    const dynamicTaskRoute = () => ({
+      body: shrunk
+        ? { ...baseRoutes['/api/tasks/T-large?include_proofs=0'].body, nodes: smallNodes }
+        : baseRoutes['/api/tasks/T-large?include_proofs=0'].body,
+    });
+    mockHost({
+      ...baseRoutes,
+      '/api/tasks/T-large?include_proofs=0': dynamicTaskRoute,
+      '/api/tasks/T-large?include_proofs=1': dynamicTaskRoute,
+    });
+    render(<App />);
+
+    const draftSelect = (await screen.findByLabelText(/目标节点/)) as HTMLSelectElement;
+    const draftFilter = screen.getByLabelText('按关键字检索草稿节点');
+    fireEvent.change(draftFilter, { target: { value: 'n-550' } });
+    await vi.waitFor(() => {
+      expect(Array.from(draftSelect.options).map((o) => o.value)).toContain('n-550');
+    });
+    fireEvent.change(draftSelect, { target: { value: 'n-550' } });
+
+    shrunk = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+
+    await vi.waitFor(() => {
+      expect(screen.queryByLabelText('按关键字检索草稿节点')).toBeNull();
+      expect(Array.from(draftSelect.options).map((o) => o.value)).toEqual([
+        'n-0',
+        'n-1-other',
+        'n-550',
+      ]);
+      expect(draftSelect.value).toBe('n-550');
+    });
+  });
 });

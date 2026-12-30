@@ -1,6 +1,6 @@
 /* Sub-tab 7: Draft Lean proof verification via canonical MCP `submit_proof(mode="draft")`. */
 
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
 import { commands, mcpToolResult } from '@/api/endpoints';
@@ -10,6 +10,7 @@ import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { formatMillis, summarizeText } from '@/core/format';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
+import { useCappedNodeFilter } from './nodeSelectFilter';
 import { nodeStatusMeta, parseListInput, STAGED_HINT } from './utils';
 
 interface DraftDiagnostic {
@@ -60,7 +61,6 @@ interface DraftJob extends JobIdentity {
 const emptyDraft = { proofBody: '', helpers: '', importsRaw: '', revision: 0 };
 const recentJobLimit = 8;
 const MAX_DRAFT_NODE_OPTIONS = 300;
-const DEFERRED_NODE_FILTER_THRESHOLD = 250;
 
 function draftNodePriorityBucket(node: NodeRow, owned: boolean): number {
   if (owned) return 0;
@@ -172,8 +172,12 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   const [jobs, setJobs] = useState<DraftJob[]>([]);
   const [history, setHistory] = useState<{ key: string; id: string }>();
   const [lookupJobId, setLookupJobId] = useState('');
-  const [nodeFilter, setNodeFilter] = useState('');
-  const deferredNodeFilter = useDeferredValue(nodeFilter);
+  const {
+    nodeFilter,
+    setNodeFilter,
+    effectiveNeedle: effectiveNodeNeedle,
+    showFilterInput,
+  } = useCappedNodeFilter(nodes.length, MAX_DRAFT_NODE_OPTIONS);
 
   const selectedNode = useMemo(
     () => (nodeId ? (nodeById.get(nodeId) ?? null) : null),
@@ -193,12 +197,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
 
   const draftNodeOptions = useMemo(() => {
     void expiredAt;
-    const rawNeedle = (
-      nodes.length >= DEFERRED_NODE_FILTER_THRESHOLD ? deferredNodeFilter : nodeFilter
-    )
-      .trim()
-      .toLowerCase();
-    if (nodes.length <= MAX_DRAFT_NODE_OPTIONS && !rawNeedle) {
+    if (nodes.length <= MAX_DRAFT_NODE_OPTIONS) {
       return {
         options: nodes.map((node) => {
           const owned = !leaseProblem(node, memberId, clockOffsetMs);
@@ -216,11 +215,11 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
     for (const node of nodes) {
       const statusLabel = nodeStatusMeta(node.status).label;
       if (
-        rawNeedle &&
-        !node.node_id.toLowerCase().includes(rawNeedle) &&
-        !node.status.toLowerCase().includes(rawNeedle) &&
-        !statusLabel.toLowerCase().includes(rawNeedle) &&
-        !(node.claimed_by ?? '').toLowerCase().includes(rawNeedle)
+        effectiveNodeNeedle &&
+        !node.node_id.toLowerCase().includes(effectiveNodeNeedle) &&
+        !node.status.toLowerCase().includes(effectiveNodeNeedle) &&
+        !statusLabel.toLowerCase().includes(effectiveNodeNeedle) &&
+        !(node.claimed_by ?? '').toLowerCase().includes(effectiveNodeNeedle)
       ) {
         continue;
       }
@@ -274,8 +273,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   }, [
     nodes,
     selectedNode,
-    nodeFilter,
-    deferredNodeFilter,
+    effectiveNodeNeedle,
     memberId,
     clockOffsetMs,
     expiredAt,
@@ -470,7 +468,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                 <label className="field-label" htmlFor="wb-draft-node">
                   目标节点 *
                 </label>
-                {nodes.length > MAX_DRAFT_NODE_OPTIONS ? (
+                {showFilterInput ? (
                   <input
                     type="search"
                     className="input"
