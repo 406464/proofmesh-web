@@ -49,13 +49,21 @@ export interface PointsSnapshot {
   details: AccountPointsDetails | null;
 }
 
-// Keep only the cooldown, never an account payload. The same client can return
-// to /account before Retry-After expires after a route change.
+// Both guards survive route changes without keeping account payloads. A retry
+// deadline expiring is not proof of access to a previously denied snapshot.
 const pointsCooldowns = new WeakMap<ApiClient, Map<string, ApiError>>();
+type DeniedSnapshot = 'board' | 'withDetails';
+const pointsDenials = new WeakMap<ApiClient, Map<string, DeniedSnapshot>>();
+
+export function pointsAccessDenied(client: ApiClient, memberId: string) {
+  return pointsDenials.get(client)?.has(memberId.toLowerCase()) ?? false;
+}
 
 export function createPointsReader(client: ApiClient, memberId: string, hasDetail: boolean) {
   const deadlines = pointsCooldowns.get(client) ?? new Map<string, ApiError>();
   pointsCooldowns.set(client, deadlines);
+  const denials = pointsDenials.get(client) ?? new Map<string, DeniedSnapshot>();
+  pointsDenials.set(client, denials);
   const key = memberId.toLowerCase();
   const retry = { error: null as ApiError | null };
   const recordLimit = (error: ApiError) => {
@@ -80,8 +88,17 @@ export function createPointsReader(client: ApiClient, memberId: string, hasDetai
     const [board, details] = await Promise.all([
       readPointsSource(readAccountLeaderboard(client, signal), recordLimit),
       hasDetail ? readPointsSource(readAccountPoints(client, memberId, signal), recordLimit) : null,
-    ]);
+    ]).catch((error: unknown) => {
+      if (!signal.aborted && error instanceof ApiError && error.unauthorized) {
+        if (hasDetail || !denials.has(key)) denials.set(key, hasDetail ? 'withDetails' : 'board');
+      }
+      throw error;
+    });
     if (retry.error) throw retry.error;
+    // Optional sources may return a partial snapshot on outage. A denied
+    // account needs a complete, fresh read before parent-provided data is safe.
+    if (!signal.aborted && board.data && (!hasDetail || details?.data)
+      && (hasDetail || denials.get(key) !== 'withDetails')) denials.delete(key);
     return { board, details: details?.data ?? null };
   };
 }

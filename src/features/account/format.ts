@@ -27,8 +27,8 @@ export function formatTimestamp(unixSeconds: number | null | undefined): string 
 /** Formats integer or decimal scores cleanly; never renders NaN or undefined. */
 export function formatScore(value: number | null | undefined): string {
   if (!isFiniteNumber(value)) return DASH;
-  if (Number.isInteger(value)) return value.toLocaleString('zh-CN');
-  return Number(value.toFixed(1)).toLocaleString('zh-CN');
+  // The points ledger settles awards and reversals to hundredths.
+  return value.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 }
 
 /** Visual tone for member roles using the shared avocado palette. */

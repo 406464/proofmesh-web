@@ -17,6 +17,16 @@ function show(solved: {task_id:string; node_id:string; solved_at?:number}[]=node
 }
 
 describe('review #317', () => {
+  it('preserves hundredths in leaderboard totals and pool splits', async () => {
+    mockHost({ '/api/leaderboard': { body: {
+      scoring_source: 'proofmesh-points',
+      members: [{ ...known, total_score: 0.04, solve_score: 0.01, compute_score: 0.03 }],
+    } } });
+    const panel = show();
+    expect(await panel.findByText('0.04')).toBeInTheDocument();
+    expect(panel.getByText('0.01 积分')).toBeInTheDocument();
+    expect(panel.getByText('0.03 积分')).toBeInTheDocument();
+  });
   it('does not label the first eight lexical IDs as the most recent', async () => {
     mockHost({'/api/leaderboard':{body:{ members:[known] }}});
     const panel = show();
@@ -106,5 +116,80 @@ describe('review #317', () => {
     await act(async () => { fireEvent(document, new Event('visibilitychange')); });
     expect(panel.getByText(/请求过于频繁/)).toBeInTheDocument();
     expect(panel.queryByText('257')).not.toBeInTheDocument();
+    expect(panel.queryByText('1,280')).not.toBeInTheDocument();
+    expect(panel.queryByText('A01 / leaf')).not.toBeInTheDocument();
+  });
+  it('keeps a denied account hidden across remount and cooldown until reads succeed', async () => {
+    let status = 403;
+    const { calls } = mockHost({
+      '/api/leaderboard': () => status === 200 ? { body: { members: [known] } }
+        : { status, headers: { 'Retry-After': '90' } },
+    });
+    const client = new ApiClient(() => '');
+    const panel = <MemoryRouter><AccountPointsPanel client={client} memberId="octo"
+      credits={{ main_site: { points: 1280 } }} solved={nodes} /></MemoryRouter>;
+    const first = render(panel);
+    await screen.findByText(/当前会话无法读取/);
+    status = 429;
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    await screen.findByText(/请求过于频繁/);
+    first.unmount();
+
+    render(panel);
+    expect(screen.queryByText('1,280')).not.toBeInTheDocument();
+    expect(screen.queryByText('A01 / leaf')).not.toBeInTheDocument();
+    await screen.findByText(/请求过于频繁/);
+    expect(screen.queryByText('1,280')).not.toBeInTheDocument();
+    expect(screen.queryByText('A01 / leaf')).not.toBeInTheDocument();
+    expect(calls).toHaveLength(2);
+    try {
+      vi.setSystemTime(Date.now() + 91_000);
+      status = 500;
+      await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+      expect(screen.queryByText('1,280')).not.toBeInTheDocument();
+      expect(screen.queryByText('A01 / leaf')).not.toBeInTheDocument();
+      status = 200;
+      await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+      expect(screen.getByText('257')).toBeInTheDocument();
+      expect(screen.getByText('1,280')).toBeInTheDocument();
+      expect(screen.getByText('A01 / leaf')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('requires a fresh detail read after a detail denial, scoped to client and member', async () => {
+    let status = 401;
+    mockHost({
+      '/api/leaderboard': { body: { members: [known] } },
+      '/api/me/points': () => status === 200 ? { body: { member_id: 'octo' } } : { status },
+    });
+    const client = new ApiClient(() => '');
+    const panel = (api: ApiClient, member: string, details: boolean) =>
+      <MemoryRouter><AccountPointsPanel client={api} memberId={member}
+        capabilities={details ? ['member_points'] : []}
+        credits={{ main_site: { points: 1280 } }} solved={nodes} /></MemoryRouter>;
+    const first = render(panel(client, 'octo', true));
+    await screen.findByText(/当前会话无法读取/);
+    first.unmount();
+
+    const otherMember = render(panel(client, 'second', false));
+    expect(await screen.findByText('1,280')).toBeInTheDocument();
+    otherMember.unmount();
+    const otherClient = render(panel(new ApiClient(() => ''), 'octo', false));
+    expect(await screen.findByText('257')).toBeInTheDocument();
+    otherClient.unmount();
+
+    const current = render(panel(client, 'octo', false));
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(screen.queryByText('1,280')).not.toBeInTheDocument();
+    status = 500;
+    current.rerender(panel(client, 'octo', true));
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(screen.queryByText('257')).not.toBeInTheDocument();
+    expect(screen.queryByText('A01 / leaf')).not.toBeInTheDocument();
+    status = 200;
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(screen.getByText('257')).toBeInTheDocument();
+    expect(screen.getByText('A01 / leaf')).toBeInTheDocument();
   });
 });

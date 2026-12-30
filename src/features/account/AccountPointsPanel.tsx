@@ -7,7 +7,8 @@ import { formatInteger, formatPercent } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { formatScore, formatTimestamp, isFiniteNumber } from './format';
 import {
-  contributionBreakdown, createPointsReader, findRankedMember, leaseProgress, pointsTimeline, type Contribution, type PointsSnapshot,
+  contributionBreakdown, createPointsReader, findRankedMember, leaseProgress, pointsAccessDenied, pointsTimeline,
+  type Contribution, type PointsSnapshot,
 } from './points';
 import './AccountPointsPanel.css';
 
@@ -30,13 +31,15 @@ export function AccountPointsPanel({ memberId, client, capabilities, credits, so
     interval: pollIntervalMs,
     clearDataOnUnauthorized: true,
   });
-  const denied = query.error instanceof ApiError && query.error.unauthorized;
+  const denied = memberId && pointsAccessDenied(client, memberId);
+  const rateLimit = query.error instanceof ApiError && query.error.rateLimited ? query.error : null;
   return (
     <section className="card account-points" aria-label="个人积分">
       <header className="account-points-header">
         <h2>个人积分</h2>
         {memberId && <Link to="/monitor?tab=leaderboard">查看全站排行榜</Link>}
       </header>
+      {rateLimit && <p role="status">{pointsRateLimitMessage(rateLimit)}</p>}
       {!memberId ? <p>绑定具名成员身份后即可查看个人积分。</p>
         : denied ? <p role="status">当前会话无法读取个人积分。请检查成员凭据。</p>
         : <PointsContent
@@ -79,14 +82,13 @@ function PointsContent({
   const zero = score === 0;
   return (
     <>
-      {rateLimit && <p role="status">{pointsRateLimitMessage(rateLimit)}</p>}
       {boardError && !legacyFallback && !rateLimit ? <p role="status">暂时无法读取积分榜，请稍后再试。</p> : null}
       {!data && !error && <p role="status">正在读取积分榜…</p>}
       <dl className="account-points-totals" aria-label="积分来源">
         <div>
           <dt>内部贡献分</dt>
           <dd className="account-points-score">
-            {isFiniteNumber(score) ? (boardData ? formatInteger(score) : formatScore(score)) : '—'}
+            {formatScore(score)}
           </dd>
         </div>
         <div>
