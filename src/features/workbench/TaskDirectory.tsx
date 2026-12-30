@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { errorMessage } from '@/api/client';
+import { ApiError, errorMessage } from '@/api/client';
 import { reads } from '@/api/endpoints';
 import type { TaskCatalogPage, TaskListItem } from '@/api/types';
 import { Badge, Pager, usePagination } from '@/components/ui';
@@ -51,12 +51,52 @@ export interface TaskDirectoryProps {
   canCreate: boolean;
   pagedCatalog?: boolean;
   catalogRevision?: number;
+  onCatalogUnsupported?: () => void;
   onRefresh: () => void;
   onOpenCreate: () => void;
 }
 
 const CATALOG_SEARCH_DEBOUNCE_MS = 180;
 const CATALOG_MAX_PAGE_SIZE = 100;
+
+class CatalogUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CatalogUnsupportedError';
+  }
+}
+
+interface RetainedCatalogSnapshot {
+  identity: string;
+  paramsKey: string;
+  page: number;
+  limit: number;
+  catalog: TaskCatalogPage;
+}
+
+function isTaskCatalogPage(value: unknown): value is TaskCatalogPage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.items)) return false;
+  if (typeof record.total !== 'number' || !Number.isFinite(record.total) || record.total < 0) {
+    return false;
+  }
+  if (
+    'page' in record
+    && record.page !== undefined
+    && (typeof record.page !== 'number' || !Number.isFinite(record.page) || record.page < 1)
+  ) {
+    return false;
+  }
+  if (
+    'limit' in record
+    && record.limit !== undefined
+    && (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit < 1)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export function TaskDirectory({
   tasks,
@@ -65,10 +105,12 @@ export function TaskDirectory({
   canCreate,
   pagedCatalog = false,
   catalogRevision = 0,
+  onCatalogUnsupported,
   onRefresh,
   onOpenCreate,
 }: TaskDirectoryProps) {
-  const { client, authEpoch } = useSessionAccess();
+  const { client, authEpoch, memberId } = useSessionAccess();
+  const catalogIdentity = JSON.stringify([authEpoch, memberId ?? null]);
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get('q') ?? '';
   const status = readStatus(searchParams.get('status'));
@@ -105,26 +147,83 @@ export function TaskDirectory({
     }),
     [catalogPageNum, catalogPageSize, debouncedQuery, status, attentionOnly, leasedOnly, order],
   );
+  const catalogParamsKey = useMemo(() => JSON.stringify(catalogParams), [catalogParams]);
 
   const catalogQuery = useQuery<TaskCatalogPage>({
-    key: pagedCatalog ? JSON.stringify(['wb-catalog', authEpoch, catalogRevision, catalogParams]) : null,
+    key: pagedCatalog ? JSON.stringify(['wb-catalog', catalogIdentity, catalogRevision, catalogParams]) : null,
     enabled: pagedCatalog,
-    fetcher: (signal) => reads.taskCatalog(client, catalogParams, signal),
+    clearDataOnUnauthorized: true,
+    fetcher: async (signal) => {
+      try {
+        const payload: unknown = await reads.taskCatalog(client, catalogParams, signal);
+        if (!isTaskCatalogPage(payload)) {
+          throw new CatalogUnsupportedError('当前 Host 返回的任务目录不是分页结构');
+        }
+        return payload;
+      } catch (caught) {
+        if (caught instanceof ApiError && caught.status === 400) {
+          throw new CatalogUnsupportedError(caught.message);
+        }
+        throw caught;
+      }
+    },
   });
 
-  const lastCatalogRef = useRef<TaskCatalogPage | null>(null);
-  const lastUnfilteredTotalRef = useRef<number | null>(null);
   useEffect(() => {
+    if (pagedCatalog && catalogQuery.error instanceof CatalogUnsupportedError && onCatalogUnsupported) {
+      onCatalogUnsupported();
+    }
+  }, [pagedCatalog, catalogQuery.error, onCatalogUnsupported]);
+
+  const lastCatalogRef = useRef<RetainedCatalogSnapshot | null>(null);
+  const lastUnfilteredTotalRef = useRef<{ identity: string; total: number } | null>(null);
+  const isCatalogAuthError =
+    catalogQuery.error instanceof ApiError && catalogQuery.error.unauthorized;
+  if (isCatalogAuthError || (lastCatalogRef.current && lastCatalogRef.current.identity !== catalogIdentity)) {
     lastCatalogRef.current = null;
+  }
+  if (
+    isCatalogAuthError
+    || (lastUnfilteredTotalRef.current && lastUnfilteredTotalRef.current.identity !== catalogIdentity)
+  ) {
     lastUnfilteredTotalRef.current = null;
-  }, [authEpoch]);
-  if (catalogQuery.data) {
-    lastCatalogRef.current = catalogQuery.data;
+  }
+
+  let currentSnapshot: RetainedCatalogSnapshot | null = null;
+  if (pagedCatalog && catalogQuery.data && !isCatalogAuthError) {
+    const resolvedPage =
+      typeof catalogQuery.data.page === 'number' && Number.isSafeInteger(catalogQuery.data.page) && catalogQuery.data.page > 0
+        ? catalogQuery.data.page
+        : catalogParams.page;
+    const resolvedLimit =
+      typeof catalogQuery.data.limit === 'number' && Number.isSafeInteger(catalogQuery.data.limit) && catalogQuery.data.limit > 0
+        ? catalogQuery.data.limit
+        : catalogParams.limit;
+    currentSnapshot = {
+      identity: catalogIdentity,
+      paramsKey: catalogParamsKey,
+      page: resolvedPage,
+      limit: resolvedLimit,
+      catalog: catalogQuery.data,
+    };
+    lastCatalogRef.current = currentSnapshot;
     if (!debouncedQuery && status === 'ALL' && !attentionOnly && !leasedOnly) {
-      lastUnfilteredTotalRef.current = catalogQuery.data.total;
+      lastUnfilteredTotalRef.current = {
+        identity: catalogIdentity,
+        total: catalogQuery.data.total,
+      };
     }
   }
-  const activeCatalog = catalogQuery.data ?? lastCatalogRef.current;
+  const retainedSnapshot =
+    pagedCatalog && !isCatalogAuthError && lastCatalogRef.current?.identity === catalogIdentity
+      ? lastCatalogRef.current
+      : null;
+  const activeSnapshot = pagedCatalog ? (currentSnapshot ?? retainedSnapshot) : null;
+  const activeCatalog = activeSnapshot?.catalog ?? null;
+  const retainedUnfilteredTotal =
+    pagedCatalog && !isCatalogAuthError && lastUnfilteredTotalRef.current?.identity === catalogIdentity
+      ? lastUnfilteredTotalRef.current.total
+      : null;
 
   useEffect(() => {
     if (!pagedCatalog || !catalogQuery.data) return;
@@ -157,8 +256,8 @@ export function TaskDirectory({
       if (activeCatalog?.status_counts) {
         return activeCatalog.status_counts as Partial<Record<StatusFilter, number>>;
       }
-      if (typeof lastUnfilteredTotalRef.current === 'number') {
-        return { ALL: lastUnfilteredTotalRef.current };
+      if (typeof retainedUnfilteredTotal === 'number') {
+        return { ALL: retainedUnfilteredTotal };
       }
       return null;
     }
@@ -180,7 +279,7 @@ export function TaskDirectory({
       if ((task.pending_replan_proposals ?? 0) > 0) counts.PENDING_PROPOSALS += 1;
     }
     return counts;
-  }, [pagedCatalog, activeCatalog, tasks]);
+  }, [pagedCatalog, activeCatalog, retainedUnfilteredTotal, tasks]);
 
   const attentionCount = useMemo<number | null>(() => {
     if (pagedCatalog) {
@@ -227,17 +326,30 @@ export function TaskDirectory({
     else localPager.setPage(1);
   };
 
-  const effectiveLoading = pagedCatalog ? catalogQuery.loading : loading;
-  const effectiveError = pagedCatalog ? catalogQuery.error : error;
+  const isFallingBackToLegacy =
+    pagedCatalog && Boolean(onCatalogUnsupported) && catalogQuery.error instanceof CatalogUnsupportedError;
+  const isDebouncePending = pagedCatalog && query.trim() !== debouncedQuery;
+  const effectiveLoading = pagedCatalog
+    ? (catalogQuery.loading || isDebouncePending || isFallingBackToLegacy)
+    : loading;
+  const effectiveError = pagedCatalog
+    ? (isFallingBackToLegacy ? null : catalogQuery.error)
+    : error;
   const effectiveRefresh = pagedCatalog ? catalogQuery.refresh : onRefresh;
   const hasLoadedRows = pagedCatalog ? Boolean(activeCatalog && activeCatalog.items.length > 0) : tasks.length > 0;
+  const isShowingPreviousSnapshot =
+    pagedCatalog
+    && activeSnapshot !== null
+    && (isDebouncePending || currentSnapshot === null || activeSnapshot.paramsKey !== catalogParamsKey);
   const totalMatched = pagedCatalog ? (activeCatalog?.total ?? 0) : filtered.length;
+  const displayedPage = pagedCatalog ? (activeSnapshot?.page ?? catalogPageNum) : localPager.page;
+  const displayedPageSize = pagedCatalog ? (activeSnapshot?.limit ?? catalogPageSize) : localPager.pageSize;
   const currentPage = pagedCatalog ? catalogPageNum : localPager.page;
   const currentPageSize = pagedCatalog ? catalogPageSize : localPager.pageSize;
   const currentPageCount = pagedCatalog
     ? Math.max(1, Math.ceil(totalMatched / currentPageSize))
     : localPager.pageCount;
-  const rangeStart = pagedCatalog ? (currentPage - 1) * currentPageSize : localPager.start;
+  const rangeStart = pagedCatalog ? (displayedPage - 1) * displayedPageSize : localPager.start;
   const visible = pagedCatalog
     ? (activeCatalog?.items ?? [])
     : filtered.slice(localPager.start, localPager.end);
@@ -355,20 +467,32 @@ export function TaskDirectory({
       </section>
 
       {effectiveError && hasLoadedRows ? (
-        <div className="stale-banner" role="status">
-          <span>任务目录刷新失败，显示上次成功读取的数据。</span>
+        <div className="stale-banner" role="alert">
+          <span>
+            {isShowingPreviousSnapshot
+              ? `任务目录加载失败（${errorMessage(effectiveError)}），当前仍显示第 ${formatInteger(displayedPage)} 页上次成功读取的数据。`
+              : `任务目录刷新失败（${errorMessage(effectiveError)}），显示上次成功读取的数据。`}
+          </span>
           <button type="button" className="text-button" onClick={effectiveRefresh}>重试</button>
+        </div>
+      ) : !effectiveError && hasLoadedRows && (isShowingPreviousSnapshot || (pagedCatalog && effectiveLoading)) ? (
+        <div className="stale-banner" role="status">
+          <span>
+            {isShowingPreviousSnapshot
+              ? `正在加载新筛选或页码，当前暂显第 ${formatInteger(displayedPage)} 页上次成功读取的结果…`
+              : '正在刷新任务目录，当前显示上次成功读取的数据…'}
+          </span>
         </div>
       ) : null}
 
-      {effectiveError && !(pagedCatalog ? Boolean(activeCatalog) : tasks.length > 0) ? (
+      {effectiveError && !hasLoadedRows ? (
         <section className="card empty-state" role="alert">
           <p>暂时无法读取任务目录：{errorMessage(effectiveError)}</p>
           <button type="button" className="button button-small" onClick={effectiveRefresh}>
             重试
           </button>
         </section>
-      ) : effectiveLoading && !(pagedCatalog ? Boolean(activeCatalog) : tasks.length > 0) ? (
+      ) : effectiveLoading && !hasLoadedRows ? (
         <div className="wb-task-grid" aria-busy="true">
           {[0, 1, 2, 3].map((idx) => (
             <div key={idx} className="card skeleton-card" />
@@ -392,6 +516,7 @@ export function TaskDirectory({
           <div className="wb-results-bar">
             <p className="hint" aria-live="polite">
               显示 {rangeStart + 1}–{rangeEnd} / 共 {formatInteger(totalMatched)} 项任务
+              {isShowingPreviousSnapshot ? '（上次结果）' : ''}
             </p>
             {isFiltered ? (
               <button type="button" className="text-button" onClick={clearFilters}>清除筛选</button>

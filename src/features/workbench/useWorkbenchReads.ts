@@ -10,9 +10,16 @@ import { applyObservedNodeDetail } from './utils';
 type WorkbenchTask = TaskDetail & { tree?: TreeOverview };
 
 export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, needsNodes: boolean) {
-  const { bootstrap, client, authEpoch, memberId } = useSessionAccess();
+  const { bootstrap, client, authEpoch, memberId, refreshBootstrap } = useSessionAccess();
   const paged = bootstrap.task_tree_pages === true;
-  const pagedCatalog = bootstrap.task_catalog_pages === true;
+  const catalogCapabilityKey = `${authEpoch}:${bootstrap.version ?? ''}`;
+  const [catalogFallbackKey, setCatalogFallbackKey] = useState<string | null>(null);
+  const pagedCatalog =
+    bootstrap.task_catalog_pages === true && catalogFallbackKey !== catalogCapabilityKey;
+  const disablePagedCatalog = useCallback(() => {
+    setCatalogFallbackKey(catalogCapabilityKey);
+    void refreshBootstrap().catch(() => undefined);
+  }, [catalogCapabilityKey, refreshBootstrap]);
   const scope = enabled && taskId ? JSON.stringify([taskId, authEpoch, memberId, paged]) : null;
   const [switcher, setSwitcher] = useState<string | null>(null);
   const showDirectory = !taskId ? !pagedCatalog : (!paged || switcher === scope);
@@ -86,6 +93,7 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
   const taskQuery = { ...(paged ? overview : summary), data, refresh, mutate };
   return {
     tasksQuery, taskQuery, treeRevision, refreshOverview: overview.refresh, observeNodeDetail,
+    pagedCatalog, disablePagedCatalog,
     showDirectory, openSwitcher: () => setSwitcher(scope),
     waitingForNodes: paged && needsNodes && !editor,
     nodeListError: paged && needsNodes ? summary.error : null,

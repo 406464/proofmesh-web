@@ -139,7 +139,7 @@ export function WorkbenchPage() {
 
   const needsNodes = activeTab === 'notes' || activeTab === 'proposals' || activeTab === 'draft';
   const {
-    tasksQuery, taskQuery, waitingForNodes, nodeListError, showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
+    tasksQuery, taskQuery, waitingForNodes, nodeListError, pagedCatalog, disablePagedCatalog, showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
   } = useWorkbenchReads(taskId, canLoadWorkbench, needsNodes);
   const tasks: TaskListItem[] = tasksQuery.data ?? [];
   const task = taskQuery.data?.task_id === taskId ? taskQuery.data : null;
@@ -346,8 +346,9 @@ export function WorkbenchPage() {
           loading={tasksQuery.loading}
           error={tasksQuery.error}
           canCreate={canCreateTask}
-          pagedCatalog={session.bootstrap.task_catalog_pages === true}
+          pagedCatalog={pagedCatalog}
           catalogRevision={catalogRevision}
+          onCatalogUnsupported={disablePagedCatalog}
           onRefresh={tasksQuery.refresh}
           onOpenCreate={() => setCreateOwner(createIdentity)}
         />
