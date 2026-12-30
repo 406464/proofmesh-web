@@ -948,4 +948,44 @@ describe('personal points panel', () => {
     expect(within(panel).queryByText('721 积分')).not.toBeInTheDocument();
     expect(within(panel).queryByText('257')).not.toBeInTheDocument();
   });
+
+  it('displays fractional S1 season points and preserves historical cumulative score on the account card', async () => {
+    mockHost({
+      ...signedInBootstrap,
+      'POST /auth/github/account': { body: sampleAccount({ credits: undefined }) },
+      '/api/me/agents?activity=1': { body: sampleAgents() },
+      '/api/leaderboard': {
+        body: {
+          ...pointsBoard([
+            {
+              ...contributionRow,
+              member: 'octo',
+              total_score: 0.27,
+              solve_score: 0.27,
+              compute_score: 0,
+              share_pct: 1.7,
+            },
+          ]),
+          scoring_source: 'proofmesh-points',
+          historical_leaderboard: {
+            scoring_source: 'legacy',
+            scoring_formula: 'legacy formula',
+            members: [
+              { ...contributionRow, member: 'grace', total_score: 640, verified_leaves: 80 },
+              { ...contributionRow, member: 'octo', total_score: 303, verified_leaves: 42 },
+            ],
+          },
+        },
+      },
+    });
+
+    renderAt('/account');
+    const panel = await screen.findByRole('region', { name: '个人积分' });
+    const totals = within(panel).getByLabelText('积分来源');
+    expect(await within(totals).findByText('0.27')).toBeInTheDocument();
+    expect(within(totals).getByText('S1 动态奖池赛季')).toBeInTheDocument();
+    expect(within(totals).getByText('历史累计贡献分')).toBeInTheDocument();
+    expect(within(totals).getByText('303')).toBeInTheDocument();
+    expect(within(totals).getByText('历史排名 #2 · 42 叶子')).toBeInTheDocument();
+  });
 });

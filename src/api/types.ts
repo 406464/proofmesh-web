@@ -582,6 +582,7 @@ export interface TaskDetail extends TaskListItem {
 
 export interface CreditMember {
   member: string;
+  online?: boolean;
   solve_score?: number;
   compute_score?: number;
   total_score: number;
@@ -818,6 +819,15 @@ export interface VerifierPool {
   workers: PoolWorker[];
 }
 
+export interface HistoricalLeaderboard {
+  scoring_source?: string;
+  tasks_total?: number;
+  tasks_merged?: number;
+  members: CreditMember[];
+  scoring_formula: string;
+  leaderboard_markdown?: string;
+}
+
 /** `GET /api/leaderboard` */
 export interface Leaderboard {
   scoring_source?: string;
@@ -826,6 +836,7 @@ export interface Leaderboard {
   members: CreditMember[];
   totals?: Record<string, number>;
   scoring_formula: string;
+  historical_leaderboard?: HistoricalLeaderboard;
 }
 
 /* ----------------------------------- MCP ----------------------------------- */

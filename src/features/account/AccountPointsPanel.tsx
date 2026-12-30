@@ -1,4 +1,4 @@
-﻿import { Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useMemo } from 'react';
 import { ApiError, errorMessage, type ApiClient } from '@/api/client';
 import type { GithubAccount, WorkNodeRef } from '@/api/types';
@@ -61,14 +61,18 @@ function PointsContent({
   const boardError = data?.board.error;
   const detailData = data?.details ?? null;
   const ranked = findRankedMember(boardData, memberId);
+  const historicalRanked = findRankedMember(boardData?.historical_leaderboard, memberId);
+  const hasHistoricalRecord =
+    historicalRanked !== null && isFiniteNumber(historicalRanked.member.total_score) && historicalRanked.member.total_score > 0;
   const member = ranked?.member;
+  const displayMember = member ?? historicalRanked?.member;
   const internal = credits?.internal;
   const mainSite = credits?.main_site;
   const legacyFallback = boardError instanceof ApiError && boardError.status === 404;
   const score = boardData ? (member ? member.total_score : 0) : legacyFallback ? internal?.score : undefined;
   const share = boardData ? member?.share_pct : legacyFallback ? internal?.share_pct : undefined;
   const rank = boardData ? ranked?.rank : legacyFallback ? internal?.rank : undefined;
-  const breakdown = contributionBreakdown(member, detailData);
+  const breakdown = contributionBreakdown(displayMember, detailData);
   const trend = pointsTimeline(detailData, solved);
   const quota = leaseProgress(detailData);
   const rateLimit = error instanceof ApiError && error.rateLimited ? error : null;
@@ -82,8 +86,9 @@ function PointsContent({
         <div>
           <dt>内部贡献分</dt>
           <dd className="account-points-score">
-            {isFiniteNumber(score) ? (boardData ? formatInteger(score) : formatScore(score)) : '—'}
+            {isFiniteNumber(score) ? formatScore(score) : '—'}
           </dd>
+          {boardData?.historical_leaderboard && <dd className="hint">S1 动态奖池赛季</dd>}
         </div>
         <div>
           <dt>全站排名</dt>
@@ -93,6 +98,15 @@ function PointsContent({
           <dt>全站贡献占比</dt>
           <dd>{isFiniteNumber(share) ? `占比 ${formatPercent(share)}` : '—'}</dd>
         </div>
+        {hasHistoricalRecord && historicalRanked && (
+          <div>
+            <dt>历史累计贡献分</dt>
+            <dd className="account-points-score">{formatScore(historicalRanked.member.total_score)}</dd>
+            <dd className="hint">
+              历史排名 #{formatInteger(historicalRanked.rank)} · {formatInteger(historicalRanked.member.verified_leaves)} 叶子
+            </dd>
+          </div>
+        )}
         {mainSite && isFiniteNumber(mainSite.points) && (
           <div>
             <dt>主站积分</dt>
@@ -104,16 +118,22 @@ function PointsContent({
           </div>
         )}
       </dl>
-      {zero && <p>暂无积分。<Link to="/workbench">前往工作台</Link>认领节点，开始贡献。</p>}
+      {zero && (
+        hasHistoricalRecord ? (
+          <p>当前 S1 新赛季暂无入账积分（历史累计贡献已保留）。<Link to="/workbench">前往工作台</Link>认领节点，参与动态奖池。</p>
+        ) : (
+          <p>暂无积分。<Link to="/workbench">前往工作台</Link>认领节点，开始贡献。</p>
+        )
+      )}
       {(boardData || detailData) && (
         <div className="account-points-grid">
           <section aria-label="贡献来源">
             <h3>贡献来源</h3>
             <ContributionChart parts={breakdown.parts} unit={breakdown.unit} />
             {breakdown.counts && <ContributionChart parts={breakdown.counts} unit="次" />}
-            {member && (
+            {displayMember && (
               <p className="hint">
-                活跃 {formatInteger(member.active_minutes)} 分钟 · 自报 Token {formatInteger(member.self_reported_tokens)}
+                活跃 {formatInteger(displayMember.active_minutes)} 分钟 · 自报 Token {formatInteger(displayMember.self_reported_tokens)}
               </p>
             )}
           </section>
