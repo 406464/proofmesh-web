@@ -101,8 +101,8 @@ function SettingHelpTip({ label, text }: { label: string; text: string }) {
 function noticeStatus(
   row: MergedNoticeRow,
   scheduleGeneration?: number,
+  nowSec: number = Date.now() / 1000,
 ): { label: string; tone: 'flesh' | 'skin' | 'pit' | 'muted'; canRevoke: boolean; isHistory: boolean } {
-  const nowSec = Date.now() / 1000;
   if (row.revoked_at) return { label: '已撤销', tone: 'muted', canRevoke: false, isHistory: true };
   if (row.expires_at && row.expires_at <= nowSec) return { label: '已过期', tone: 'muted', canRevoke: false, isHistory: true };
   if (row.action !== 'inform') {
@@ -121,6 +121,39 @@ function noticeStatus(
     return { label: '待生效', tone: 'skin', canRevoke: true, isHistory: false };
   }
   return { label: '生效中', tone: 'flesh', canRevoke: true, isHistory: false };
+}
+
+function useNoticeBoundaryNowSec(notices: MergedNoticeRow[]): number {
+  const [, setTick] = useState(0);
+  const boundariesMs = useMemo(() => {
+    const set = new Set<number>();
+    for (const row of notices) {
+      if (row.revoked_at) continue;
+      if (typeof row.starts_at === 'number' && Number.isFinite(row.starts_at) && row.starts_at > 0) {
+        set.add(Math.ceil(row.starts_at * 1000));
+      }
+      if (typeof row.expires_at === 'number' && Number.isFinite(row.expires_at) && row.expires_at > 0) {
+        set.add(Math.ceil(row.expires_at * 1000));
+      }
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [notices]);
+
+  const now = Date.now();
+  let phase = 0;
+  while (phase < boundariesMs.length && boundariesMs[phase] <= now) {
+    phase += 1;
+  }
+  const nextBoundaryMs = phase < boundariesMs.length ? boundariesMs[phase] : null;
+
+  useEffect(() => {
+    if (nextBoundaryMs === null) return;
+    const delay = Math.min(2_147_483_647, Math.max(0, nextBoundaryMs - Date.now() + 10));
+    const timer = window.setTimeout(() => setTick((v) => v + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [nextBoundaryMs]);
+
+  return useMemo(() => Date.now() / 1000, [boundariesMs, phase]);
 }
 
 function mergeNotices(broadcasts: BroadcastNotice[] | undefined, siteNotices: SiteNotice[] | undefined): MergedNoticeRow[] {
@@ -448,16 +481,18 @@ function NoticesSection({
   const [viewingNotice, setViewingNotice] = useState<MergedNoticeRow | null>(null);
   const requestKeyRef = useRef('');
 
+  const boundaryNowSec = useNoticeBoundaryNowSec(notices);
+
   const { activeNotices, historyNotices } = useMemo(() => {
     const activeList: MergedNoticeRow[] = [];
     const historyList: MergedNoticeRow[] = [];
     for (const row of notices) {
-      const st = noticeStatus(row, schedule?.generation);
+      const st = noticeStatus(row, schedule?.generation, boundaryNowSec);
       if (st.isHistory) historyList.push(row);
       else activeList.push(row);
     }
     return { activeNotices: activeList, historyNotices: historyList };
-  }, [notices, schedule?.generation]);
+  }, [notices, schedule?.generation, boundaryNowSec]);
 
   useUnsavedDraft(Boolean(
     body || taskId || startsAt || expiresAt || deadline || isPublic ||
@@ -624,7 +659,7 @@ function NoticesSection({
         key: 'status',
         header: '状态',
         render: (row) => {
-          const st = noticeStatus(row, scheduleGeneration);
+          const st = noticeStatus(row, scheduleGeneration, boundaryNowSec);
           return <Badge tone={st.tone}>{st.label}</Badge>;
         },
       },
@@ -632,7 +667,7 @@ function NoticesSection({
         key: 'actions',
         header: '操作',
         render: (row) => {
-          const st = noticeStatus(row, scheduleGeneration);
+          const st = noticeStatus(row, scheduleGeneration, boundaryNowSec);
           return (
             <div className="admin-cell-actions">
               <button
@@ -655,7 +690,7 @@ function NoticesSection({
         },
       },
     ],
-    [handleRevoke, revokingId, scheduleGeneration],
+    [boundaryNowSec, handleRevoke, revokingId, scheduleGeneration],
   );
 
   return (
@@ -898,7 +933,7 @@ function NoticesSection({
         }
       >
         {viewingNotice ? (() => {
-          const st = noticeStatus(viewingNotice, schedule?.generation);
+          const st = noticeStatus(viewingNotice, schedule?.generation, boundaryNowSec);
           return (
             <div className="stack">
               <div className="admin-badge-list">
