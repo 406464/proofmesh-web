@@ -205,6 +205,38 @@ describe('monitor page', () => {
     expect(calls.some(({ path }) => path === '/api/verifiers')).toBe(false);
   });
 
+  it('omits tasks_summary on the overview tab when live_task_status_counts is advertised and fetches task rows lazily on tab switch', async () => {
+    const original = sampleSnapshot();
+    const compactSnap = {
+      ...original,
+      tasks_summary: undefined,
+      outcomes: {
+        ...original.outcomes,
+        tasks_total: 3,
+        tasks_merged: 3,
+        task_status_counts: { MERGED: 2, ARCHIVED: 1 },
+      },
+    };
+    const { calls } = mockHost(
+      anonymousHost(
+        { body: original },
+        {
+          'GET /api/web/bootstrap': { body: { github_enabled: false, live_task_status_counts: true } },
+          '/api/cluster/live?public=1&omit=tasks_summary%2Cleaderboards': { body: compactSnap },
+        },
+      ),
+    );
+    renderMonitorIsolated();
+    const tasksRegion = await screen.findByRole('region', { name: '任务' });
+    expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('2');
+    expect(within(tasksRegion).getByText('已归档 1')).toBeVisible();
+    expect(calls.some((call) => call.path.includes('omit=tasks_summary%2Cleaderboards'))).toBe(true);
+    expect(calls.some((call) => call.path.endsWith('omit=leaderboards'))).toBe(false);
+
+    fireEvent.click(screen.getByRole('tab', { name: /任务进度/ }));
+    await waitFor(() => expect(calls.some((call) => call.path.endsWith('omit=leaderboards'))).toBe(true));
+  });
+
   it.each([0, 13])('uses %i current merges even when an archive retains its source', async (merged) => {
     const snap = sampleSnapshot();
     snap.tasks_summary = [
