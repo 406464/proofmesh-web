@@ -1,6 +1,6 @@
 /* Node detail inspector panel shown beside (or below on mobile) the proof tree. */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasMcpCapability, hasPlannerCapability } from '@/api/config';
 import { useQuery } from '@/core/hooks';
@@ -218,7 +218,9 @@ export function NodeInspector({
 
   const current = detail.error ? null : detail.data;
 
-  useEffect(() => {
+  // Commit the observed lock before paint. The inspector reads detail directly,
+  // while tree rows and draft actions read the shared task summary.
+  useLayoutEffect(() => {
     if (!selected || !current || !onObserveNodeDetail) return;
     if (current.task_id !== taskId || current.node_id !== selected.node_id) return;
     if (typeof selected.version === 'number' && current.version < selected.version) return;
