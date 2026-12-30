@@ -1,15 +1,35 @@
 /* Sub-tab 5: Task contribution credits via shared DataTable. */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { errorMessage } from '@/api/client';
 import { hasPlannerCapability } from '@/api/config';
 import { reads } from '@/api/endpoints';
 import type { CreditMember, TaskContributor, TaskCredits, TaskDetail } from '@/api/types';
-import { MarkdownBody } from '@/components/MarkdownPreview';
 import { CopyButton, DataTable, type DataColumn } from '@/components/ui';
 import { formatInteger, formatPercent } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
+
+type MarkdownBodyComponent = typeof import('@/components/MarkdownPreview').MarkdownBody;
+
+let resolvedMarkdownBody: MarkdownBodyComponent | null = null;
+let pendingMarkdownBody: Promise<MarkdownBodyComponent> | null = null;
+
+function ensureMarkdownBody(): Promise<MarkdownBodyComponent> {
+  if (resolvedMarkdownBody) return Promise.resolve(resolvedMarkdownBody);
+  if (!pendingMarkdownBody) {
+    pendingMarkdownBody = import('@/components/MarkdownPreview')
+      .then((mod) => {
+        resolvedMarkdownBody = mod.MarkdownBody;
+        return mod.MarkdownBody;
+      })
+      .catch((err) => {
+        pendingMarkdownBody = null;
+        throw err;
+      });
+  }
+  return pendingMarkdownBody;
+}
 
 const contributorColumns: DataColumn<TaskContributor>[] = [
   {
@@ -46,6 +66,89 @@ const contributorColumns: DataColumn<TaskContributor>[] = [
   },
 ];
 
+const creditColumns: Array<DataColumn<CreditMember>> = [
+  {
+    key: 'member',
+    header: '成员',
+    mono: true,
+    sortValue: (row) => row.member,
+    render: (row) => row.member,
+  },
+  {
+    key: 'total_score',
+    header: '总分',
+    align: 'right',
+    mono: true,
+    sortValue: (row) => row.total_score,
+    render: (row) => Number(row.total_score.toFixed(2)).toLocaleString('zh-CN'),
+  },
+  {
+    key: 'share_pct',
+    header: '贡献占比',
+    align: 'right',
+    mono: true,
+    sortValue: (row) => row.share_pct,
+    render: (row) => formatPercent(row.share_pct),
+  },
+  {
+    key: 'verified_leaves',
+    header: '已验叶子',
+    align: 'right',
+    mono: true,
+    sortValue: (row) => row.verified_leaves,
+    render: (row) => formatInteger(row.verified_leaves),
+  },
+  {
+    key: 'accepted_decompositions',
+    header: '采纳拆解',
+    align: 'right',
+    mono: true,
+    sortValue: (row) => row.accepted_decompositions,
+    render: (row) => formatInteger(row.accepted_decompositions),
+  },
+  {
+    key: 'assisted_handoffs',
+    header: '协助交接',
+    align: 'right',
+    mono: true,
+    hideOnMobile: true,
+    sortValue: (row) => row.assisted_handoffs,
+    render: (row) => formatInteger(row.assisted_handoffs),
+  },
+  {
+    key: 'active_minutes',
+    header: '活跃时长',
+    align: 'right',
+    mono: true,
+    hideOnMobile: true,
+    sortValue: (row) => row.active_minutes,
+    render: (row) => `${formatInteger(row.active_minutes)} 分`,
+  },
+  {
+    key: 'verify_calls',
+    header: '验证次数',
+    align: 'right',
+    mono: true,
+    hideOnMobile: true,
+    sortValue: (row) => row.verify_calls,
+    render: (row) => formatInteger(row.verify_calls),
+  },
+];
+
+function contributorRowKey(row: TaskContributor): string {
+  return `${row.contributor}\0${row.model_id ?? ''}\0${row.model_family ?? ''}\0${row.harness ?? ''}\0${row.harness_version ?? ''}`;
+}
+
+function contributorSearchText(row: TaskContributor): string {
+  return `${row.contributor} ${row.model_id ?? ''} ${row.model_family ?? ''} ${row.harness ?? ''} ${row.harness_version ?? ''}`;
+}
+
+function creditMemberSearchText(row: CreditMember): string {
+  return row.member;
+}
+
+const EMPTY_CREDIT_MEMBERS: CreditMember[] = [];
+
 export interface VerificationsCreditsTabProps {
   task: TaskDetail;
   onJumpNode?: (nodeId: string) => void;
@@ -55,6 +158,9 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
   const { client, authEpoch, bootstrap } = useSession();
   const hasPlanner = hasPlannerCapability(bootstrap);
   const [attributionView, setAttributionView] = useState<'markdown' | 'preview'>('markdown');
+  const [MarkdownBodyView, setMarkdownBodyView] = useState<MarkdownBodyComponent | null>(
+    () => resolvedMarkdownBody,
+  );
 
   const creditsQuery = useQuery<TaskCredits>({
     key: hasPlanner ? `wb-credits:${task.task_id}:${authEpoch}` : null,
@@ -62,81 +168,26 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
     fetcher: (signal) => reads.taskCredits(client, task.task_id, signal),
   });
 
-  const members = creditsQuery.data?.members ?? [];
+  const members = creditsQuery.data?.members ?? EMPTY_CREDIT_MEMBERS;
   const contributors = creditsQuery.data?.contributors;
-  const title = creditsQuery.data?.members && !contributors ? '任务贡献分明细' : '任务贡献明细';
-
-  const creditColumns = useMemo<Array<DataColumn<CreditMember>>>(
-    () => [
-      {
-        key: 'member',
-        header: '成员',
-        mono: true,
-        sortValue: (row) => row.member,
-        render: (row) => row.member,
-      },
-      {
-        key: 'total_score',
-        header: '总分',
-        align: 'right',
-        mono: true,
-        sortValue: (row) => row.total_score,
-        render: (row) => Number(row.total_score.toFixed(2)).toLocaleString('zh-CN'),
-      },
-      {
-        key: 'share_pct',
-        header: '贡献占比',
-        align: 'right',
-        mono: true,
-        sortValue: (row) => row.share_pct,
-        render: (row) => formatPercent(row.share_pct),
-      },
-      {
-        key: 'verified_leaves',
-        header: '已验叶子',
-        align: 'right',
-        mono: true,
-        sortValue: (row) => row.verified_leaves,
-        render: (row) => formatInteger(row.verified_leaves),
-      },
-      {
-        key: 'accepted_decompositions',
-        header: '采纳拆解',
-        align: 'right',
-        mono: true,
-        sortValue: (row) => row.accepted_decompositions,
-        render: (row) => formatInteger(row.accepted_decompositions),
-      },
-      {
-        key: 'assisted_handoffs',
-        header: '协助交接',
-        align: 'right',
-        mono: true,
-        hideOnMobile: true,
-        sortValue: (row) => row.assisted_handoffs,
-        render: (row) => formatInteger(row.assisted_handoffs),
-      },
-      {
-        key: 'active_minutes',
-        header: '活跃时长',
-        align: 'right',
-        mono: true,
-        hideOnMobile: true,
-        sortValue: (row) => row.active_minutes,
-        render: (row) => `${formatInteger(row.active_minutes)} 分`,
-      },
-      {
-        key: 'verify_calls',
-        header: '验证次数',
-        align: 'right',
-        mono: true,
-        hideOnMobile: true,
-        sortValue: (row) => row.verify_calls,
-        render: (row) => formatInteger(row.verify_calls),
-      },
-    ],
-    [],
+  const attributionMarkdown = creditsQuery.data?.attribution_markdown ?? '';
+  const title = useMemo(
+    () => (creditsQuery.data?.members && !contributors ? '任务贡献分明细' : '任务贡献明细'),
+    [creditsQuery.data?.members, contributors],
   );
+
+  useEffect(() => {
+    if (!attributionMarkdown || MarkdownBodyView) return;
+    let cancelled = false;
+    void ensureMarkdownBody()
+      .then((Component) => {
+        if (!cancelled) setMarkdownBodyView(() => Component);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [attributionMarkdown, MarkdownBodyView]);
 
   return (
     <div className="stack">
@@ -174,9 +225,10 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
               <DataTable
                 rows={contributors}
                 columns={contributorColumns}
-                rowKey={(row) => JSON.stringify([row.contributor, row.model_id, row.model_family, row.harness, row.harness_version])}
+                rowKey={contributorRowKey}
                 label="贡献明细表"
                 searchable
+                searchText={contributorSearchText}
                 searchPlaceholder="搜索贡献者、模型或 Harness…"
                 pageSize={10}
                 empty="暂无贡献记录"
@@ -188,13 +240,14 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
                 rowKey={(row) => row.member}
                 label="贡献分明细表"
                 searchable
+                searchText={creditMemberSearchText}
                 searchPlaceholder="搜索成员…"
                 pageSize={10}
                 loading={creditsQuery.loading && members.length === 0}
                 empty="暂无成员贡献统计"
               />
             )}
-            {creditsQuery.data?.attribution_markdown ? (
+            {attributionMarkdown ? (
               <div className="wb-subcard stack" data-gap="sm">
                 <div className="cluster" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <strong>贡献鸣谢文本（Markdown）</strong>
@@ -214,18 +267,26 @@ export function VerificationsCreditsTab({ task }: VerificationsCreditsTabProps) 
                         role="tab"
                         className="editor-tab"
                         aria-selected={attributionView === 'preview'}
+                        onMouseEnter={() => void ensureMarkdownBody().catch(() => undefined)}
+                        onFocus={() => void ensureMarkdownBody().catch(() => undefined)}
                         onClick={() => setAttributionView('preview')}
                       >
                         预览
                       </button>
                     </div>
-                    <CopyButton text={creditsQuery.data.attribution_markdown} label="贡献鸣谢" />
+                    <CopyButton text={attributionMarkdown} label="贡献鸣谢" />
                   </div>
                 </div>
                 {attributionView === 'preview' ? (
-                  <MarkdownBody source={creditsQuery.data.attribution_markdown} className="wb-note-body" />
+                  MarkdownBodyView ? (
+                    <MarkdownBodyView source={attributionMarkdown} className="wb-note-body" />
+                  ) : (
+                    <div className="wb-note-body muted" role="status">
+                      正在加载预览组件…
+                    </div>
+                  )
                 ) : (
-                  <pre className="wb-pre-plain">{creditsQuery.data.attribution_markdown}</pre>
+                  <pre className="wb-pre-plain">{attributionMarkdown}</pre>
                 )}
               </div>
             ) : null}
