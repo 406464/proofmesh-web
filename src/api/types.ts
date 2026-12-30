@@ -440,6 +440,7 @@ export interface NegativeCacheEntry {
 export type NodeStatus =
   | 'OPEN'
   | 'LEASED'
+  | 'STAGED'
   | 'VERIFYING'
   | 'VERIFIED'
   | 'DECOMPOSED'

@@ -558,6 +558,9 @@ function WorkbenchPanel({ waiting, error, retry, children }: {
 }
 
 function TaskHeroCard({ task }: { task: TaskDetail & { tree?: TreeOverview } }) {
+  const staged = task.tree
+    ? task.tree.counts.STAGED
+    : task.nodes?.filter(node => node.status === 'STAGED').length;
   const verifying = task.tree
     ? task.tree.counts.VERIFYING
     : typeof task.verifying_nodes === 'number'
@@ -596,6 +599,8 @@ function TaskHeroCard({ task }: { task: TaskDetail & { tree?: TreeOverview } }) 
             <div className="wb-task-metrics">
               <span>待认领 {formatInteger(counts.open)}</span>
               <span>证明中 {formatInteger(counts.leased)}</span>
+              {staged !== undefined && Number.isSafeInteger(staged) && staged > 0 &&
+                <span>等待首证 {formatInteger(staged)}</span>}
               {verifying !== undefined && Number.isSafeInteger(verifying) && verifying >= 0 &&
                 <span>核验中 {formatInteger(verifying)}</span>}
               <span>待重规划 {formatInteger(counts.needsReplan)}</span>
