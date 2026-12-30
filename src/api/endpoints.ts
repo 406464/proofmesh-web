@@ -43,6 +43,7 @@ import type {
   GithubSession,
   GoldbachCatalogue,
   GoldbachGap,
+  HistoricalMemberResponse,
   GoldbachPlan,
   HostHealth,
   HostRuntime,
@@ -117,7 +118,8 @@ export const paths = {
     }),
   siteNotices: () => '/api/site-notices',
   agentNotices: () => '/api/notices',
-  leaderboard: () => '/api/leaderboard',
+  leaderboard: (scope?: 'season' | 'historical', member?: string) =>
+    withQuery('/api/leaderboard', { scope, member: member?.trim() || undefined }),
   modelTiers: (modelId?: string) => withQuery('/api/models/tiers', { model_id: modelId?.trim() }),
   verifiers: () => '/api/verifiers',
   dispatchQueue: (params: { model_id?: string; ready_only?: boolean } = {}) =>
@@ -253,6 +255,8 @@ export const reads = {
   siteNotices: (api: Reader, signal?: Signal) => api.get<SiteNoticesResponse>(paths.siteNotices(), { signal }),
   agentNotices: (api: Reader, signal?: Signal) => api.get<AgentNoticesResponse>(paths.agentNotices(), { signal }),
   leaderboard: (api: Reader, signal?: Signal) => api.get<Leaderboard>(paths.leaderboard(), { signal }),
+  historicalLeaderboard: (api: Reader, signal?: Signal) =>
+    api.get<Leaderboard>(paths.leaderboard('historical'), { signal }),
   modelTiers: (api: Reader, modelId?: string, signal?: Signal) =>
     api.get<ModelCatalog>(paths.modelTiers(modelId), { signal }),
   verifiers: (api: Reader, signal?: Signal) => api.get<VerifierPool>(paths.verifiers(), { signal }),
@@ -262,6 +266,8 @@ export const reads = {
   /* account */
   accountLeaderboard: (api: Reader, signal?: Signal) =>
     api.get<Leaderboard>(paths.leaderboard(), optionalAccountRead(signal)),
+  accountHistoricalMember: (api: Reader, memberId: string, signal?: Signal) =>
+    api.get<HistoricalMemberResponse>(paths.leaderboard('historical', memberId), optionalAccountRead(signal)),
   mePoints: (api: Reader, signal?: Signal) =>
     api.get<AccountPointsDetails>(paths.mePoints(), optionalAccountRead(signal)),
   meAgents: (api: Reader, signal?: Signal) => api.get<AgentsReport>(paths.meAgents(), { signal }),

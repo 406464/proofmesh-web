@@ -1790,8 +1790,8 @@ describe('monitor leaderboard tab', () => {
     expect(memberRows(card)).toHaveLength(3);
   });
 
-  it('switches between S1 dynamic season leaderboard and historical all-time leaderboard with fractional scores', async () => {
-    mockHost(
+  it('loads historical all-time leaderboard on demand via scope=historical and renders fractional S1 scores', async () => {
+    const { calls } = mockHost(
       authenticatedHost(
         { body: sampleSnapshot() },
         {
@@ -1801,6 +1801,8 @@ describe('monitor leaderboard tab', () => {
               tasks_total: 120,
               tasks_merged: 45,
               scoring_formula: 'Dynamic Pool & Incentive Engine (3h Price-Locked)',
+              historical_available: true,
+              historical_members_total: 2,
               members: [
                 {
                   member: 'ada',
@@ -1809,12 +1811,12 @@ describe('monitor leaderboard tab', () => {
                   share_pct: 98.3,
                   verified_leaves: 2,
                   accepted_decompositions: 1,
-                  assisted_handoffs: 5,
-                  research_events: 1,
-                  active_minutes: 145,
-                  verify_calls: 31,
-                  research_self_reported_tokens: 400,
-                  self_reported_tokens: 15000,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
                 },
                 {
                   member: 'qiudaozhe',
@@ -1825,46 +1827,50 @@ describe('monitor leaderboard tab', () => {
                   accepted_decompositions: 0,
                   assisted_handoffs: 0,
                   research_events: 0,
-                  active_minutes: 30,
-                  verify_calls: 4,
+                  active_minutes: 0,
+                  verify_calls: 0,
                   research_self_reported_tokens: 0,
-                  self_reported_tokens: 2000,
+                  self_reported_tokens: 0,
                 },
               ],
-              historical_leaderboard: {
-                scoring_source: 'legacy',
-                scoring_formula: 'legacy impact formula',
-                members: [
-                  {
-                    member: 'grace',
-                    online: true,
-                    total_score: 420,
-                    share_pct: 80,
-                    verified_leaves: 60,
-                    accepted_decompositions: 12,
-                    assisted_handoffs: 8,
-                    research_events: 2,
-                    active_minutes: 512,
-                    verify_calls: 95,
-                    research_self_reported_tokens: 1500,
-                    self_reported_tokens: 60000,
-                  },
-                  {
-                    member: 'ada',
-                    online: true,
-                    total_score: 105,
-                    share_pct: 20,
-                    verified_leaves: 18,
-                    accepted_decompositions: 4,
-                    assisted_handoffs: 5,
-                    research_events: 1,
-                    active_minutes: 145,
-                    verify_calls: 31,
-                    research_self_reported_tokens: 400,
-                    self_reported_tokens: 15000,
-                  },
-                ],
-              },
+            },
+          },
+          '/api/leaderboard?scope=historical': {
+            body: {
+              scoring_source: 'legacy',
+              tasks_total: 120,
+              tasks_merged: 45,
+              scoring_formula: 'legacy impact formula',
+              members: [
+                {
+                  member: 'grace',
+                  online: true,
+                  total_score: 420,
+                  share_pct: 80,
+                  verified_leaves: 60,
+                  accepted_decompositions: 12,
+                  assisted_handoffs: 8,
+                  research_events: 2,
+                  active_minutes: 512,
+                  verify_calls: 95,
+                  research_self_reported_tokens: 1500,
+                  self_reported_tokens: 60000,
+                },
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 105,
+                  share_pct: 20,
+                  verified_leaves: 18,
+                  accepted_decompositions: 4,
+                  assisted_handoffs: 5,
+                  research_events: 1,
+                  active_minutes: 145,
+                  verify_calls: 31,
+                  research_self_reported_tokens: 400,
+                  self_reported_tokens: 15000,
+                },
+              ],
             },
           },
         },
@@ -1879,6 +1885,8 @@ describe('monitor leaderboard tab', () => {
     expect(within(card).getByText('0.27')).toBeInTheDocument();
     expect(within(card).queryByText('grace')).toBeNull();
     expect(within(card).getByText('Dynamic Pool & Incentive Engine (3h Price-Locked)')).toBeInTheDocument();
+    // Historical board is NOT fetched until the user switches tabs
+    expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(false);
 
     const switcher = within(card).getByRole('group', { name: '排行榜口径' });
     const seasonBtn = within(switcher).getByRole('button', { name: /S1 动态积分榜/ });
@@ -1889,7 +1897,8 @@ describe('monitor leaderboard tab', () => {
     fireEvent.click(histBtn);
     expect(histBtn).toHaveAttribute('aria-pressed', 'true');
     expect(seasonBtn).toHaveAttribute('aria-pressed', 'false');
-    expect(within(card).getByText('grace')).toBeInTheDocument();
+    expect(await within(card).findByText('grace')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(true);
     expect(within(card).getByText('420')).toBeInTheDocument();
     expect(within(card).getByText('legacy impact formula')).toBeInTheDocument();
   });

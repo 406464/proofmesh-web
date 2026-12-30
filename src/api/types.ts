@@ -819,13 +819,20 @@ export interface VerifierPool {
   workers: PoolWorker[];
 }
 
-export interface HistoricalLeaderboard {
+export interface HistoricalMemberSummary {
+  rank: number;
+  member: string;
+  total_score: number;
+  share_pct: number;
+  verified_leaves?: number;
+  accepted_decompositions?: number;
+  assisted_handoffs?: number;
+}
+
+export interface HistoricalMemberResponse {
   scoring_source?: string;
-  tasks_total?: number;
-  tasks_merged?: number;
-  members: CreditMember[];
-  scoring_formula: string;
-  leaderboard_markdown?: string;
+  historical_members_total?: number;
+  member_summary: HistoricalMemberSummary | null;
 }
 
 /** `GET /api/leaderboard` */
@@ -836,7 +843,8 @@ export interface Leaderboard {
   members: CreditMember[];
   totals?: Record<string, number>;
   scoring_formula: string;
-  historical_leaderboard?: HistoricalLeaderboard;
+  historical_available?: boolean;
+  historical_members_total?: number;
 }
 
 /* ----------------------------------- MCP ----------------------------------- */

@@ -949,8 +949,8 @@ describe('personal points panel', () => {
     expect(within(panel).queryByText('257')).not.toBeInTheDocument();
   });
 
-  it('displays fractional S1 season points and preserves historical cumulative score on the account card', async () => {
-    mockHost({
+  it('displays fractional S1 season points and loads single-member historical summary on demand when account credits are absent', async () => {
+    const { calls } = mockHost({
       ...signedInBootstrap,
       'POST /auth/github/account': { body: sampleAccount({ credits: undefined }) },
       '/api/me/agents?activity=1': { body: sampleAgents() },
@@ -967,13 +967,20 @@ describe('personal points panel', () => {
             },
           ]),
           scoring_source: 'proofmesh-points',
-          historical_leaderboard: {
-            scoring_source: 'legacy',
-            scoring_formula: 'legacy formula',
-            members: [
-              { ...contributionRow, member: 'grace', total_score: 640, verified_leaves: 80 },
-              { ...contributionRow, member: 'octo', total_score: 303, verified_leaves: 42 },
-            ],
+          historical_available: true,
+          historical_members_total: 2,
+        },
+      },
+      '/api/leaderboard?scope=historical&member=octo': {
+        body: {
+          scoring_source: 'legacy',
+          historical_members_total: 2,
+          member_summary: {
+            rank: 2,
+            member: 'octo',
+            total_score: 303,
+            share_pct: 21,
+            verified_leaves: 42,
           },
         },
       },
@@ -984,8 +991,10 @@ describe('personal points panel', () => {
     const totals = within(panel).getByLabelText('积分来源');
     expect(await within(totals).findByText('0.27')).toBeInTheDocument();
     expect(within(totals).getByText('S1 动态奖池赛季')).toBeInTheDocument();
-    expect(within(totals).getByText('历史累计贡献分')).toBeInTheDocument();
+    expect(await within(totals).findByText('历史累计贡献分')).toBeInTheDocument();
     expect(within(totals).getByText('303')).toBeInTheDocument();
     expect(within(totals).getByText('历史排名 #2 · 42 叶子')).toBeInTheDocument();
+    expect(within(panel).getByRole('heading', { name: '本赛季贡献来源' })).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical&member=octo')).toBe(true);
   });
 });

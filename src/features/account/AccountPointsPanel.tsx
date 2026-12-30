@@ -23,9 +23,13 @@ const pollIntervalMs = 90_000;
 
 export function AccountPointsPanel({ memberId, client, capabilities, credits, solved = [] }: Props) {
   const hasDetail = capabilities?.includes('member_points') ?? false;
-  const fetcher = useMemo(() => createPointsReader(client, memberId ?? '', hasDetail), [client, memberId, hasDetail]);
+  const needsHistoricalMember = !isFiniteNumber(credits?.internal?.score);
+  const fetcher = useMemo(
+    () => createPointsReader(client, memberId ?? '', hasDetail, needsHistoricalMember),
+    [client, memberId, hasDetail, needsHistoricalMember],
+  );
   const query = useQuery({
-    key: memberId ? JSON.stringify([memberId, hasDetail]) : null,
+    key: memberId ? JSON.stringify([memberId, hasDetail, needsHistoricalMember]) : null,
     fetcher,
     interval: pollIntervalMs,
     clearDataOnUnauthorized: true,
@@ -61,18 +65,32 @@ function PointsContent({
   const boardError = data?.board.error;
   const detailData = data?.details ?? null;
   const ranked = findRankedMember(boardData, memberId);
-  const historicalRanked = findRankedMember(boardData?.historical_leaderboard, memberId);
-  const hasHistoricalRecord =
-    historicalRanked !== null && isFiniteNumber(historicalRanked.member.total_score) && historicalRanked.member.total_score > 0;
   const member = ranked?.member;
-  const displayMember = member ?? historicalRanked?.member;
   const internal = credits?.internal;
   const mainSite = credits?.main_site;
+  const isPointsSeason = Boolean(boardData?.historical_available || boardData?.scoring_source === 'proofmesh-points');
+  const historicalSummary = isPointsSeason
+    ? isFiniteNumber(internal?.score)
+      ? {
+          total_score: internal!.score,
+          rank: internal?.rank,
+          verified_leaves: undefined as number | undefined,
+        }
+      : data?.historicalMember
+        ? {
+            total_score: data.historicalMember.total_score,
+            rank: data.historicalMember.rank,
+            verified_leaves: data.historicalMember.verified_leaves,
+          }
+        : null
+    : null;
+  const hasHistoricalRecord =
+    historicalSummary !== null && isFiniteNumber(historicalSummary.total_score) && historicalSummary.total_score > 0;
   const legacyFallback = boardError instanceof ApiError && boardError.status === 404;
   const score = boardData ? (member ? member.total_score : 0) : legacyFallback ? internal?.score : undefined;
   const share = boardData ? member?.share_pct : legacyFallback ? internal?.share_pct : undefined;
   const rank = boardData ? ranked?.rank : legacyFallback ? internal?.rank : undefined;
-  const breakdown = contributionBreakdown(displayMember, detailData);
+  const breakdown = contributionBreakdown(member, detailData);
   const trend = pointsTimeline(detailData, solved);
   const quota = leaseProgress(detailData);
   const rateLimit = error instanceof ApiError && error.rateLimited ? error : null;
@@ -88,7 +106,7 @@ function PointsContent({
           <dd className="account-points-score">
             {isFiniteNumber(score) ? formatScore(score) : '—'}
           </dd>
-          {boardData?.historical_leaderboard && <dd className="hint">S1 动态奖池赛季</dd>}
+          {isPointsSeason && <dd className="hint">S1 动态奖池赛季</dd>}
         </div>
         <div>
           <dt>全站排名</dt>
@@ -98,12 +116,15 @@ function PointsContent({
           <dt>全站贡献占比</dt>
           <dd>{isFiniteNumber(share) ? `占比 ${formatPercent(share)}` : '—'}</dd>
         </div>
-        {hasHistoricalRecord && historicalRanked && (
+        {hasHistoricalRecord && historicalSummary && (
           <div>
             <dt>历史累计贡献分</dt>
-            <dd className="account-points-score">{formatScore(historicalRanked.member.total_score)}</dd>
+            <dd className="account-points-score">{formatScore(historicalSummary.total_score)}</dd>
             <dd className="hint">
-              历史排名 #{formatInteger(historicalRanked.rank)} · {formatInteger(historicalRanked.member.verified_leaves)} 叶子
+              {isFiniteNumber(historicalSummary.rank) ? `历史排名 #${formatInteger(historicalSummary.rank)}` : '历史累计'}
+              {isFiniteNumber(historicalSummary.verified_leaves)
+                ? ` · ${formatInteger(historicalSummary.verified_leaves)} 叶子`
+                : ''}
             </dd>
           </div>
         )}
@@ -128,12 +149,12 @@ function PointsContent({
       {(boardData || detailData) && (
         <div className="account-points-grid">
           <section aria-label="贡献来源">
-            <h3>贡献来源</h3>
+            <h3>{isPointsSeason ? '本赛季贡献来源' : '贡献来源'}</h3>
             <ContributionChart parts={breakdown.parts} unit={breakdown.unit} />
             {breakdown.counts && <ContributionChart parts={breakdown.counts} unit="次" />}
-            {displayMember && (
+            {member && (
               <p className="hint">
-                活跃 {formatInteger(displayMember.active_minutes)} 分钟 · 自报 Token {formatInteger(displayMember.self_reported_tokens)}
+                活跃 {formatInteger(member.active_minutes)} 分钟 · 自报 Token {formatInteger(member.self_reported_tokens)}
               </p>
             )}
           </section>

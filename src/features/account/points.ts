@@ -1,7 +1,9 @@
 import type { ApiClient } from '@/api/client';
 import { ApiError } from '@/api/client';
 import { paths, reads } from '@/api/endpoints';
-import type { AccountPointsDetails, CreditMember, Leaderboard, PointSource, WorkNodeRef } from '@/api/types';
+import type {
+  AccountPointsDetails, CreditMember, HistoricalMemberSummary, Leaderboard, PointSource, WorkNodeRef,
+} from '@/api/types';
 import { isAbortError } from '@/core/hooks';
 import { isFiniteNumber } from './format';
 
@@ -47,9 +49,15 @@ async function readPointsSource<T>(read: Promise<T>, recordLimit: (error: ApiErr
 export interface PointsSnapshot {
   board: { data: Leaderboard | null; error: unknown };
   details: AccountPointsDetails | null;
+  historicalMember?: HistoricalMemberSummary | null;
 }
 
-export function createPointsReader(client: ApiClient, memberId: string, hasDetail: boolean) {
+export function createPointsReader(
+  client: ApiClient,
+  memberId: string,
+  hasDetail: boolean,
+  needsHistoricalMember = false,
+) {
   const retry = { error: null as ApiError | null };
   const recordLimit = (error: ApiError) => {
     if (retry.error === null || (error.retryAfterAt ?? 0) > (retry.error.retryAfterAt ?? 0)) {
@@ -66,7 +74,19 @@ export function createPointsReader(client: ApiClient, memberId: string, hasDetai
       hasDetail ? readPointsSource(readAccountPoints(client, memberId, signal), recordLimit) : null,
     ]);
     if (retry.error) throw retry.error;
-    return { board, details: details?.data ?? null };
+    let historicalMember: HistoricalMemberSummary | null = null;
+    if (
+      needsHistoricalMember &&
+      memberId &&
+      (board.data?.historical_available || board.data?.scoring_source === 'proofmesh-points')
+    ) {
+      const hist = await readPointsSource(reads.accountHistoricalMember(client, memberId, signal), recordLimit);
+      if (retry.error) throw retry.error;
+      if (hist.data?.member_summary && matchesMember(hist.data.member_summary.member, memberId)) {
+        historicalMember = hist.data.member_summary;
+      }
+    }
+    return { board, details: details?.data ?? null, historicalMember };
   };
 }
 
