@@ -2,7 +2,7 @@
 
 import type { BadgeTone } from '@/components/ui';
 import type { LiveTaskRow } from '@/api/live';
-import type { Solvability, TaskListItem, WorkerHardware } from '@/api/types';
+import type { Solvability, TaskCatalogueFields, TaskListItem, WorkerHardware } from '@/api/types';
 
 export type MonitorTab = 'overview' | 'tasks' | 'models' | 'leaderboard';
 
@@ -39,7 +39,7 @@ export function taskStatusInfo(status: string | null | undefined): { label: stri
   return TASK_STATUS[key] ?? { label: key === 'UNKNOWN' ? '未知状态' : '其他状态', tone: 'muted' };
 }
 
-export interface MonitorTaskRow {
+export interface MonitorTaskRow extends TaskCatalogueFields {
   task_id: string;
   module_name?: string;
   status: string;
@@ -75,6 +75,10 @@ export function normalizeLiveTask(row: LiveTaskRow): MonitorTaskRow | null {
     catalogue_paused: row.catalogue_paused,
     owner_planner: row.owner_planner,
     tags: row.tags,
+    topic: row.topic,
+    parent_task_id: row.parent_task_id,
+    is_internal: row.is_internal,
+    catalogue_archived: row.catalogue_archived,
     solvability_tags: row.solvability_tags,
   };
 }
@@ -95,6 +99,10 @@ export function normalizeApiTask(row: TaskListItem): MonitorTaskRow {
     catalogue_paused: row.catalogue_paused,
     owner_planner: row.owner_planner,
     tags: row.tags,
+    topic: row.topic,
+    parent_task_id: row.parent_task_id,
+    is_internal: row.is_internal,
+    catalogue_archived: row.catalogue_archived,
     solvability: row.solvability,
     solvability_tags: row.solvability_tags,
   };

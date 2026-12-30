@@ -8,18 +8,19 @@
 
 import { useEffect, useRef } from 'react';
 import { POLL_INTERVAL_MS } from '@/api/config';
+import type { TaskScope } from '@/api/types';
 import { reads, type LiveView } from '@/api/endpoints';
 import type { LiveSnapshot } from '@/api/live';
 import { useQuery, type QueryResult } from './hooks';
 import { useSession } from './session';
 
-export function useLiveSnapshot(view: LiveView, enabled = true): QueryResult<LiveSnapshot> {
+export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScope): QueryResult<LiveSnapshot> {
   const { client, connected, authEpoch } = useSession();
   const query = useQuery<LiveSnapshot>({
-    key: `cluster-live:${view}:${authEpoch}`,
+    key: JSON.stringify(['cluster-live', view, authEpoch, scope]),
     interval: POLL_INTERVAL_MS,
     enabled,
-    fetcher: (signal) => reads.clusterLive(client, !connected, signal, view),
+    fetcher: (signal) => reads.clusterLive(client, !connected, signal, view, scope),
   });
 
   const { refresh } = query;

@@ -10,6 +10,7 @@ import { errorMessage } from '@/api/client';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import { SubTabs, subTabPanelProps } from '@/components/ui';
 import { formatClock } from '@/core/format';
+import { readTaskScope, scoped } from '@/core/taskCatalogue';
 import { useLiveSnapshot } from '@/core/live';
 import { LeaderboardTab } from '@/features/monitor/LeaderboardTab';
 import { ModelsTab } from '@/features/monitor/ModelsTab';
@@ -41,10 +42,15 @@ export function MonitorPage() {
   // immediately while it revalidates. Previously one hook changed its key on
   // every tab switch, and useQuery cleared the payload first, so the content
   // (and the task-count badge) shrank to a skeleton and then grew back.
-  const tasksQuery = useLiveSnapshot(
+  const scope = readTaskScope(searchParams);
+  const scopedTasks = scoped(scope);
+  const overviewQuery = useLiveSnapshot(
     liveViews.overview,
-    activeTab === 'overview' || activeTab === 'tasks',
+    activeTab === 'overview' || (activeTab === 'tasks' && !scopedTasks),
   );
+  // A narrowed task list must not change the cluster-wide overview.
+  const filteredQuery = useLiveSnapshot(liveViews.tasks, activeTab === 'tasks' && scopedTasks, scope);
+  const tasksQuery = scopedTasks ? filteredQuery : overviewQuery;
   const summaryQuery = useLiveSnapshot(liveViews.models, activeTab === 'models');
   const rankingsQuery = useLiveSnapshot(liveViews.leaderboard, activeTab === 'leaderboard');
   const activeQuery =
@@ -52,7 +58,7 @@ export function MonitorPage() {
       ? summaryQuery
       : activeTab === 'leaderboard'
         ? rankingsQuery
-        : tasksQuery;
+        : activeTab === 'tasks' ? tasksQuery : overviewQuery;
   const { data } = activeQuery;
 
   useEffect(() => {
@@ -66,7 +72,7 @@ export function MonitorPage() {
     setSearchParams(params, { replace });
   };
 
-  const countSnapshot = tasksQuery.data ?? summaryQuery.data ?? rankingsQuery.data;
+  const countSnapshot = overviewQuery.data ?? tasksQuery.data ?? summaryQuery.data ?? rankingsQuery.data;
   const taskCount = data?.outcomes?.tasks_total ?? data?.tasks_summary?.length ??
     countSnapshot?.outcomes?.tasks_total ?? countSnapshot?.tasks_summary?.length;
   const tabs = useMemo(() => {
@@ -113,11 +119,11 @@ export function MonitorPage() {
         return (
           <div key={tab.id} {...subTabPanelProps(tabsId, tab.id)} hidden={!isActive}>
             {tab.id === 'overview' ? (
-              tasksQuery.data ? (
-                <OverviewTab snapshot={tasksQuery.data} />
-              ) : tasksQuery.error ? (
+              overviewQuery.data ? (
+                <OverviewTab snapshot={overviewQuery.data} />
+              ) : overviewQuery.error ? (
                 <div className="card empty-state" role="alert">
-                  <p>暂时无法读取集群快照：{errorMessage(tasksQuery.error)}</p>
+                  <p>暂时无法读取集群快照：{errorMessage(overviewQuery.error)}</p>
                 </div>
               ) : (
                 <div className="monitor-grid" aria-busy="true">

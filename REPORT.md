@@ -51,6 +51,8 @@ pages/ & App.tsx (路由装配、懒加载与预取)
   - 强制释放和暂停并释放使用确认时读到的 `lease_epoch`。提交 `expected_lease_epoch` 后若收到 `stale_lease`，工作台刷新并要求重新确认。旧 Host 缺少代次时仍可普通暂停，强制释放需先更新 Host。
   - `AdminPage` 提供节点归属查询与更正页签（`GET /api/admin/nodes/{id}`、`POST /api/admin/nodes/{id}/contributor`，404 区分 `node_not_found` 与接口不可用）以及超过 1000 成员时的 GitHub 团队服务端搜索分页（`POST /api/admin/github { action: 'search' }`）。
   - 验证节点页从 `GET /api/verifiers` 读取 `queued_trusted_jobs`、`queued_draft_jobs`、`available_trusted_slots` 和 `available_draft_slots`，分开展示排队数和共享槽位余量。只有某类作业有排队且该类可用数明确为零时提示等待。旧 Host 仅显示已有汇总，缺失值不推算为零。
+- **题库专题与折叠**（Host #1494 方案 A）：证明任务统一从 `/workbench` 进入。工作台和 `/monitor?tab=tasks` 共享专题与显示范围，默认收起内部拆洞子题和已移出目录的历史题。显式展开时，`GET /api/tasks` 与 `GET /api/cluster/live` 传递 `topic`、`include_internal=true`、`include_archived=true`。过滤只影响目录，保留原有任务详情链接、身份限制与总览统计。旧 Host 按可用的任务号、模块名、标签及父题字段在浏览器内筛选，无法补回服务端省略的元数据。当前列表仍在浏览器分页，选择展示所有子题时可能读取较大响应。
+- **实验研究台**：`/projects` 展示实验项目与交付，保留 Lab Runner 入口。目录默认折叠六个已知证明镜像项目，保留显式展开入口、历史详情链接和分页游标。未在前端删除或改写工单。
 - **v4 研究项目**：`/projects` 与 `/projects/:projectId*` 完全基于 `/api/v4/projects*`（公开只读、私有 404 隔离、成员态支持创建项目/工单/交付/非作者复核/知识库），所有读取通过 `reads.member*` 经 `retryTransientRead` 封装，草稿按已确认成员作用域隔离。
 
 ---

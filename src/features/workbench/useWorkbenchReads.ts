@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useReducer, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { matchesTaskScope, readTaskScope } from '@/core/taskCatalogue';
 import { reads } from '@/api/endpoints';
 import type { TreeOverview } from '@/api/taskTree';
 import type { NodeDetail, TaskDetail } from '@/api/types';
@@ -15,10 +17,15 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
   const scope = enabled && taskId ? JSON.stringify([taskId, authEpoch, memberId, paged]) : null;
   const [switcher, setSwitcher] = useState<string | null>(null);
   const showDirectory = !paged || !taskId || switcher === scope;
+  const [params] = useSearchParams();
+  const directory = taskId ? {} : readTaskScope(params);
   const tasksQuery = useQuery({
-    key: enabled ? `wb-tasks:${authEpoch}` : null,
+    key: enabled ? JSON.stringify(['wb-tasks', authEpoch, directory]) : null,
     enabled: showDirectory,
-    fetcher: (signal) => reads.tasks(client, signal),
+    fetcher: async (signal) => {
+      const rows = await reads.tasks(client, signal, directory);
+      return rows.filter((task) => matchesTaskScope(task, directory));
+    },
   });
 
   // Editors stay mounted to preserve drafts, but only a visible editor may

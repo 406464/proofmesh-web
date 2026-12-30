@@ -477,6 +477,73 @@ describe('WorkbenchPage · auth gate & role boundaries', () => {
 });
 
 describe('WorkbenchPage · task directory & creation', () => {
+  it('folds internal tasks before counting, requests a topic and resets the directory scope', async () => {
+    writeStoredToken('tok-prover');
+    const topic = '/api/tasks?topic=erdos';
+    const child = { ...SAMPLE_TASKS[0], task_id: 'task_child', topic: 'erdos', parent_task_id: 'L-erdos-p1' };
+    const rows = [
+      { ...SAMPLE_TASKS[0], task_id: 'L-erdos-p1', module_name: 'Conjectures.Erdos.P1' },
+      { ...SAMPLE_TASKS[1], task_id: 'L-collatz-2' },
+      child,
+      { ...child, task_id: 'old-child', parent_task_id: null, tags: ['zuochai'] },
+      { ...child, task_id: 'hidden-history', catalogue_archived: true },
+    ];
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks': { body: rows },
+      ['GET ' + topic]: { body: rows },
+      ['GET ' + topic + '&include_internal=true']: { body: rows },
+      ['GET ' + topic + '&include_internal=true&include_archived=true']: { body: rows },
+    }));
+    renderWorkbench('/workbench?sort=leased-desc');
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('task_child')).toBeNull();
+    expect(screen.queryByText('old-child')).toBeNull();
+    expect(screen.getByRole('button', { name: '全部 2' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('L-collatz-2')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示内部拆洞子题'));
+    expect(await screen.findByText('task_child')).toBeVisible();
+    expect(screen.getByText('old-child')).toBeVisible();
+    expect(screen.queryByText('hidden-history')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示已移出目录的历史题'));
+    expect(await screen.findByText('hidden-history')).toBeVisible();
+    expect(calls.some(({ path }) => path === topic + '&include_internal=true&include_archived=true')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(await screen.findByText('L-collatz-2')).toBeVisible();
+    expect(screen.queryByText('task_child')).toBeNull();
+    expect(screen.getByLabelText('任务排序')).toHaveValue('leased-desc');
+  });
+
+  it('requests hidden history when the normal directory has no archived rows', async () => {
+    writeStoredToken('tok-prover');
+    mockHost(authRoutes('prover', {
+      'GET /api/tasks?include_archived=true': {
+        body: [{ ...SAMPLE_TASKS[0], task_id: 'archived', status: 'ARCHIVED', catalogue_archived: true }],
+      },
+    }));
+    renderWorkbench();
+    expect(await screen.findByText('L-deep-tree-069')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /已归档/ }));
+    expect(await screen.findByText('archived')).toBeVisible();
+    expect(screen.getByLabelText('显示已移出目录的历史题')).toBeChecked();
+  });
+
+  it('filters legacy catalogues locally only on the old unsupported-query response', async () => {
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks': { body: [SAMPLE_TASKS[0], { ...SAMPLE_TASKS[2], task_id: 'task_collatz' }] },
+      'GET /api/tasks?topic=collatz': { status: 400, body: { error: 'invalid task catalogue query' } },
+      'GET /api/tasks?topic=erdos': { status: 403, body: { error: 'permission denied' } },
+    }));
+    renderWorkbench('/workbench?topic=collatz');
+    expect(await screen.findByText('task_collatz')).toBeVisible();
+    expect(screen.queryByText('L-deep-tree-069')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(calls.filter(({ path }) => path === '/api/tasks')).toHaveLength(1);
+  });
+
   it('clears leased-only and combined empty filters without losing the chosen order', async () => {
     writeStoredToken('tok-prover');
     mockHost(authRoutes('prover', { 'GET /api/tasks': { body: SAMPLE_TASKS.slice(1) } }));

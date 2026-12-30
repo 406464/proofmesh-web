@@ -4,6 +4,8 @@ import { useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import type { TaskListItem } from '@/api/types';
+import { TaskScopeBar } from '@/components/TaskScopeBar';
+import { isInternalTask, readTaskScope, scoped, setTaskScope } from '@/core/taskCatalogue';
 import { Badge, Pager, usePagination } from '@/components/ui';
 import { formatInteger } from '@/core/format';
 import { taskProgress, taskStatusMeta } from './utils';
@@ -141,10 +143,12 @@ export function TaskDirectory({
 
   const pager = usePagination(filtered.length, 10);
   const visible = filtered.slice(pager.start, pager.end);
-  const isFiltered = query.trim().length > 0 || status !== 'ALL' || attentionOnly || leasedOnly;
+  const isFiltered = scoped(readTaskScope(searchParams)) || query.trim().length > 0 || status !== 'ALL' || attentionOnly || leasedOnly;
 
   const clearFilters = () => {
-    setFilter({ q: '', status: 'ALL', attention: false, leased: false });
+    const next = setTaskScope(searchParams, {});
+    for (const key of ['q', 'status', 'attention', 'leased']) next.delete(key);
+    setSearchParams(next, { replace: true });
     pager.setPage(1);
   };
 
@@ -168,6 +172,7 @@ export function TaskDirectory({
       </div>
 
       <section className="card wb-toolbar-card" aria-label="任务筛选">
+        <TaskScopeBar onChange={() => pager.setPage(1)} />
         <div className="wb-filter-bar">
           <input
             type="search"
@@ -317,6 +322,7 @@ export function TaskDirectory({
                       </h2>
                       <div className="wb-task-badges">
                         <Badge tone={meta.tone}>{meta.label}</Badge>
+                        {isInternalTask(task) ? <Badge tone="muted">内部子题</Badge> : null}
                         {task.catalogue_paused ? <Badge tone="pit">目录暂停</Badge> : null}
                         {dispatchOff ? <Badge tone="muted">已停派</Badge> : null}
                       </div>
