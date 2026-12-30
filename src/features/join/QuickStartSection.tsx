@@ -13,6 +13,7 @@ import {
   detectPlatform,
   installCommand,
   type installerChannel,
+  type InstallRole,
   type Platform,
 } from './install';
 
@@ -32,7 +33,7 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const baseId = useId();
 
-  const [selected, setSelected] = useState(['prover']);
+  const [selected, setSelected] = useState<InstallRole[]>(['prover']);
   const [autoUpgrade, setAutoUpgrade] = useState(true);
   const { scripts: origin, dev } = channel;
 
@@ -44,7 +45,7 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
       ? ({ autoUpgrade: autoUpgradeEnabled ? 'enable' : 'disable' } as const)
       : undefined;
   const command = bootstrapReady && origin
-    ? installCommand(platform, origin, verifierCommandOpts)
+    ? installCommand(platform, origin, { roles: selected, ...verifierCommandOpts })
     : null;
   const promptAutoUpgrade = autoUpgradeEnabled && verifierSelected;
   const current = PLATFORMS.find((item) => item.id === platform) ?? PLATFORMS[0];
@@ -105,13 +106,40 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
         <div>
           <h2 id={`${baseId}-title`}>一键接入向导</h2>
           <p className="section-intro">
-            首次接入只需四步：打开终端、复制粘贴运行安装命令、完成授权并确认上线。
+            先勾选参与身份（可多选），再按四步接入：打开终端、复制粘贴运行安装命令、完成授权并确认上线。
           </p>
         </div>
         <span className="card-meta">Python 3.11+</span>
       </div>
 
       {bootstrapReady && dev && <p className="hint">DEV 测试版 · 仅连接预发站，使用独立的安装目录和身份授权。</p>}
+      {v3 && origin && (
+        <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={canInstallVerifier} />
+      )}
+      {canAutoUpgrade && verifierSelected && (
+        <div className="auto-upgrade-box">
+          <label className="role-option" data-checked={autoUpgradeEnabled}>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-checked={autoUpgradeEnabled}
+              checked={autoUpgradeEnabled}
+              onChange={(event) => setAutoUpgrade(event.target.checked)}
+            />
+            <span className="role-option-body">
+              <span className="role-option-name">开启验证节点自动更新（默认开启）</span>
+              <span className="role-option-desc">
+                开启时将附加{' '}
+                <code className="code-inline">{platform === 'windows' ? '-AutoUpgrade' : '--auto-upgrade'}</code>
+                ；取消勾选则固定镜像版本并附加{' '}
+                <code className="code-inline">{platform === 'windows' ? '-NoAutoUpgrade' : '--no-auto-upgrade'}</code>
+                。自动更新机制与权限说明见{' '}
+                <a href={CLIENT_DOC_URL} target="_blank" rel="noreferrer">验证节点文档 ↗</a>。
+              </span>
+            </span>
+          </label>
+        </div>
+      )}
       <div ref={tabsRef} className="tabs sliding-tabs" role="tablist" aria-label="操作系统" onKeyDown={onKeyDown}>
         <span className="sliding-indicator" aria-hidden="true" />
         {PLATFORMS.map((item, index) => (
@@ -143,7 +171,9 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
           <span className="prompt" aria-hidden="true">
             {platform === 'windows' ? 'PS>' : '$'}
           </span>
-          {command ? (
+          {command && !selected.length ? (
+            <span role="status">请选择至少一个身份以生成安装命令。</span>
+          ) : command ? (
             <>
               <InstallCommand command={command} />
               <CopyButton text={command} label="安装命令" />
@@ -175,10 +205,10 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
         <li className="step-item">
           <h3 className="step-title">
             <span className="step-num">3</span>
-            {bootstrap.github_enabled ? '选择身份并完成 GitHub 设备授权' : '选择身份并完成凭据配置'}
+            {bootstrap.github_enabled ? '完成 GitHub 设备授权' : '完成凭据配置'}
           </h3>
           <p>
-            按终端提示输入编号选择参与身份（支持多选，仅选 Verifier 无需配置 MCP），随后{authorization}。
+            安装命令将使用上方选定的身份（仅选 Verifier 无需配置 MCP）。请按终端提示{authorization}。
             {bootstrap.github_enabled ? '安装器会自动保存凭据，无需复制个人令牌。' : ''}
           </p>
         </li>
@@ -198,34 +228,9 @@ export function QuickStartSection({ channel, v3, canInstallVerifier }: QuickStar
           <div>
             <h3>让 AI 助手代为安装（AI 代装提示词）</h3>
             <p className="hint">
-              勾选你想参与的身份，复制下方提示词发给 Claude Code、Codex、Cursor 等 AI 编程助手即可代为运行安装与配置；授权确认仍由你本人完成。
+              在上方勾选身份，复制下方提示词发给 Claude Code、Codex、Cursor 等 AI 编程助手即可代为运行安装与配置；授权确认仍由你本人完成。
             </p>
           </div>
-          <MemberRoles selected={selected} onChange={setSelected} remoteVerifier={canInstallVerifier} />
-          {canAutoUpgrade && verifierSelected && (
-            <div className="auto-upgrade-box">
-              <label className="role-option" data-checked={autoUpgradeEnabled}>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-checked={autoUpgradeEnabled}
-                  checked={autoUpgradeEnabled}
-                  onChange={(event) => setAutoUpgrade(event.target.checked)}
-                />
-                <span className="role-option-body">
-                  <span className="role-option-name">开启验证节点自动更新（默认开启）</span>
-                  <span className="role-option-desc">
-                    开启时将附加{' '}
-                    <code className="code-inline">{platform === 'windows' ? '-AutoUpgrade' : '--auto-upgrade'}</code>
-                    ；取消勾选则固定镜像版本并附加{' '}
-                    <code className="code-inline">{platform === 'windows' ? '-NoAutoUpgrade' : '--no-auto-upgrade'}</code>
-                    。自动更新机制与权限说明见{' '}
-                    <a href={CLIENT_DOC_URL} target="_blank" rel="noreferrer">验证节点文档 ↗</a>。
-                  </span>
-                </span>
-              </label>
-            </div>
-          )}
           {selected.length > 0 && (
             <div className="stack" data-gap="xs">
               <pre className="join-prompt-preview">{prompt}</pre>

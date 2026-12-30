@@ -96,14 +96,14 @@ describe('join page — quick start (v3+ installer without legacy client-bundle 
     fireEvent.click(screen.getByRole('tab', { name: 'Windows' }));
     await waitFor(() =>
       expect(document.querySelector('.install-command')).toHaveTextContent(
-        'irm https://host.proofmesh.test/install.ps1 | iex',
+        '& ([scriptblock]::Create((irm https://host.proofmesh.test/install.ps1))) prover',
       ),
     );
 
     fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
     await waitFor(() =>
       expect(document.querySelector('.install-command')).toHaveTextContent(
-        'curl -fsSL https://host.proofmesh.test/install.sh | sh',
+        'curl -fsSL https://host.proofmesh.test/install.sh | sh -s -- prover',
       ),
     );
 
@@ -113,7 +113,7 @@ describe('join page — quick start (v3+ installer without legacy client-bundle 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '复制安装命令' }));
     });
-    expect(writeText).toHaveBeenCalledWith('curl -fsSL https://host.proofmesh.test/install.sh | sh');
+    expect(writeText).toHaveBeenCalledWith('curl -fsSL https://host.proofmesh.test/install.sh | sh -s -- prover');
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
     expect(screen.queryByText('邀请码兑换')).not.toBeInTheDocument();
   });
@@ -144,7 +144,7 @@ describe('join page — Verifier node onboarding', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
     await waitFor(() =>
       expect(document.querySelector('.install-command')).toHaveTextContent(
-        `curl -fsSL ${production}/client/v3/install.sh | sh`,
+        `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover`,
       ),
     );
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
@@ -169,7 +169,7 @@ describe('join page — Verifier node onboarding', () => {
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
     fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
     await waitFor(() =>
-      expect(document.querySelector('.install-command')).toHaveTextContent(`curl -fsSL ${origin}/install.sh | sh`),
+      expect(document.querySelector('.install-command')).toHaveTextContent(`curl -fsSL ${origin}/install.sh | sh -s -- prover`),
     );
     expect(screen.queryByText(/DEV 测试版/)).not.toBeInTheDocument();
     expect(screen.queryByText(/worker enroll/)).not.toBeInTheDocument();
@@ -188,7 +188,7 @@ describe('join page — Verifier node onboarding', () => {
     const wizard = screen.getByRole('region', { name: '一键接入向导' });
     expect(await within(wizard).findByRole('checkbox', { name: /Verifier/ })).toBeDisabled();
     expect(within(wizard).getByRole('checkbox', { name: /Prover/ })).toBeEnabled();
-    expect(screen.getByRole('region', { name: '独立 Verifier 节点' })).not.toHaveTextContent('选择 4');
+    expect(screen.getByRole('region', { name: '独立 Verifier 节点' })).not.toHaveTextContent('选择 Verifier');
   });
 
   it('shows safe shared verifier guidance sourcing toolchain and memory from SITE config', async () => {
@@ -209,7 +209,7 @@ describe('join page — Verifier node onboarding', () => {
     );
     renderJoin('/join');
     const section = screen.getByRole('region', { name: '独立 Verifier 节点' });
-    await within(section).findByText(/选择 4/);
+    await within(section).findByText(/选择 Verifier/);
     expect(section).toHaveTextContent(SITE.verifierRequirements.toolchainLabel);
     expect(section).toHaveTextContent(`${SITE.verifierRequirements.minMemoryGiB} GiB`);
     expect(section).toHaveTextContent('PM_VERIFY_LEAN_MEMORY_MB');
@@ -224,7 +224,7 @@ describe('join page — Verifier node onboarding', () => {
       '不受信任的草稿',
       '不签署或提交',
       'pm-verifier-server',
-      '选择 4',
+      '选择 Verifier',
       '更新方式与技术说明',
       '--auto-upgrade',
       '-AutoUpgrade',
@@ -262,9 +262,14 @@ describe('join page — Verifier node onboarding', () => {
     expect(wizard).not.toHaveTextContent('/var/run/docker.sock');
     expect(wizard).not.toHaveTextContent('Watchtower');
     fireEvent.click(within(wizard).getByRole('tab', { name: 'Linux / WSL' }));
-    const posixBase = `curl -fsSL ${production}/client/v3/install.sh | sh`;
-    const posixAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- --auto-upgrade`;
-    const posixNoAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- --no-auto-upgrade`;
+    const roles = within(wizard).getAllByRole('checkbox');
+    expect(roles.map((input) => input.getAttribute('value'))).toEqual(['prover', 'planner', 'verifier']);
+    fireEvent.click(roles[0]);
+    expect(within(wizard).queryByRole('button', { name: '复制安装命令' })).toBeNull();
+    fireEvent.click(roles[0]);
+    const posixBase = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover`;
+    const posixAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover verifier --auto-upgrade`;
+    const posixNoAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover verifier --no-auto-upgrade`;
     expect(document.querySelector('.install-command')).toHaveTextContent(posixBase);
     await act(async () => {
       fireEvent.click(within(wizard).getByRole('button', { name: '复制AI 代装提示词' }));
@@ -285,8 +290,8 @@ describe('join page — Verifier node onboarding', () => {
 
     // Windows + Verifier attaches -AutoUpgrade by default.
     fireEvent.click(within(wizard).getByRole('tab', { name: 'Windows' }));
-    const winAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) -AutoUpgrade`;
-    const winNoAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) -NoAutoUpgrade`;
+    const winAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) prover verifier -AutoUpgrade`;
+    const winNoAuto = `& ([scriptblock]::Create((irm ${production}/client/v3/install.ps1))) prover verifier -NoAutoUpgrade`;
     expect(document.querySelector('.install-command')).toHaveTextContent(winAuto);
     expect(within(wizard).getByText(/我已确认开启 Verifier 自动更新/)).toHaveTextContent(winAuto);
     await act(async () => {
@@ -468,7 +473,7 @@ it('uses the local staging device installer without probing retired invitations'
   await screen.findByText(/无需复制个人令牌/);
   fireEvent.click(screen.getByRole('tab', { name: 'Linux / WSL' }));
   expect(document.querySelector('.install-command')).toHaveTextContent(
-    'curl -fsSL https://stage-fixture.example/client/v3/install.sh | sh',
+    'curl -fsSL https://stage-fixture.example/client/v3/install.sh | sh -s -- prover',
   );
   expect(screen.queryByText('邀请码兑换')).not.toBeInTheDocument();
   expect(calls.some(({ path }) => path === '/api/github/join')).toBe(false);

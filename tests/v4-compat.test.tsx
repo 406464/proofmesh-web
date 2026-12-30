@@ -81,7 +81,7 @@ describe('v4.0.0 compatibility fixes', () => {
 
     const wizard = screen.getByRole('region', { name: '一键接入向导' });
     expect(await within(wizard).findByRole('checkbox', { name: /Verifier/ })).toBeEnabled();
-    expect(screen.getByRole('region', { name: '独立 Verifier 节点' })).toHaveTextContent('选择 4');
+    expect(screen.getByRole('region', { name: '独立 Verifier 节点' })).toHaveTextContent('选择 Verifier');
     expect(calls.some((call) => call.path === '/client-bundle.json')).toBe(false);
     const nav = screen.getByRole('navigation', { name: '主导航' });
     expect(within(nav).queryByRole('link', { name: '巡检' })).not.toBeInTheDocument();
