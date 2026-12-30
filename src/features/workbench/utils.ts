@@ -525,3 +525,54 @@ export function statementFirstLine(statement: string): string {
   if (!cleaned) return '';
   return cleaned.length > 92 ? `${cleaned.slice(0, 91)}…` : cleaned;
 }
+
+/** Cap native `<select>` option counts on 10k+ node/task views so mounting never freezes the DOM. */
+export const LARGE_SELECT_THRESHOLD = 300;
+
+export function capSelectOptions<T>(
+  items: readonly T[],
+  options: {
+    query: string;
+    selectedKey?: string | null;
+    keyOf: (item: T) => string;
+    textOf: (item: T) => string;
+    isPriority?: (item: T) => boolean;
+    limit?: number;
+  },
+): { visible: T[]; totalMatched: number; truncated: boolean } {
+  const limit = options.limit ?? LARGE_SELECT_THRESHOLD;
+  const needle = options.query.trim().toLowerCase();
+  if (items.length <= limit && !needle) {
+    return { visible: items as T[], totalMatched: items.length, truncated: false };
+  }
+  const selectedKey = options.selectedKey ?? '';
+  let selectedItem: T | undefined;
+  const priorityMatches: T[] = [];
+  const normalMatches: T[] = [];
+  for (const item of items) {
+    const key = options.keyOf(item);
+    if (selectedKey && key === selectedKey) selectedItem = item;
+    if (needle && !options.textOf(item).toLowerCase().includes(needle)) continue;
+    if (options.isPriority?.(item)) priorityMatches.push(item);
+    else normalMatches.push(item);
+  }
+  const totalMatched = priorityMatches.length + normalMatches.length;
+  const visible: T[] = [];
+  const seen = new Set<string>();
+  if (selectedItem) {
+    seen.add(options.keyOf(selectedItem));
+    visible.push(selectedItem);
+  }
+  for (const list of [priorityMatches, normalMatches]) {
+    for (const item of list) {
+      if (visible.length >= limit) break;
+      const key = options.keyOf(item);
+      if (!seen.has(key)) {
+        seen.add(key);
+        visible.push(item);
+      }
+    }
+    if (visible.length >= limit) break;
+  }
+  return { visible, totalMatched, truncated: totalMatched > visible.length };
+}

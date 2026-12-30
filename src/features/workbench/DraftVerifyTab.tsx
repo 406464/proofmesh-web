@@ -1,16 +1,23 @@
 /* Sub-tab 7: Draft Lean proof verification via canonical MCP `submit_proof(mode="draft")`. */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
-import { commands, mcpToolResult } from '@/api/endpoints';
+import { commands, mcpToolResult, reads } from '@/api/endpoints';
 import type { Json, NodeRow, TaskDetail } from '@/api/types';
 import { Badge, LeanCode, useToast } from '@/components/ui';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
-import { formatMillis, summarizeText } from '@/core/format';
+import { formatInteger, formatMillis, summarizeText } from '@/core/format';
+import { useQuery } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
-import { nodeStatusMeta, parseListInput, STAGED_HINT } from './utils';
+import {
+  LARGE_SELECT_THRESHOLD,
+  capSelectOptions,
+  nodeStatusMeta,
+  parseListInput,
+  STAGED_HINT,
+} from './utils';
 
 interface DraftDiagnostic {
   severity?: string;
@@ -140,10 +147,40 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   const [jobs, setJobs] = useState<DraftJob[]>([]);
   const [history, setHistory] = useState<{ key: string; id: string }>();
   const [lookupJobId, setLookupJobId] = useState('');
+  const [nodeFilter, setNodeFilter] = useState('');
+  const deferredNodeFilter = useDeferredValue(nodeFilter);
 
   const selectedNode = useMemo(
     () => nodes.find((node) => node.node_id === nodeId) ?? null,
     [nodes, nodeId],
+  );
+  const needsNodeDetail = Boolean(
+    canVerify && selectedNode && typeof selectedNode.statement !== 'string',
+  );
+  const selectedDetailQuery = useQuery({
+    key: needsNodeDetail
+      ? `wb-draft-node:${task.task_id}:${selectedNode!.node_id}:${selectedNode!.version ?? 0}`
+      : null,
+    enabled: needsNodeDetail,
+    fetcher: (signal) => reads.taskNode(client, task.task_id, selectedNode!.node_id, signal),
+  });
+  const selectedStatement =
+    typeof selectedNode?.statement === 'string'
+      ? selectedNode.statement
+      : selectedDetailQuery.data && selectedDetailQuery.data.node_id === selectedNode?.node_id
+        ? (selectedDetailQuery.data.statement ?? '')
+        : '';
+
+  const cappedNodes = useMemo(
+    () =>
+      capSelectOptions(nodes, {
+        query: deferredNodeFilter,
+        selectedKey: nodeId,
+        keyOf: (node) => node.node_id,
+        textOf: (node) => `${node.node_id} ${node.status} ${node.claimed_by ?? ''}`,
+        isPriority: (node) => !leaseProblem(node, memberId, clockOffsetMs),
+      }),
+    [nodes, deferredNodeFilter, nodeId, memberId, clockOffsetMs],
   );
 
   // Re-render when this lease expires, without polling or changing the draft target.
@@ -346,6 +383,17 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                 <label className="field-label" htmlFor="wb-draft-node">
                   目标节点 *
                 </label>
+                {nodes.length > LARGE_SELECT_THRESHOLD ? (
+                  <input
+                    type="search"
+                    className="input wb-mono-input"
+                    aria-label="筛选目标节点"
+                    placeholder={`输入关键词筛选节点（共 ${formatInteger(nodes.length)} 个）…`}
+                    value={nodeFilter}
+                    onChange={(event) => setNodeFilter(event.target.value)}
+                    style={{ marginBottom: 6 }}
+                  />
+                ) : null}
                 <select
                   id="wb-draft-node"
                   disabled={busy || claiming || Boolean(pendingJob)}
@@ -353,7 +401,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                   value={nodeId}
                   onChange={(event) => onNodeChange?.(event.target.value)}
                 >
-                  {nodes.map((node) => {
+                  {cappedNodes.visible.map((node) => {
                     const owned = !leaseProblem(node, memberId, clockOffsetMs);
                     const leaseTag = owned
                       ? ` · 本人租约 (${node.claimed_by})`
@@ -369,6 +417,11 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                     );
                   })}
                 </select>
+                {cappedNodes.truncated ? (
+                  <span className="field-hint">
+                    已渲染前 {formatInteger(cappedNodes.visible.length)} / {formatInteger(cappedNodes.totalMatched)} 个匹配节点，可输入节点 ID 精确筛选。
+                  </span>
+                ) : null}
                 {!unavailable && leaseAgentId ? (
                   <div className="cluster" style={{ marginTop: 6 }}>
                     <Badge tone="skin">使用租约 {leaseAgentId}</Badge>
@@ -417,7 +470,10 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
 
             {selectedNode ? (
               <LeanCode
-                code={selectedNode.statement || ''}
+                code={
+                  selectedStatement
+                  || (selectedDetailQuery.loading ? '-- 正在按需读取节点冻结命题…' : '')
+                }
                 title={`目标命题 · ${selectedNode.node_id}`}
                 maxHeight={180}
               />

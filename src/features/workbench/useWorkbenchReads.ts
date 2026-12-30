@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useReducer, useRef, useState } from 'react';
 import { reads } from '@/api/endpoints';
 import type { TreeOverview } from '@/api/taskTree';
-import type { NodeDetail, TaskDetail } from '@/api/types';
+import type { NodeDetail, TaskDetail, TaskSwitcherChoice } from '@/api/types';
 import { useQuery } from '@/core/hooks';
 import { useSessionAccess } from '@/core/session';
 import { applyObservedNodeDetail } from './utils';
@@ -12,21 +12,31 @@ type WorkbenchTask = TaskDetail & { tree?: TreeOverview };
 export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, needsNodes: boolean) {
   const { bootstrap, client, authEpoch, memberId } = useSessionAccess();
   const paged = bootstrap.task_tree_pages === true;
+  const editorIndex = paged && bootstrap.task_editor_index === true;
+  const lightSwitcher = Boolean(taskId) && paged && bootstrap.task_switcher === true;
   const scope = enabled && taskId ? JSON.stringify([taskId, authEpoch, memberId, paged]) : null;
   const [switcher, setSwitcher] = useState<string | null>(null);
   const showDirectory = !paged || !taskId || switcher === scope;
   const tasksQuery = useQuery({
     key: enabled ? `wb-tasks:${authEpoch}` : null,
-    enabled: showDirectory,
+    enabled: !taskId || (!lightSwitcher && showDirectory),
     fetcher: (signal) => reads.tasks(client, signal),
   });
+  const switcherOnlyQuery = useQuery({
+    key: enabled && lightSwitcher ? `wb-switcher:${authEpoch}` : null,
+    enabled: showDirectory && lightSwitcher && !tasksQuery.data,
+    fetcher: (signal) => reads.taskSwitcher(client, signal),
+  });
+  const switcherQuery = tasksQuery.data ? tasksQuery : (lightSwitcher ? switcherOnlyQuery : tasksQuery);
+  const switcherChoices: TaskSwitcherChoice[] = tasksQuery.data ?? switcherOnlyQuery.data ?? [];
 
   // Editors stay mounted to preserve drafts, but only a visible editor may
   // request the complete list on a paged Host.
   const summary = useQuery({
-    key: scope,
+    key: scope ? `${scope}:${editorIndex ? 'editor' : 'summary'}` : null,
     enabled: !paged || needsNodes,
-    fetcher: (signal) => reads.taskSummary(client, taskId!, signal),
+    fetcher: (signal) =>
+      editorIndex ? reads.taskEditor(client, taskId!, signal) : reads.taskSummary(client, taskId!, signal),
   });
   const overview = useQuery({
     key: paged ? scope : null,
@@ -84,7 +94,8 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
 
   const taskQuery = { ...(paged ? overview : summary), data, refresh, mutate };
   return {
-    tasksQuery, taskQuery, treeRevision, refreshOverview: overview.refresh, observeNodeDetail,
+    tasksQuery, switcherQuery, switcherChoices,
+    taskQuery, treeRevision, refreshOverview: overview.refresh, observeNodeDetail,
     showDirectory, openSwitcher: () => setSwitcher(scope),
     waitingForNodes: paged && needsNodes && !editor,
     nodeListError: paged && needsNodes ? summary.error : null,

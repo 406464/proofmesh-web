@@ -1139,4 +1139,89 @@ describe('STAGED first-proof siblings on the workbench route', () => {
     expect(writes).toBe(1);
     expect(screen.queryByText(/重规划已提交/)).toBeNull();
   });
+
+  it('uses lightweight view=editor, view=switcher, on-demand draft node detail, and caps >300 select options', async () => {
+    const bulkTasks = Array.from({ length: 420 }, (_, i) => ({
+      task_id: i === 0 ? taskId : `T-bulk-${i}`,
+      module_name: i === 419 ? 'Conjectures.TargetTail' : `Conjectures.Bulk.M${i}`,
+    }));
+    const bulkEditorNodes = Array.from({ length: 450 }, (_, i) => ({
+      node_id: i === 449 ? 'leaf_tail_target' : `node_${i}`,
+      version: 1,
+      status: i === 0 ? 'LEASED' : 'OPEN',
+      ...(i === 0
+        ? {
+            claimed_by: 'Member:cli',
+            draft_lease_matches: true,
+            lease_epoch: 3,
+            lease_expires_at: Math.floor(Date.now() / 1000) + 3600,
+          }
+        : {}),
+    }));
+    const { taskReads } = open(
+      {
+        '/api/web/bootstrap': {
+          body: {
+            github_enabled: false,
+            remote_verifier: true,
+            capabilities: ['tasks', 'mcp'],
+            task_tree_pages: true,
+            task_editor_index: true,
+            task_switcher: true,
+          },
+        },
+        [`${tree}?view=editor`]: {
+          body: { task_id: taskId, server_time: Math.floor(Date.now() / 1000), nodes: bulkEditorNodes },
+        },
+        '/api/tasks?view=switcher': { body: bulkTasks },
+        [`${nodes}/node_0`]: {
+          body: {
+            task_id: taskId,
+            node_id: 'node_0',
+            version: 1,
+            status: 'LEASED',
+            statement: 'theorem leased_head_goal : True',
+            depends_on: [],
+            imports: [],
+          },
+        },
+        [`${nodes}/leaf_tail_target`]: {
+          body: {
+            task_id: taskId,
+            node_id: 'leaf_tail_target',
+            version: 1,
+            status: 'OPEN',
+            statement: 'theorem tail_target_goal : 1 + 1 = 2',
+            depends_on: [],
+            imports: [],
+          },
+        },
+      },
+      '?tab=draft',
+    );
+
+    expect(await screen.findByText(/leased_head_goal/)).toBeVisible();
+    expect(taskReads()).not.toContain(`${base}?include_proofs=0`);
+    expect(taskReads()).toContain(`${tree}?view=editor`);
+    expect(taskReads()).toContain(`${nodes}/node_0`);
+
+    const draftSelect = screen.getByLabelText('目标节点 *') as HTMLSelectElement;
+    expect(draftSelect.options.length).toBe(300);
+    fireEvent.change(screen.getByLabelText('筛选目标节点'), { target: { value: 'leaf_tail_target' } });
+    await waitFor(() =>
+      expect(Array.from(draftSelect.options).some((opt) => opt.value === 'leaf_tail_target')).toBe(true),
+    );
+    fireEvent.change(draftSelect, { target: { value: 'leaf_tail_target' } });
+    expect(await screen.findByText(/tail_target_goal/)).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '快速切换任务' }));
+    const switcherSelect = (await screen.findByRole('combobox', { name: '快速切换任务' })) as HTMLSelectElement;
+    expect(taskReads()).toContain('/api/tasks?view=switcher');
+    expect(taskReads()).not.toContain('/api/tasks');
+    expect(switcherSelect.options.length).toBe(300);
+    fireEvent.change(screen.getByLabelText('筛选切换任务'), { target: { value: 'TargetTail' } });
+    await waitFor(() =>
+      expect(Array.from(switcherSelect.options).some((opt) => opt.value === 'T-bulk-419')).toBe(true),
+    );
+  });
 });
