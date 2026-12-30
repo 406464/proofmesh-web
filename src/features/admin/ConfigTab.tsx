@@ -175,6 +175,11 @@ const SNAPSHOT_SETTING_KEYS = [
 ] as const;
 
 const RETIRED_SETTING_KEYS = new Set(['advanced_worker_overrides']);
+const POINTS_META_SETTING_KEYS = new Set([
+  'scoring_mode',
+  'scoring_mode_version',
+  'points_service_configured',
+]);
 
 /** A `Record<string, RuntimeSettingValue>` entry always carries the versioned
  *  `value` + `startup` + `overridden` fields. Snapshot fields such as
@@ -285,6 +290,7 @@ export function ConfigTab({ active = true, overview, overviewReady, overviewErro
     let dropped = 0;
     for (const [key, entry] of Object.entries(data)) {
       if (RETIRED_SETTING_KEYS.has(key)) continue;
+      if (POINTS_META_SETTING_KEYS.has(key) && !isRuntimeSettingValue(entry)) continue;
       if (isRuntimeSettingValue(entry)) entries.push([key, entry]);
       else dropped += 1;
     }
