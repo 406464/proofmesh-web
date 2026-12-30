@@ -105,7 +105,13 @@ export function WorkbenchPage() {
     session.bootstrapReady && session.canOpenWorkbench && session.rolesReady && !verifierOnly;
   const canVerifyDraft = showDraft && hasMcp && session.connected && session.rolesReady && !verifierOnly;
 
-  const [createOpen, setCreateOpen] = useState(false);
+  // A health poll may suspend creation for the same member. Keep their
+  // unsent draft mounted, but never transfer it to a different session.
+  const createIdentity = JSON.stringify([session.authEpoch, session.memberId]);
+  const [createOwner, setCreateOwner] = useState<string | null>(null);
+  useEffect(() => {
+    setCreateOwner(owner => owner === createIdentity ? owner : null);
+  }, [createIdentity]);
   const [guideKey, setGuideKey] = useState<string | null>(null);
   const editorKey = JSON.stringify([taskId, session.memberId, session.authEpoch]);
   const [visitedTabs, setVisitedTabs] = useState<Set<WorkbenchTabId>>(() => new Set());
@@ -340,7 +346,7 @@ export function WorkbenchPage() {
           error={tasksQuery.error}
           canCreate={canCreateTask}
           onRefresh={tasksQuery.refresh}
-          onOpenCreate={() => setCreateOpen(true)}
+          onOpenCreate={() => setCreateOwner(createIdentity)}
         />
       ) : (
         <div className="stack">
@@ -393,7 +399,7 @@ export function WorkbenchPage() {
                 <button
                   type="button"
                   className="button button-small button-primary"
-                  onClick={() => setCreateOpen(true)}
+                  onClick={() => setCreateOwner(createIdentity)}
                 >
                   创建任务
                 </button>
@@ -530,9 +536,9 @@ export function WorkbenchPage() {
       )}
 
       <CreateTaskModal
-        key={session.authEpoch}
-        open={createOpen && canCreateTask}
-        onClose={() => setCreateOpen(false)}
+        key={createIdentity}
+        open={createOwner === createIdentity}
+        onClose={() => setCreateOwner(null)}
         onCreated={(created) => {
           setGuideKey(JSON.stringify([created.task_id, session.memberId, session.authEpoch]));
           tasksQuery.refresh();

@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { POLL_INTERVAL_MS } from '../src/api/config';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
-import { SessionProvider, writeStoredToken } from '../src/core/session';
+import { hasUnsavedDrafts } from '../src/core/chunkRecovery';
+import { SessionProvider, useSession, writeStoredToken } from '../src/core/session';
 import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost, type Reply, type Route } from './helpers';
 
@@ -14,14 +16,15 @@ const task = {
 
 async function openCreate({
   result = { body: task }, status = { body: quota }, legacy = false, role = 'planner',
-}: { result?: Reply; status?: Route; legacy?: boolean; role?: string } = {}) {
+  health = { ok: true, role, roles: [role], member_id: 'ada' },
+}: { result?: Reply; status?: Route; legacy?: boolean; role?: string; health?: Record<string, unknown> } = {}) {
   writeStoredToken('test-planner');
   const { calls } = mockHost({
     '/api/web/bootstrap': { body: {
       github_enabled: false, tokenless_workbench: false,
       capabilities: legacy ? ['planner'] : ['planner', 'planner_flow'],
     } },
-    '/api/health': { body: { ok: true, role, roles: [role], member_id: 'ada' } },
+    '/api/health': { body: health },
     '/api/tasks': { body: [] },
     '/api/tasks/demo-013?include_proofs=0': { body: task },
     '/api/me/planner/status': status,
@@ -31,8 +34,15 @@ async function openCreate({
     { path: '/workbench', element: <WorkbenchPage /> },
     { path: '/workbench/:taskId', element: <WorkbenchPage /> },
   ], { initialEntries: ['/workbench'] });
+  let rotateToken!: () => void;
+  function SessionControl() {
+    const { setToken } = useSession();
+    rotateToken = () => setToken('test-renewed');
+    return null;
+  }
   render(
     <SessionProvider>
+      <SessionControl />
       <ToastProvider>
         <ConfirmProvider><RouterProvider router={router} /></ConfirmProvider>
       </ToastProvider>
@@ -42,16 +52,72 @@ async function openCreate({
   const modal = within(await screen.findByRole('dialog'));
   fireEvent.change(modal.getByLabelText(/模块名/), { target: { value: task.module_name } });
   fireEvent.change(modal.getByLabelText(/冻结根命题/), { target: { value: task.frozen_statement } });
-  return { calls, modal, submit: modal.getByRole('button', { name: '创建任务' }) };
+  return { calls, modal, submit: modal.getByRole('button', { name: '创建任务' }), rotateToken, router };
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
 
 describe('Planner workbench creation', () => {
+  it('keeps a draft and blocks all submits while a health poll suspends creation', async () => {
+    const health = { role: 'planner', roles: ['planner'], member_id: 'ada', planner_can_create_tasks: true };
+    const intervals = vi.spyOn(window, 'setInterval');
+    const { calls, modal, submit } = await openCreate({ health });
+    const poll = intervals.mock.calls.find(([, delay]) => delay === POLL_INTERVAL_MS)?.[0];
+    if (typeof poll !== 'function') throw new Error('Missing health timer');
+    const statement = `theorem longGoal (n : ℕ) : ${'n = n ∧ '.repeat(200)}True`;
+    fireEvent.change(modal.getByLabelText(/冻结根命题/), { target: { value: statement } });
+    fireEvent.change(modal.getByLabelText(/默认导入/), { target: { value: 'Init' } });
+    fireEvent.click(modal.getByRole('switch'));
+
+    health.planner_can_create_tasks = false;
+    await act(async () => { poll(); });
+    expect(screen.getByRole('dialog')).toBeVisible();
+    expect(modal.getByRole('alert')).toHaveTextContent(/暂时无法提交/);
+    expect(hasUnsavedDrafts()).toBe(true);
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    fireEvent.submit(modal.getByLabelText(/模块名/).closest('form')!);
+    health.planner_can_create_tasks = true;
+    await act(async () => { poll(); });
+    expect(modal.queryByRole('alert')).toBeNull();
+    expect(submit).toBeEnabled();
+    expect(modal.getByLabelText(/模块名/)).toHaveValue(task.module_name);
+    expect(modal.getByLabelText(/冻结根命题/)).toHaveValue(statement);
+    expect(modal.getByLabelText(/默认导入/)).toHaveValue('Init');
+    expect(modal.getByRole('switch')).not.toBeChecked();
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(0);
+    await act(async () => { fireEvent.click(submit); });
+    expect(calls.filter(call => call.method === 'POST').map(call => call.body)).toEqual([
+      expect.objectContaining({ frozen_statement: statement, imports: ['Init'], dispatch_enabled: false }),
+    ]);
+  });
+
+  it.each(['member', 'credential'])('drops the draft when the %s changes', async (kind) => {
+    const health = { role: 'planner', roles: ['planner'], member_id: 'ada' };
+    const intervals = vi.spyOn(window, 'setInterval');
+    const { calls, rotateToken } = await openCreate({ health });
+    if (kind === 'member') {
+      const poll = intervals.mock.calls.find(([, delay]) => delay === POLL_INTERVAL_MS)?.[0];
+      if (typeof poll !== 'function') throw new Error('Missing health timer');
+      health.member_id = 'lin';
+      await act(async () => { poll(); });
+    } else {
+      await act(async () => { rotateToken(); });
+    }
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(hasUnsavedDrafts()).toBe(false);
+    fireEvent.click(await screen.findByRole('button', { name: '创建任务' }));
+    const next = within(await screen.findByRole('dialog'));
+    expect(next.getByLabelText(/冻结根命题/)).toHaveValue('');
+    expect(next.getByLabelText(/负责 Planner/)).toHaveValue(health.member_id);
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(0);
+  });
+
   it('shows remaining quota, respects the 429 countdown and never resubmits a draft automatically', async () => {
     const { modal, submit, calls } = await openCreate({
       result: { status: 429, body: {

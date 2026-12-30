@@ -19,7 +19,7 @@ export interface CreateTaskModalProps {
 }
 
 export function CreateTaskModal({ open, onClose, onCreated }: CreateTaskModalProps) {
-  const { client, isAdmin, memberId, bootstrap, authEpoch } = useSession();
+  const { client, isAdmin, memberId, bootstrap, authEpoch, canCreateTask } = useSession();
   const toast = useToast();
   const firstRef = useRef<HTMLInputElement>(null);
   const quotaErrorRef = useRef<HTMLDivElement>(null);
@@ -39,7 +39,7 @@ export function CreateTaskModal({ open, onClose, onCreated }: CreateTaskModalPro
   const [rateError, setRateError] = useState<ApiError | null>(null);
   const plannerFlow = hasPlannerFlow(bootstrap);
   const quota = useQuery({
-    key: open && plannerFlow && memberId && !isAdmin ? `wb-create-quota:${authEpoch}:${memberId}` : null,
+    key: open && canCreateTask && plannerFlow && memberId && !isAdmin ? `wb-create-quota:${authEpoch}:${memberId}` : null,
     fetcher: (signal) => reads.plannerStatus(client, signal),
   });
   // A quota may have been revoked since the dialog opened. A zero limit
@@ -47,14 +47,17 @@ export function CreateTaskModal({ open, onClose, onCreated }: CreateTaskModalPro
   const disabledByPolicy = quota.data?.hourly_task_limit === 0
     || (rateError?.body as { limit_per_hour?: number } | undefined)?.limit_per_hour === 0;
   const { blocked, remainingSeconds } = useRetryCountdown(open && !disabledByPolicy ? rateError : null);
-  const blockedSubmit = busy || blocked || disabledByPolicy;
+  const blockedSubmit = !canCreateTask || busy || blocked || disabledByPolicy;
 
   useEffect(() => {
     if (rateError) quotaErrorRef.current?.focus();
   }, [rateError]);
 
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    const opening = open && !wasOpen.current;
+    wasOpen.current = open;
+    if (!opening) return;
     setTaskId('');
     setModuleName('');
     setFrozenStatement('');
@@ -155,7 +158,11 @@ export function CreateTaskModal({ open, onClose, onCreated }: CreateTaskModalPro
       }
     >
       <form id="wb-create-task-form" className="form-grid" onSubmit={(event) => void submit(event)}>
-        {rateError || (plannerFlow && (isAdmin || memberId)) ? (
+        {!canCreateTask ? (
+          <p className="field-error field-wide" role="alert">
+            建题权限已变更，暂时无法提交。草稿保留在此窗口，关闭前请复制保存。
+          </p>
+        ) : rateError || (plannerFlow && (isAdmin || memberId)) ? (
           <div className="cluster field-wide">
             {rateError ? (
               <div className="field-error" ref={quotaErrorRef} tabIndex={-1}>
@@ -327,7 +334,7 @@ export function CreateTaskModal({ open, onClose, onCreated }: CreateTaskModalPro
           </label>
         </div>
 
-        {error ? (
+        {error && canCreateTask ? (
           <p id="wb-create-error" className="field-error field-wide" role="alert">
             {error}
           </p>
