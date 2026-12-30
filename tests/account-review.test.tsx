@@ -27,6 +27,29 @@ describe('review #317', () => {
     expect(panel.getByText('0.01 积分')).toBeInTheDocument();
     expect(panel.getByText('0.03 积分')).toBeInTheDocument();
   });
+  it('keeps measured historical zeroes when a member has no S1 row', async () => {
+    mockHost({ '/api/leaderboard': { body: {
+      scoring_source: 'proofmesh-points', members: [],
+      historical_leaderboard: { scoring_source: 'legacy', members: [{ ...known, total_score: 12.34 }] },
+    } } });
+    const panel = show();
+    expect(await panel.findByText('12.34')).toBeInTheDocument();
+    expect(panel.getByText(/当前 S1 新赛季暂无入账积分/)).toBeInTheDocument();
+    expect(panel.getByText(/以下分项来自历史榜/)).toBeInTheDocument();
+    expect(panel.getByText('协助交接')).toHaveTextContent('协助交接 0 次');
+    expect(panel.queryByText(/尚未提供/)).not.toBeInTheDocument();
+  });
+  it('keeps S1 placeholder activity separate from measured historical activity', async () => {
+    mockHost({ '/api/leaderboard': { body: {
+      scoring_source: 'proofmesh-points', members: [{ ...known, total_score: 0.04 }],
+      historical_leaderboard: { scoring_source: 'legacy', members: [{ ...known, assisted_handoffs: 12 }] },
+    } } });
+    const panel = show();
+    expect(await panel.findByText('0.04')).toBeInTheDocument();
+    expect(panel.getByText('257')).toBeInTheDocument();
+    expect(panel.queryByText('协助交接')).not.toBeInTheDocument();
+    expect(panel.getByText(/尚未提供/)).toBeInTheDocument();
+  });
   it('does not label the first eight lexical IDs as the most recent', async () => {
     mockHost({'/api/leaderboard':{body:{ members:[known] }}});
     const panel = show();
