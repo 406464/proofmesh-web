@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { memo, useCallback, useLayoutEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasAgentsCapability, POLL_INTERVAL_MS } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
@@ -25,7 +25,6 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
   const agentsEnabled = hasAgentsCapability(bootstrap);
   const confirm = useConfirm();
   const toast = useToast();
-  const countInputId = useId();
 
   const agentsQuery = useQuery<AgentsReport>({
     key: agentsEnabled ? `account-agents:${identityKey}` : null,
@@ -49,27 +48,12 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
   const report = agentsQuery.data;
   const maxInstances = report?.max_instances ?? 0;
 
-  const [desiredDraft, setDesiredDraft] = useState<string>('0');
-  const [countError, setCountError] = useState('');
   const [submittingCount, setSubmittingCount] = useState(false);
   const [busySlot, setBusySlot] = useState<number | null>(null);
   const [revokingAgentId, setRevokingAgentId] = useState<string | null>(null);
 
-  useLayoutEffect(() => {
-    if (report && isFiniteNumber(report.desired_count)) {
-      setDesiredDraft(String(report.desired_count));
-      setCountError('');
-    }
-  }, [report?.desired_count]);
-
-  const parsedDraft = desiredDraft.trim() === '' ? Number.NaN : Number(desiredDraft);
-  const draftValid =
-    Number.isInteger(parsedDraft) && parsedDraft >= 0 && parsedDraft <= maxInstances;
-  const draftChanged = report !== null && draftValid && parsedDraft !== report.desired_count;
-
-  const applyDesiredCount = async (targetCount: number) => {
+  const applyDesiredCount = useCallback(async (targetCount: number): Promise<string | null> => {
     setSubmittingCount(true);
-    setCountError('');
     try {
       await commands.setAgents(client, { count: targetCount });
       toast.show(
@@ -79,26 +63,17 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
         { tone: 'success' },
       );
       agentsQuery.refresh();
+      return null;
     } catch (error) {
       const msg = errorMessage(error);
-      setCountError(msg);
       toast.show(msg, { tone: 'error' });
+      return msg;
     } finally {
       setSubmittingCount(false);
     }
-  };
+  }, [client, toast, agentsQuery.refresh]);
 
-  const onCountSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!report) return;
-    if (!draftValid) {
-      setCountError(`请输入 0 至 ${maxInstances} 之间的整数。`);
-      return;
-    }
-    void applyDesiredCount(parsedDraft);
-  };
-
-  const stopAllSlots = async () => {
+  const stopAllSlots = useCallback(async () => {
     const ok = await confirm({
       title: '停用全部并行 Prover 槽位',
       body: `确认将期望并行数设为 0 并停止全部 ${report?.desired_count ?? 0} 个槽位？所有在线 Prover 实例将停止领取新节点，当前活跃租约会按规则释放或结束。`,
@@ -106,9 +81,9 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
       cancelLabel: '取消',
       tone: 'danger',
     });
-    if (!ok) return;
-    await applyDesiredCount(0);
-  };
+    if (!ok) return null;
+    return applyDesiredCount(0);
+  }, [confirm, report?.desired_count, applyDesiredCount]);
 
   const stopSlot = useCallback(
     async (slot: AgentSlot) => {
@@ -261,13 +236,6 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
 
   const quota = useMemo(() => (report ? normalizeAgentQuotaSummary(report) : null), [report]);
 
-  const stepBy = (delta: number) => {
-    const base = Number.isInteger(parsedDraft) ? parsedDraft : (report?.desired_count ?? 0);
-    const next = Math.min(maxInstances, Math.max(0, base + delta));
-    setDesiredDraft(String(next));
-    setCountError('');
-  };
-
   if (!agentsEnabled) {
     return (
       <section className="card account-section" aria-label="我的在线节点与 Agent 管理">
@@ -416,95 +384,174 @@ export function AgentsSection({ identityKey }: AgentsSectionProps) {
             </div>
           ) : null}
 
-          <form className="account-agents-control" onSubmit={onCountSubmit}>
-            <div className="account-agents-control-copy">
-              <label className="account-agents-control-label" htmlFor={countInputId}>
-                并行 Prover 数量
-              </label>
-              <span className="field-hint">
-                {maxInstances > 0
-                  ? `最多同时启用 ${formatInteger(maxInstances)} 个槽位；设为 0 将停用全部并行实例。`
-                  : '当前成员暂未分配 Prover 并行实例配额。'}
-              </span>
-              {countError ? (
-                <span className="field-error" role="alert">
-                  {countError}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="account-agents-control-actions">
-              <div className="account-stepper">
-                <button
-                  type="button"
-                  className="account-stepper-btn"
-                  aria-label="减少并行数量"
-                  disabled={submittingCount || maxInstances === 0 || (Number.isInteger(parsedDraft) && parsedDraft <= 0)}
-                  onClick={() => stepBy(-1)}
-                >
-                  −
-                </button>
-                <input
-                  id={countInputId}
-                  className="account-stepper-input"
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={maxInstances}
-                  step={1}
-                  disabled={submittingCount || maxInstances === 0}
-                  value={desiredDraft}
-                  onChange={(event) => {
-                    setDesiredDraft(event.target.value);
-                    if (countError) setCountError('');
-                  }}
-                />
-                <button
-                  type="button"
-                  className="account-stepper-btn"
-                  aria-label="增加并行数量"
-                  disabled={
-                    submittingCount ||
-                    maxInstances === 0 ||
-                    (Number.isInteger(parsedDraft) && parsedDraft >= maxInstances)
-                  }
-                  onClick={() => stepBy(1)}
-                >
-                  +
-                </button>
-              </div>
-              <button
-                type="submit"
-                className="button button-primary button-small"
-                disabled={submittingCount || maxInstances === 0 || !draftChanged}
-              >
-                {submittingCount ? '应用中…' : '应用并行数'}
-              </button>
-              {report.desired_count > 0 ? (
-                <button
-                  type="button"
-                  className="button button-small button-danger"
-                  disabled={submittingCount}
-                  onClick={() => void stopAllSlots()}
-                >
-                  全部停止
-                </button>
-              ) : null}
-            </div>
-          </form>
-
-          <DataTable
-            rows={report.agents}
-            columns={columns}
-            rowKey={(row) => `${row.slot}:${row.agent_id}`}
-            label="在线 Prover 节点列表"
-            pageSize={10}
-            maxHeight="360px"
-            empty="暂无 Prover 节点槽位，可先调整上方并行数量或连接客户端。"
+          <DesiredAgentsControl
+            key={identityKey}
+            desiredCount={report.desired_count}
+            maxInstances={maxInstances}
+            submittingCount={submittingCount}
+            onApplyCount={applyDesiredCount}
+            onStopAll={stopAllSlots}
           />
+
+          <AgentSlotsTable rows={report.agents} columns={columns} />
         </>
       )}
     </section>
+  );
+}
+
+const AgentSlotsTable = memo(function AgentSlotsTable({
+  rows,
+  columns,
+}: {
+  rows: AgentSlot[];
+  columns: Array<DataColumn<AgentSlot>>;
+}) {
+  return (
+    <DataTable
+      rows={rows}
+      columns={columns}
+      rowKey={(row) => `${row.slot}:${row.agent_id}`}
+      label="在线 Prover 节点列表"
+      pageSize={10}
+      maxHeight="360px"
+      empty="暂无 Prover 节点槽位，可先调整上方并行数量或连接客户端。"
+    />
+  );
+});
+
+function DesiredAgentsControl({
+  desiredCount,
+  maxInstances,
+  submittingCount,
+  onApplyCount,
+  onStopAll,
+}: {
+  desiredCount: number;
+  maxInstances: number;
+  submittingCount: boolean;
+  onApplyCount: (targetCount: number) => Promise<string | null>;
+  onStopAll: () => Promise<string | null>;
+}) {
+  const countInputId = useId();
+  const [desiredDraft, setDesiredDraft] = useState<string>(() =>
+    isFiniteNumber(desiredCount) ? String(desiredCount) : '0',
+  );
+  const [countError, setCountError] = useState('');
+
+  useLayoutEffect(() => {
+    if (isFiniteNumber(desiredCount)) {
+      setDesiredDraft(String(desiredCount));
+      setCountError('');
+    }
+  }, [desiredCount]);
+
+  const parsedDraft = desiredDraft.trim() === '' ? Number.NaN : Number(desiredDraft);
+  const draftValid =
+    Number.isInteger(parsedDraft) && parsedDraft >= 0 && parsedDraft <= maxInstances;
+  const draftChanged = draftValid && parsedDraft !== desiredCount;
+
+  const stepBy = (delta: number) => {
+    const base = Number.isInteger(parsedDraft) ? parsedDraft : (desiredCount ?? 0);
+    const next = Math.min(maxInstances, Math.max(0, base + delta));
+    setDesiredDraft(String(next));
+    setCountError('');
+  };
+
+  const onCountSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!draftValid) {
+      setCountError(`请输入 0 至 ${maxInstances} 之间的整数。`);
+      return;
+    }
+    setCountError('');
+    const err = await onApplyCount(parsedDraft);
+    if (err) setCountError(err);
+  };
+
+  const handleStopAll = async () => {
+    setCountError('');
+    const err = await onStopAll();
+    if (err) setCountError(err);
+  };
+
+  return (
+    <form className="account-agents-control" onSubmit={(event) => void onCountSubmit(event)}>
+      <div className="account-agents-control-copy">
+        <label className="account-agents-control-label" htmlFor={countInputId}>
+          并行 Prover 数量
+        </label>
+        <span className="field-hint">
+          {maxInstances > 0
+            ? `最多同时启用 ${formatInteger(maxInstances)} 个槽位；设为 0 将停用全部并行实例。`
+            : '当前成员暂未分配 Prover 并行实例配额。'}
+        </span>
+        {countError ? (
+          <span className="field-error" role="alert">
+            {countError}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="account-agents-control-actions">
+        <div className="account-stepper">
+          <button
+            type="button"
+            className="account-stepper-btn"
+            aria-label="减少并行数量"
+            disabled={submittingCount || maxInstances === 0 || (Number.isInteger(parsedDraft) && parsedDraft <= 0)}
+            onClick={() => stepBy(-1)}
+          >
+            −
+          </button>
+          <input
+            id={countInputId}
+            className="account-stepper-input"
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={maxInstances}
+            step={1}
+            disabled={submittingCount || maxInstances === 0}
+            value={desiredDraft}
+            onChange={(event) => {
+              setDesiredDraft(event.target.value);
+              if (countError) setCountError('');
+            }}
+          />
+          <button
+            type="button"
+            className="account-stepper-btn"
+            aria-label="增加并行数量"
+            disabled={
+              submittingCount ||
+              maxInstances === 0 ||
+              (Number.isInteger(parsedDraft) && parsedDraft >= maxInstances)
+            }
+            onClick={() => stepBy(1)}
+          >
+            +
+          </button>
+        </div>
+        <button
+          type="submit"
+          className="button button-primary button-small"
+          disabled={submittingCount || maxInstances === 0 || !draftChanged}
+        >
+          {submittingCount ? '应用中…' : '应用并行数'}
+        </button>
+        {desiredCount > 0 ? (
+          <button
+            type="button"
+            className="button button-small button-danger"
+            disabled={submittingCount}
+            onClick={() => void handleStopAll()}
+          >
+            全部停止
+          </button>
+        ) : null}
+      </div>
+    </form>
   );
 }
 
