@@ -45,6 +45,8 @@ function normalizeUpper(value: string | null | undefined): string | null {
 
 export function normalizeCapacityReason(reason: string | null | undefined): string | null {
   const trimmed = reason?.trim();
+  // PMEV uses "ok" for a healthy report, older Hosts use "ready".
+  if (trimmed?.toLowerCase() === 'ok') return 'ready';
   return trimmed ? trimmed : null;
 }
 

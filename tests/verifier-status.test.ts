@@ -13,6 +13,15 @@ const NOW_SEC = 1_750_000_000;
 const NOW_MS = NOW_SEC * 1000;
 
 describe('verifierStatus pure helpers', () => {
+  it('shows the healthy PMEV Host sample as online without inferring formal dispatch', () => {
+    const [pool] = host.verifiers.workers;
+    const [worker] = mergeWorkers(host.verifiers.workers, host.overview.live.workers);
+    expect(pool).toMatchObject({ status: 'ONLINE', capacity_reason: 'ok', available_slots: 3 });
+    expect(resolveMonitorWorkerStatusBadges(pool, NOW_MS)).toEqual([{ label: '在线', tone: 'flesh' }]);
+    expect(formatCapacityReason(worker.capacity_reason, worker.active_jobs)).toBeNull();
+    expect(resolveTrustedDispatchBadge(worker, NOW_MS)).toBeNull();
+  });
+
   it.each([
     ['paused', '暂停接单', 'muted'],
     ['trust_root', '信任文件待更新', 'pit'],
