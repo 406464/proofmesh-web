@@ -201,9 +201,16 @@ export function AccountPage() {
     <div className="account">
       <div className="page-head">
         <h1>个人中心</h1>
-        {feedbackEnabled && <Link className="button button-small" to={showFeedback ? '/account' : '/account?tab=feedback'}>
-          {showFeedback ? '收起反馈' : '我的反馈与提额'}
-        </Link>}
+        <div className="actions">
+          {memberId ? (
+            <Link className="button button-small button-quiet" to="/profile">
+              个人主页与本地导出
+            </Link>
+          ) : null}
+          {feedbackEnabled && <Link className="button button-small" to={showFeedback ? '/account' : '/account?tab=feedback'}>
+            {showFeedback ? '收起反馈' : '我的反馈与提额'}
+          </Link>}
+        </div>
       </div>
       {feedbackEnabled && showFeedback && (
         <Suspense fallback={<div className="card skeleton-card" aria-busy="true" />}>

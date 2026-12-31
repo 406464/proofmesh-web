@@ -12,6 +12,8 @@
  *   /auth/github/account    account page (GitHub OAuth landing, `#welcome`)
  *   /account                same page under a short alias
  *   /account/tokens         personal access tokens section of account page
+ *   /profile                signed-in contributor profile editor & offline HTML export
+ *   /contributors/:memberId shareable contributor profile page
  *   /admin                  admin console (?tab=overview|access|config|verifiers|github|goldbach)
  *
  * Legacy path & hash bookmarks (/live, /status, /tasks, /#live…, /#workbench…,
@@ -48,6 +50,7 @@ const loadNoticePage = () => import('@/pages/NoticePage');
 const loadNoticesPage = () => import('@/pages/NoticesPage');
 const loadJoinPage = () => import('@/pages/JoinPage');
 const loadAccountPage = () => import('@/pages/AccountPage');
+const loadProfilePage = () => import('@/pages/ProfilePage');
 const loadAdminPage = () => import('@/pages/AdminPage');
 
 const WelcomePage = lazy(() =>
@@ -77,6 +80,9 @@ const JoinPage = lazy(() =>
 const AccountPage = lazy(() =>
   loadAccountPage().then((module) => ({ default: module.AccountPage })),
 );
+const ProfilePage = lazy(() =>
+  loadProfilePage().then((module) => ({ default: module.ProfilePage })),
+);
 const AdminPage = lazy(() =>
   loadAdminPage().then((module) => ({ default: module.AdminPage })),
 );
@@ -89,6 +95,7 @@ const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
   '/join': loadJoinPage,
   '/account': loadAccountPage,
   '/auth/github/account': loadAccountPage,
+  '/profile': loadProfilePage,
   '/admin': loadAdminPage,
 };
 
@@ -353,6 +360,8 @@ function createAppRouter() {
           <Route path="auth/github/account" element={<AccountPage />} />
           <Route path="account" element={<AccountPage />} />
           <Route path="account/tokens" element={<AccountPage />} />
+          <Route path="profile" element={<ProfilePage />} />
+          <Route path="contributors/:memberId" element={<ProfilePage />} />
           <Route path="admin" element={<AdminPage />} />
           <Route path="live" element={<Navigate to="/monitor" replace />} />
           <Route path="status" element={<Navigate to="/monitor" replace />} />

@@ -51,6 +51,12 @@ server {
   location ~ ^/account(/tokens)?/?$ {
     rewrite ^ /index.html last;
   }
+  location ~ ^/profile/?$ {
+    rewrite ^ /index.html last;
+  }
+  location ~ ^/contributors/[^/]+/?$ {
+    rewrite ^ /index.html last;
+  }
   location ~ ^/notices(/[^/]+)?/?$ {
     rewrite ^ /index.html last;
   }

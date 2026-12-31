@@ -243,7 +243,7 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
   failed: boolean;
   retry: () => void;
 }) {
-  const { client, authEpoch, bootstrap, bootstrapReady, canOpenWorkbench } = useSession();
+  const { client, authEpoch, bootstrap, bootstrapReady, canOpenWorkbench, memberId } = useSession();
   const canReadBoard = bootstrapReady && canOpenWorkbench;
   const githubUnbound = githubBindingState(bootstrap) === 'unbound';
 
@@ -376,11 +376,24 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
             ) : (
               row.member
             );
-          if (!row.proverState) return handle;
+          const isSelf = Boolean(memberId && row.member.toLowerCase() === memberId.toLowerCase());
+          const entryNode =
+            row.profile_public === true || isSelf ? (
+              <Link
+                className="leaderboard-member-link"
+                to={`/contributors/${encodeURIComponent(row.member)}`}
+                title={isSelf ? '查看我的个人主页' : '查看贡献者主页'}
+              >
+                {handle}
+              </Link>
+            ) : (
+              handle
+            );
+          if (!row.proverState) return entryNode;
           const meta = PROVER_STATE_META[row.proverState];
           return (
             <span className="member-status-cell">
-              {handle}
+              {entryNode}
               <Badge tone={meta.tone} title={meta.hint}>
                 {meta.label}
               </Badge>
@@ -449,7 +462,7 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
         render: (row) => formatCompact(row.self_reported_tokens),
       },
     ],
-    [],
+    [memberId],
   );
 
   const modelRows = snapshot?.leaderboards?.models ?? EMPTY_EFFICIENCY_ROWS;
