@@ -1,7 +1,7 @@
 /* Sub-tab 3: Task notes & planner broadcasts timeline + composer. */
 
 import { useBeforeUnload, useBlocker } from 'react-router-dom';
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
 import { commands, mcpToolResult } from '@/api/endpoints';
@@ -9,16 +9,18 @@ import type { TaskDetail, TaskNote } from '@/api/types';
 import { Badge, Modal, useToast } from '@/components/ui';
 import { MarkdownBody, MarkdownEditor } from '@/components/MarkdownPreview';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
-import { summarizeText } from '@/core/format';
+import { formatInteger, summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
 import {
   NOTE_KIND_OPTIONS,
+  capSelectOptions,
   formatTimestamp,
   nodeStatusMeta,
   noteKindMeta,
   stripUntrustedDelimiter,
+  useCappedSelectFilter,
   type NotesEnvelope,
 } from './utils';
 
@@ -69,6 +71,23 @@ export function NotesTab({
   const [kind, setKind] = useState('proof_idea');
   const [nodeId, setNodeId] = useState('');
   const [content, setContent] = useState('');
+  const allNodes = task.nodes ?? [];
+  const {
+    isLarge: isLargeNodeList,
+    filter: nodeFilter,
+    setFilter: setNodeFilter,
+    effectiveQuery: effectiveNodeFilter,
+  } = useCappedSelectFilter(allNodes.length);
+  const cappedNodes = useMemo(
+    () =>
+      capSelectOptions(allNodes, {
+        query: effectiveNodeFilter,
+        selectedKey: nodeId,
+        keyOf: (node) => node.node_id,
+        textOf: (node) => `${node.node_id} ${node.status}`,
+      }),
+    [allNodes, effectiveNodeFilter, nodeId],
+  );
   const target = nodeId ? task.nodes?.find((node) => node.node_id === nodeId) : undefined;
   const canUseTemplate = target && Number.isInteger(target.version) && (kind === 'proof_idea' || kind === 'blocker');
   const [editorRevision, setEditorRevision] = useState(0);
@@ -230,6 +249,17 @@ export function NotesTab({
               <label className="field-label" htmlFor="wb-note-node">
                 关联节点（可选）
               </label>
+              {isLargeNodeList ? (
+                <input
+                  type="search"
+                  className="input wb-mono-input"
+                  aria-label="筛选关联节点"
+                  placeholder={`输入关键词筛选节点（共 ${formatInteger(allNodes.length)} 个）…`}
+                  value={nodeFilter}
+                  onChange={(event) => setNodeFilter(event.target.value)}
+                  style={{ marginBottom: 6 }}
+                />
+              ) : null}
               <select
                 id="wb-note-node"
                 disabled={busy}
@@ -238,12 +268,17 @@ export function NotesTab({
                 onChange={(event) => setNodeId(event.target.value)}
               >
                 <option value="">整个任务</option>
-                {(task.nodes ?? []).map((node) => (
+                {cappedNodes.visible.map((node) => (
                   <option key={node.node_id} value={node.node_id}>
                     {node.node_id}（{nodeStatusMeta(node.status).label}）
                   </option>
                 ))}
               </select>
+              {cappedNodes.truncated ? (
+                <span className="field-hint">
+                  已渲染前 {formatInteger(cappedNodes.visible.length)} / {formatInteger(cappedNodes.totalMatched)} 个匹配节点，可输入关键词精确筛选。
+                </span>
+              ) : null}
             </div>
 
             <div className="field">

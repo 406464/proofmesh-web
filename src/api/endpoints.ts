@@ -83,6 +83,7 @@ import type {
   NodeDetail,
   TaskDetail,
   TaskListItem,
+  TaskSwitcherChoice,
   TaskNotesResponse,
   TaskPolicyBody,
   TaskPolicyResult,
@@ -177,6 +178,7 @@ export const paths = {
       leased: params.leased ? 1 : undefined,
       sort: params.sort && params.sort !== 'recent' ? params.sort : undefined,
     }),
+  taskSwitcher: () => '/api/tasks?view=switcher',
   memberProjects: (after?: string) => withQuery('/api/v4/projects', { after }),
   memberProject: (id: string) => '/api/v4/projects/' + enc(id),
   memberProjectBench: (id: string, benchId: string) =>
@@ -213,6 +215,7 @@ export const paths = {
   taskNode: (taskId: string, nodeId: string) => `${paths.task(taskId)}/nodes/${enc(nodeId)}`,
   taskTree: (taskId: string, context?: boolean) =>
     withQuery(`${paths.task(taskId)}/tree`, { include_context: context ? 1 : undefined }),
+  taskEditor: (taskId: string) => withQuery(`${paths.task(taskId)}/tree`, { view: 'editor' }),
   taskNodes: (taskId: string, scope: TreeScope, after?: string) =>
     withQuery(`${paths.task(taskId)}/nodes`, { ...scope, limit: 50, after }),
   taskNodePath: (taskId: string, nodeId: string) => `${paths.taskNode(taskId, nodeId)}/path?limit=50`,
@@ -338,6 +341,10 @@ export const reads = {
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
   taskCatalog: (api: Reader, params: TaskCatalogQuery, signal?: Signal) =>
     api.get<TaskCatalogPage>(paths.taskCatalog(params), { signal }),
+  taskSwitcher: (api: Reader, signal?: Signal) =>
+    api.get<TaskSwitcherChoice[]>(paths.taskSwitcher(), { signal }),
+  taskEditor: (api: Reader, taskId: string, signal?: Signal) =>
+    api.get<TaskDetail>(paths.taskEditor(taskId), { signal }),
   task: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 1 }), { signal }),
   taskNode: (api: Reader, taskId: string, nodeId: string, signal?: Signal) =>
