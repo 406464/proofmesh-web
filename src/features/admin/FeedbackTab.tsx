@@ -1,30 +1,43 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, reads } from '@/api/endpoints';
 import type { FeedbackQuery, FeedbackResolution, FeedbackTicket, PendingPlanner } from '@/api/types';
 import { Badge, Pager, useToast } from '@/components/ui';
 import { feedbackCategories, feedbackStatuses } from '@/core/feedback';
 import { useQuery } from '@/core/hooks';
-import { useSession } from '@/core/session';
+import { useSessionAccess } from '@/core/session';
 import { formatTimestamp, MAX_PLANNER_QUOTA } from './utils';
 
 const PAGE = 10;
+const FEEDBACK_STATUS_ENTRIES = Object.entries(feedbackStatuses);
+const FEEDBACK_CATEGORY_ENTRIES = Object.entries(feedbackCategories);
+
+function feedbackQueryKey(
+  authEpoch: number,
+  filters: FeedbackQuery,
+  page: number,
+  plannerPage: number,
+): string {
+  return `admin-feedback:${authEpoch}:${JSON.stringify(filters)}:${page}:${plannerPage}`;
+}
+
 interface ActionProps {
   write: (action: () => Promise<unknown>, success: string) => Promise<void>;
   locked: boolean;
 }
 
 export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => void }) {
-  const { client, authEpoch } = useSession();
+  const { client, authEpoch } = useSessionAccess();
   const toast = useToast();
   const [filters, setFilters] = useState<FeedbackQuery>({});
   const [page, setPage] = useState(1);
   const [plannerPage, setPlannerPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const currentKey = feedbackQueryKey(authEpoch, filters, page, plannerPage);
   const query = useQuery({
     clearDataOnUnauthorized: true,
-    key: `admin-feedback:${authEpoch}:${JSON.stringify(filters)}:${page}:${plannerPage}`,
+    key: currentKey,
     fetcher: (signal) => reads.adminFeedback(client, {
       ...filters, limit: PAGE, offset: (page - 1) * PAGE,
       planner_limit: PAGE, planner_offset: (plannerPage - 1) * PAGE,
@@ -32,6 +45,13 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
   });
   const { data, loading, refresh } = query;
   const locked = busy || loading || !!query.error;
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
+  const onRefreshOverviewRef = useRef(onRefreshOverview);
+  onRefreshOverviewRef.current = onRefreshOverview;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE));
   const plannerPages = Math.max(1, Math.ceil((data?.planner_total ?? 0) / PAGE));
   // Resolving the last item can remove the current page from either queue.
@@ -45,39 +65,48 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
     event.preventDefault();
     if (busy) return;
     const form = new FormData(event.currentTarget);
-    setFilters({
+    const nextFilters: FeedbackQuery = {
       status: form.get('status') as FeedbackQuery['status'],
       category: form.get('category') as FeedbackQuery['category'],
       member_id: String(form.get('member') ?? '').trim(),
       q: String(form.get('q') ?? '').trim(),
-    });
+    };
+    const nextKey = feedbackQueryKey(authEpoch, nextFilters, 1, 1);
+    setFilters(nextFilters);
     setPage(1);
     setPlannerPage(1);
     setError('');
-    refresh();
+    if (nextKey === currentKey) {
+      refresh();
+    }
   };
 
-  const write: ActionProps['write'] = async (action, success) => {
-    if (locked) return;
+  const write: ActionProps['write'] = useCallback(async (action, success) => {
+    if (lockedRef.current) return;
     setBusy(true);
     setError('');
     try {
       await action();
       client.clearReadCache();
-      onRefreshOverview();
-      refresh();
+      onRefreshOverviewRef.current();
+      refreshRef.current();
       toast.show(success, { tone: 'success' });
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
         setError(`记录已变更，请刷新列表并核对后重新处理。 ${errorMessage(caught)}`);
-        refresh();
+        refreshRef.current();
       } else {
         setError(errorMessage(caught));
       }
     } finally {
       setBusy(false);
     }
-  };
+  }, [client, toast]);
+
+  const provisionalPlanners = useMemo(
+    () => (data?.provisional_planners ?? []).filter((p) => p.audit_status === 'provisional'),
+    [data?.provisional_planners],
+  );
 
   return (
     <div className="admin-panel">
@@ -93,14 +122,14 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
             <span className="field-label">工单状态</span>
             <select className="input" name="status">
               <option value="">全部状态</option>
-              {Object.entries(feedbackStatuses).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              {FEEDBACK_STATUS_ENTRIES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
           <label className="field">
             <span className="field-label">工单类型</span>
             <select className="input" name="category">
               <option value="">全部类型</option>
-              {Object.entries(feedbackCategories).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              {FEEDBACK_CATEGORY_ENTRIES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
           <label className="field">
@@ -132,7 +161,7 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
         <section className="card admin-panel" aria-label="Planner 待后审">
           <h2>Planner 待后审</h2>
           {!data.provisional_planners.length && <p className="hint">暂无待后审成员。</p>}
-          {data.provisional_planners.filter((p) => p.audit_status === 'provisional').map((planner) => (
+          {provisionalPlanners.map((planner) => (
             <Planner key={JSON.stringify([planner.member_id, planner.profile_version, planner.applied_at])} planner={planner} locked={locked} write={write} />
           ))}
           {plannerPages > 1 && <Pager page={plannerPage} pageCount={plannerPages} pageSize={PAGE} total={data.planner_total}
@@ -143,8 +172,8 @@ export function FeedbackTab({ onRefreshOverview }: { onRefreshOverview: () => vo
   );
 }
 
-function Ticket({ ticket, locked, write }: ActionProps & { ticket: FeedbackTicket }) {
-  const { client } = useSession();
+const Ticket = memo(function Ticket({ ticket, locked, write }: ActionProps & { ticket: FeedbackTicket }) {
+  const { client } = useSessionAccess();
   const [status, setStatus] = useState<FeedbackResolution['status']>('resolved');
   const [reply, setReply] = useState('');
   const [grant, setGrant] = useState('');
@@ -200,10 +229,10 @@ function Ticket({ ticket, locked, write }: ActionProps & { ticket: FeedbackTicke
       )}
     </details>
   );
-}
+});
 
-function Planner({ planner, locked, write }: ActionProps & { planner: PendingPlanner }) {
-  const { client } = useSession();
+const Planner = memo(function Planner({ planner, locked, write }: ActionProps & { planner: PendingPlanner }) {
+  const { client } = useSessionAccess();
   const [hours, setHours] = useState('');
   const [note, setNote] = useState('');
   const audit = (action: 'approve' | 'revoke') => {
@@ -251,4 +280,4 @@ function Planner({ planner, locked, write }: ActionProps & { planner: PendingPla
       </details>
     </article>
   );
-}
+});
