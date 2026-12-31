@@ -64,6 +64,25 @@ describe('Admin verifier sources', () => {
     expect(row).not.toHaveTextContent('资源受限：ok');
   });
 
+  it.each([
+    [{}, '草稿可用 3'],
+    [{ trusted_dispatch: true, available_trusted_slots: 3, available_slots: 2 }, '草稿可用 2'],
+    [{ available_draft_slots: 0 }, '草稿可用 0'],
+    [{ available_draft_slots: undefined }, '草稿未上报'],
+    [{ capacity_expires_at: 1 }, '草稿上报 3（当前不可接）'],
+    [{ ready: false }, '草稿上报 3（当前不可接）'],
+    [{ probe_pending: true }, '草稿上报 3（当前不可接）'],
+    [{ capacity_reason: 'draining' }, '草稿上报 3（当前不可接）'],
+    [{ capacity_reason: 'insufficient_memory' }, '草稿上报 3（当前不可接）'],
+  ] as const)('scopes formal_limited to formal claims while respecting shared restrictions: %j', async (patch, expected) => {
+    const { verifiers } = verifierHost;
+    const limited = { ...verifiers.workers[0], capacity_reason: 'formal_limited', available_trusted_slots: 0, ...patch };
+    mount('verifiers', { '/api/verifiers': { body: { ...verifiers, workers: [limited] } } });
+    const row = (await screen.findByText('example-worker')).closest('tr')!;
+    expect(row).toHaveTextContent(`正式上报 ${limited.available_trusted_slots}（当前不可接） · ${expected}`);
+    expect(row).not.toHaveTextContent('可接正式 L1');
+  });
+
   it('offers the pool without admin-control and never calls the disabled overview', async () => {
     const { count, writes } = mount('overview', {
       '/api/web/bootstrap': { body: { github_enabled: true, github_bound: true, github_username: 'operator',

@@ -233,9 +233,11 @@ function workerCapacity(row: MergedWorker, stale: boolean, nowMs: number): { dis
   const shared = row.available_slots == null ? remaining : reportedCount(row.available_slots);
   const reason = normalizeCapacityReason(row.capacity_reason)?.toLowerCase();
   const expired = row.capacity_expires_at != null && row.capacity_expires_at * 1000 <= nowMs;
-  const paused = !isWorkerOnline(row) || isWorkerProbing(row) || row.ready === false ||
-    expired || Boolean(reason && reason !== 'ready');
-  const trustedPaused = paused || row.trusted === false || row.trusted_dispatch === false ||
+  // PMEV can still assign drafts while the center limits formal claims.
+  const formalLimited = reason === 'formal_limited';
+  const bothPaused = !isWorkerOnline(row) || isWorkerProbing(row) || row.ready === false ||
+    expired || Boolean(reason && reason !== 'ready' && !formalLimited);
+  const trustedPaused = bothPaused || formalLimited || row.trusted === false || row.trusted_dispatch === false ||
     isWorkerCooling(row, nowMs) || isWorkerDegraded(row);
   const formal = reportedCount(row.available_trusted_slots);
   const draft = reportedCount(row.available_draft_slots);
@@ -268,7 +270,7 @@ function workerCapacity(row: MergedWorker, stale: boolean, nowMs: number): { dis
   return {
     dispatchBadge,
     text: formal == null && draft == null ? '分类余量未上报' :
-      `${describe('正式', formal, formalSlots, trustedPaused)} · ${describe('草稿', draft, draftSlots, paused)}`,
+      `${describe('正式', formal, formalSlots, trustedPaused)} · ${describe('草稿', draft, draftSlots, bothPaused)}`,
   };
 }
 
