@@ -409,13 +409,13 @@ export function buildOwnerProfileView({
       ? account.credits.internal.score
       : null;
 
-  const completedProofs = isFiniteNum(account?.work?.solved?.total)
+  // Only use authoritative solved/verified proof totals; never coerce partial
+  // or cross-type ledger entries (e.g. decomposition/handoff) into a proof count.
+  const completedProofs = isFiniteNum(account?.work?.solved?.total) && account.work.solved.total >= 0
     ? account.work.solved.total
-    : ranked && isFiniteNum(ranked.row.verified_leaves)
+    : ranked && isFiniteNum(ranked.row.verified_leaves) && ranked.row.verified_leaves >= 0
       ? ranked.row.verified_leaves
-      : achievements.length > 0
-        ? achievements.length
-        : null;
+      : null;
 
   const activeDays = daily.length > 0
     ? daily.filter((d) => d.value > 0).length

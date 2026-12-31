@@ -2,15 +2,17 @@
  *
  * Security & privacy contract:
  * - Anonymous/unauthorized visitors never read member profiles or rankings.
- * - Non-public profiles return a clean private state without leaking hidden fields.
- * - Owner can edit display name, bio, visibility (private by default), featured
- *   achievements, preview visitor view, copy share URL, and export standalone
- *   offline HTML at any time (even while private).
+ * - Non-public, 404, unauthorized, or mismatched-member responses atomically
+ *   clear any cached protected snapshot so subsequent transient errors (500/429)
+ *   never resurrect withdrawn data in the UI or in offline HTML exports.
+ * - Owner drafts and async saves are strictly bound to `(authEpoch, memberId)`
+ *   so switching identities never leaks drafts or lets delayed save responses
+ *   overwrite the new member.
  * - Syncs with `/api/me/profile` and `/api/profiles/:id` only when the Host
  *   advertises the `profiles` capability; otherwise persists locally per Host.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasMemberPointsCapability, hasProfilesCapability } from '@/api/config';
@@ -41,6 +43,10 @@ import { ProfileEditor } from '@/features/profile/ProfileEditor';
 import { ProfileView } from '@/features/profile/ProfileView';
 import '@/styles/profile.css';
 
+function sameMember(a: string | null | undefined, b: string | null | undefined): boolean {
+  return typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 export function ProfilePage() {
   const { memberId: routeMemberId } = useParams<{ memberId?: string }>();
   const {
@@ -60,38 +66,60 @@ export function ProfilePage() {
   const isOwner = Boolean(
     connected &&
       selfMemberId &&
-      (!routeMemberId || routeMemberId.trim().toLowerCase() === selfMemberId.toLowerCase()),
+      (!routeMemberId || sameMember(routeMemberId, selfMemberId)),
   );
   const hasServerProfiles = hasProfilesCapability(bootstrap);
   const hasPointsDetail = hasMemberPointsCapability(bootstrap);
   const githubUnbound = githubBindingState(bootstrap) === 'unbound';
 
-  const [localDraft, setLocalDraft] = useState<ProfileCustomization>(() =>
-    readLocalProfile(isOwner ? selfMemberId : null),
-  );
-  const [saving, setSaving] = useState(false);
-  const [visitorPreview, setVisitorPreview] = useState(false);
+  // Scope owner drafts & preview state synchronously to `(authEpoch, selfMemberId)`
+  // so an identity switch never exposes the previous member's draft for a frame.
+  const ownerScopeKey = isOwner && selfMemberId ? `${authEpoch}:${selfMemberId.toLowerCase()}` : '';
+  const currentIdentityRef = useRef({ scopeKey: ownerScopeKey, memberId: selfMemberId });
+  currentIdentityRef.current = { scopeKey: ownerScopeKey, memberId: selfMemberId };
 
-  useEffect(() => {
-    setLocalDraft(readLocalProfile(isOwner ? selfMemberId : null));
-    setVisitorPreview(false);
-  }, [isOwner, selfMemberId, authEpoch]);
+  const [draftState, setDraftState] = useState<{ scopeKey: string; draft: ProfileCustomization }>(() => ({
+    scopeKey: ownerScopeKey,
+    draft: readLocalProfile(isOwner ? selfMemberId : null),
+  }));
+  const [savingScopeKey, setSavingScopeKey] = useState<string | null>(null);
+  const [previewScopeKey, setPreviewScopeKey] = useState<string | null>(null);
+
+  const localDraft = useMemo(
+    () => (draftState.scopeKey === ownerScopeKey ? draftState.draft : readLocalProfile(isOwner ? selfMemberId : null)),
+    [draftState, ownerScopeKey, isOwner, selfMemberId],
+  );
+  const visitorPreview = Boolean(ownerScopeKey) && previewScopeKey === ownerScopeKey;
+  const saving = Boolean(ownerScopeKey) && savingScopeKey === ownerScopeKey;
 
   useEffect(() => {
     const label = isOwner ? '个人主页' : targetId ? `${targetId} · 贡献者主页` : '个人主页';
     document.title = `${label} · ProofMesh`;
   }, [isOwner, targetId]);
 
-  // Owner data sources (all real existing Host APIs; profile server sync is strictly opt-in).
+  // Owner data sources: clear cached protected payloads immediately on 401/403/404
+  // and verify member_id ownership so revoked or mismatched data never leaks.
   const githubAccountEnabled =
     isOwner && bootstrapReady && bootstrap.github_enabled && !token && githubBindingState(bootstrap) !== 'anonymous';
   const accountQuery = useQuery<GithubAccount>({
-    key: githubAccountEnabled ? `profile-github-account:${authEpoch}` : null,
-    fetcher: (signal) => commands.githubAccount(client, signal),
+    key: githubAccountEnabled && selfMemberId ? `profile-github-account:${authEpoch}:${selfMemberId}` : null,
+    clearDataOnUnauthorized: true,
+    clearDataOnNotFound: true,
+    fetcher: async (signal) => {
+      const data = await commands.githubAccount(client, signal);
+      if (data?.member_id && !sameMember(data.member_id, selfMemberId)) {
+        throw new ApiError('账号会话已变更', { status: 403, path: paths.githubAccount() });
+      }
+      return data;
+    },
   });
 
   const ownerBoardQuery = useQuery<Leaderboard>({
-    key: isOwner && bootstrapReady && canOpenWorkbench ? `profile-owner-board:${authEpoch}` : null,
+    key: isOwner && bootstrapReady && canOpenWorkbench && selfMemberId
+      ? `profile-owner-board:${authEpoch}:${selfMemberId}`
+      : null,
+    clearDataOnUnauthorized: true,
+    clearDataOnNotFound: true,
     fetcher: (signal) => reads.leaderboard(client, signal),
   });
 
@@ -99,9 +127,11 @@ export function ProfilePage() {
     key: isOwner && bootstrapReady && hasPointsDetail && selfMemberId
       ? `profile-owner-points:${authEpoch}:${selfMemberId}`
       : null,
+    clearDataOnUnauthorized: true,
+    clearDataOnNotFound: true,
     fetcher: async (signal) => {
       const data = await reads.mePoints(client, signal);
-      if (data?.member_id !== selfMemberId) {
+      if (!sameMember(data?.member_id, selfMemberId)) {
         throw new ApiError('积分会话已变更', { status: 403, path: paths.mePoints() });
       }
       return data;
@@ -112,34 +142,60 @@ export function ProfilePage() {
     key: isOwner && bootstrapReady && hasServerProfiles && selfMemberId
       ? `profile-my-settings:${authEpoch}:${selfMemberId}`
       : null,
-    fetcher: (signal) => reads.myProfile(client, signal),
+    clearDataOnUnauthorized: true,
+    clearDataOnNotFound: true,
+    fetcher: async (signal) => {
+      const data = await reads.myProfile(client, signal);
+      if (!sameMember(data?.member_id, selfMemberId)) {
+        throw new ApiError('主页资料会话已变更', { status: 403, path: paths.meProfile() });
+      }
+      return data;
+    },
   });
 
   // Visitor read for another contributor's public profile (only when authorized & Host supports profiles).
+  // Reject mismatched member_id or `public !== true` with 404 so cached data is atomically cleared.
   const canReadOtherProfile =
     !isOwner && Boolean(targetId) && bootstrapReady && canOpenWorkbench && hasServerProfiles;
   const publicProfileQuery = useQuery<PublicContributorProfile>({
-    key: canReadOtherProfile ? `profile-public:${authEpoch}:${targetId}` : null,
-    fetcher: (signal) => reads.contributorProfile(client, targetId!, signal),
+    key: canReadOtherProfile ? `profile-public:${authEpoch}:${targetId!.toLowerCase()}` : null,
+    clearDataOnUnauthorized: true,
+    clearDataOnNotFound: true,
+    fetcher: async (signal) => {
+      const data = await reads.contributorProfile(client, targetId!, signal);
+      if (!sameMember(data?.member_id, targetId) || data.public !== true) {
+        throw new ApiError('该成员未公开个人主页', {
+          status: 404,
+          path: paths.contributorProfile(targetId!),
+        });
+      }
+      return data;
+    },
   });
 
   const activeCustomization = useMemo(() => {
-    if (hasServerProfiles && serverMyProfileQuery.data) {
+    if (hasServerProfiles && serverMyProfileQuery.data && sameMember(serverMyProfileQuery.data.member_id, selfMemberId)) {
       return customizationFromServer(serverMyProfileQuery.data);
     }
     return localDraft;
-  }, [hasServerProfiles, serverMyProfileQuery.data, localDraft]);
+  }, [hasServerProfiles, serverMyProfileQuery.data, selfMemberId, localDraft]);
 
   const ownerView = useMemo(() => {
     if (!isOwner || !selfMemberId) return null;
+    const verifiedAccount = accountQuery.data && (!accountQuery.data.member_id || sameMember(accountQuery.data.member_id, selfMemberId))
+      ? accountQuery.data
+      : null;
+    const verifiedPoints = ownerPointsQuery.data && sameMember(ownerPointsQuery.data.member_id, selfMemberId)
+      ? ownerPointsQuery.data
+      : null;
     return buildOwnerProfileView({
       memberId: selfMemberId,
-      githubLogin: accountQuery.data?.login ?? bootstrap.github_username ?? null,
-      roles: accountQuery.data?.roles ?? roles,
+      githubLogin: verifiedAccount?.login ?? bootstrap.github_username ?? null,
+      roles: verifiedAccount?.roles ?? roles,
       customization: activeCustomization,
-      account: accountQuery.data,
+      account: verifiedAccount,
       board: ownerBoardQuery.data,
-      points: ownerPointsQuery.data,
+      points: verifiedPoints,
     });
   }, [
     isOwner,
@@ -160,8 +216,10 @@ export function ProfilePage() {
 
   const handleSave = useCallback(
     async (next: ProfileCustomization) => {
-      if (!selfMemberId) return;
-      setSaving(true);
+      if (!selfMemberId || !ownerScopeKey) return;
+      const expectedScopeKey = ownerScopeKey;
+      const expectedMemberId = selfMemberId;
+      setSavingScopeKey(expectedScopeKey);
       try {
         if (hasServerProfiles) {
           const saved = await commands.saveMyProfile(client, {
@@ -172,22 +230,29 @@ export function ProfilePage() {
             show_trend: next.showTrend,
             featured_nodes: featuredNodesPayload(next.featuredKeys),
           });
+          if (!sameMember(saved?.member_id, expectedMemberId)) {
+            throw new Error('保存返回的成员身份与当前账号不一致');
+          }
+          const synced = writeLocalProfile(expectedMemberId, customizationFromServer(saved));
+          if (currentIdentityRef.current.scopeKey !== expectedScopeKey) return;
           serverMyProfileQuery.mutate(saved);
-          const synced = writeLocalProfile(selfMemberId, customizationFromServer(saved));
-          setLocalDraft(synced);
+          setDraftState({ scopeKey: expectedScopeKey, draft: synced });
           toast.show('个人主页资料已保存', { tone: 'success' });
         } else {
-          const stored = writeLocalProfile(selfMemberId, next);
-          setLocalDraft(stored);
+          const stored = writeLocalProfile(expectedMemberId, next);
+          if (currentIdentityRef.current.scopeKey !== expectedScopeKey) return;
+          setDraftState({ scopeKey: expectedScopeKey, draft: stored });
           toast.show('个人主页资料已保存在本机浏览器', { tone: 'success' });
         }
       } catch (error) {
-        toast.show(`保存失败：${errorMessage(error)}`, { tone: 'error' });
+        if (currentIdentityRef.current.scopeKey === expectedScopeKey) {
+          toast.show(`保存失败：${errorMessage(error)}`, { tone: 'error' });
+        }
       } finally {
-        setSaving(false);
+        setSavingScopeKey((current) => (current === expectedScopeKey ? null : current));
       }
     },
-    [selfMemberId, hasServerProfiles, client, serverMyProfileQuery, toast],
+    [selfMemberId, ownerScopeKey, hasServerProfiles, client, serverMyProfileQuery, toast],
   );
 
   const handleExportHtml = useCallback(() => {
@@ -277,6 +342,7 @@ export function ProfilePage() {
         />
 
         <ProfileEditor
+          key={ownerScopeKey}
           memberId={ownerView.memberId}
           initial={activeCustomization}
           achievements={ownerView.achievements}
@@ -284,7 +350,9 @@ export function ProfilePage() {
           shareUrl={shareUrl}
           saving={saving}
           visitorPreview={visitorPreview}
-          onTogglePreview={() => setVisitorPreview((prev) => !prev)}
+          onTogglePreview={() =>
+            setPreviewScopeKey((current) => (current === ownerScopeKey ? null : ownerScopeKey))
+          }
           onSave={handleSave}
           onExportHtml={handleExportHtml}
         />
@@ -293,10 +361,17 @@ export function ProfilePage() {
   }
 
   // Visitor viewing another member (`/contributors/:memberId`)
+  const validPublicData =
+    publicProfileQuery.data &&
+    sameMember(publicProfileQuery.data.member_id, targetId) &&
+    publicProfileQuery.data.public === true
+      ? publicProfileQuery.data
+      : null;
+
   const isPrivateOrMissing =
     !hasServerProfiles ||
     (publicProfileQuery.error instanceof ApiError && publicProfileQuery.error.status === 404) ||
-    (publicProfileQuery.data && publicProfileQuery.data.public !== true);
+    (publicProfileQuery.data !== null && validPublicData === null);
 
   if (isPrivateOrMissing) {
     return (
@@ -321,7 +396,7 @@ export function ProfilePage() {
     );
   }
 
-  if (publicProfileQuery.error && !publicProfileQuery.data) {
+  if (publicProfileQuery.error && !validPublicData) {
     return (
       <div className="profile-page">
         <div className="page-head">
@@ -347,7 +422,7 @@ export function ProfilePage() {
     );
   }
 
-  if (!publicProfileQuery.data) {
+  if (!validPublicData) {
     return (
       <div className="profile-page">
         <div className="page-head">
@@ -358,7 +433,7 @@ export function ProfilePage() {
     );
   }
 
-  const publicView = buildPublicProfileView(publicProfileQuery.data);
+  const publicView = buildPublicProfileView(validPublicData);
   return (
     <div className="profile-page">
       <div className="page-head">
