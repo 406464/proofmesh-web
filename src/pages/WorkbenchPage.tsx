@@ -26,11 +26,13 @@ import { TaskDirectory } from '@/features/workbench/TaskDirectory';
 import { useWorkbenchReads } from '@/features/workbench/useWorkbenchReads';
 import {
   canManageTask,
+  capSelectOptions,
   taskNodeCounts,
   taskProgress,
   taskStatusMeta,
   stripUntrustedDelimiter,
   unwrapNotesEnvelope,
+  useCappedSelectFilter,
 } from '@/features/workbench/utils';
 import '@/styles/workbench.css';
 
@@ -138,9 +140,26 @@ export function WorkbenchPage() {
 
   const needsNodes = activeTab === 'notes' || activeTab === 'proposals' || activeTab === 'draft';
   const {
-    tasksQuery, taskQuery, waitingForNodes, nodeListError, showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
+    tasksQuery, switcherQuery, switcherChoices, taskQuery, waitingForNodes, nodeListError,
+    showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
   } = useWorkbenchReads(taskId, canLoadWorkbench, needsNodes);
   const tasks: TaskListItem[] = tasksQuery.data ?? [];
+  const {
+    isLarge: isLargeSwitcher,
+    filter: switcherFilter,
+    setFilter: setSwitcherFilter,
+    effectiveQuery: effectiveSwitcherQuery,
+  } = useCappedSelectFilter(switcherChoices.length);
+  const cappedSwitcher = useMemo(
+    () =>
+      capSelectOptions(switcherChoices, {
+        query: effectiveSwitcherQuery,
+        selectedKey: taskId,
+        keyOf: (item) => item.task_id,
+        textOf: (item) => `${item.module_name} ${item.task_id}`,
+      }),
+    [switcherChoices, effectiveSwitcherQuery, taskId],
+  );
   const task = taskQuery.data?.task_id === taskId ? taskQuery.data : null;
   // Anchor the Host clock when the task arrives, even if the draft tab opens much later.
   const serverTime = task?.server_time;
@@ -274,7 +293,7 @@ export function WorkbenchPage() {
 
   const refreshAll = () => {
     taskQuery.refresh();
-    if (showDirectory) tasksQuery.refresh();
+    if (showDirectory) switcherQuery.refresh();
     if (activeTab === 'notes') notesQuery.refresh();
     if (activeTab === 'proposals') proposalsQuery.refresh();
   };
@@ -358,31 +377,44 @@ export function WorkbenchPage() {
               </button>
               {!showDirectory ? (
                 <button type="button" className="button button-small button-quiet" onClick={openSwitcher}>快速切换任务</button>
-              ) : tasksQuery.error && !tasks.length ? (
-                <button type="button" className="button button-small" onClick={tasksQuery.refresh}>重试读取目录</button>
-              ) : tasksQuery.loading && !tasks.length ? (
+              ) : switcherQuery.error && !switcherChoices.length ? (
+                <button type="button" className="button button-small" onClick={switcherQuery.refresh}>重试读取目录</button>
+              ) : switcherQuery.loading && !switcherChoices.length ? (
                 <span className="hint" role="status">正在读取目录…</span>
-              ) : tasks.length > 0 ? (
-                <label className="wb-switcher">
-                  <span className="sr-only">快速切换任务</span>
-                  <select
-                    className="select select-small"
-                    aria-label="快速切换任务"
-                    value={tasks.some((item) => item.task_id === taskId) ? taskId : ''}
-                    onChange={(event) => {
-                      if (event.target.value) openTask(event.target.value);
-                    }}
-                  >
-                    {!tasks.some((item) => item.task_id === taskId) ? (
-                      <option value="">{taskId}</option>
-                    ) : null}
-                    {tasks.map((item) => (
-                      <option key={item.task_id} value={item.task_id}>
-                        {item.module_name} · {item.task_id}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              ) : switcherChoices.length > 0 ? (
+                <div className="cluster" style={{ gap: 6 }}>
+                  {isLargeSwitcher ? (
+                    <input
+                      type="search"
+                      className="input select-small"
+                      aria-label="筛选切换任务"
+                      placeholder={`筛选任务（共 ${formatInteger(switcherChoices.length)} 个）…`}
+                      value={switcherFilter}
+                      onChange={(event) => setSwitcherFilter(event.target.value)}
+                      style={{ width: 200 }}
+                    />
+                  ) : null}
+                  <label className="wb-switcher">
+                    <span className="sr-only">快速切换任务</span>
+                    <select
+                      className="select select-small"
+                      aria-label="快速切换任务"
+                      value={cappedSwitcher.visible.some((item) => item.task_id === taskId) ? taskId : ''}
+                      onChange={(event) => {
+                        if (event.target.value) openTask(event.target.value);
+                      }}
+                    >
+                      {!cappedSwitcher.visible.some((item) => item.task_id === taskId) ? (
+                        <option value="">{taskId}</option>
+                      ) : null}
+                      {cappedSwitcher.visible.map((item) => (
+                        <option key={item.task_id} value={item.task_id}>
+                          {item.module_name} · {item.task_id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               ) : null}
             </div>
 

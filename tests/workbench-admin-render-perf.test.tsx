@@ -117,13 +117,13 @@ describe('DraftVerifyTab & NotesTab large-tree <select> DOM capping', () => {
     mockHost(buildLargeTaskRoutes());
     render(<App />);
 
-    const select = (await screen.findByLabelText(/目标节点/)) as HTMLSelectElement;
+    const select = (await screen.findByLabelText(/目标节点/, { selector: 'select' })) as HTMLSelectElement;
     const options = Array.from(select.options);
     expect(options).toHaveLength(300);
     expect(options[0]?.value).toBe('n-649-owned');
     expect(options[1]?.value).toBe('n-648-open');
 
-    const filterInput = screen.getByLabelText('按关键字检索草稿节点');
+    const filterInput = screen.getByLabelText('筛选目标节点');
     fireEvent.change(filterInput, { target: { value: 'n-550' } });
 
     await vi.waitFor(() => {
@@ -137,14 +137,14 @@ describe('DraftVerifyTab & NotesTab large-tree <select> DOM capping', () => {
     mockHost(buildLargeTaskRoutes());
     render(<App />);
 
-    const select = (await screen.findByLabelText(/关联节点/)) as HTMLSelectElement;
+    const select = (await screen.findByLabelText(/关联节点/, { selector: 'select' })) as HTMLSelectElement;
     const options = Array.from(select.options);
     expect(options).toHaveLength(301);
     expect(options[0]?.value).toBe('');
     expect(options[1]?.value).toBe('n-648-open');
     expect(options[2]?.value).toBe('n-649-owned');
 
-    const filterInput = screen.getByLabelText('按关键字检索笔记节点');
+    const filterInput = screen.getByLabelText('筛选关联节点');
     fireEvent.change(filterInput, { target: { value: 'n-525' } });
 
     await vi.waitFor(() => {
@@ -198,8 +198,8 @@ describe('DraftVerifyTab & NotesTab large-tree <select> DOM capping', () => {
     });
     render(<App />);
 
-    const draftSelect = (await screen.findByLabelText(/目标节点/)) as HTMLSelectElement;
-    const draftFilter = screen.getByLabelText('按关键字检索草稿节点');
+    const draftSelect = (await screen.findByLabelText(/目标节点/, { selector: 'select' })) as HTMLSelectElement;
+    const draftFilter = screen.getByLabelText('筛选目标节点');
     fireEvent.change(draftFilter, { target: { value: 'n-550' } });
     await vi.waitFor(() => {
       expect(Array.from(draftSelect.options).map((o) => o.value)).toContain('n-550');
@@ -210,7 +210,7 @@ describe('DraftVerifyTab & NotesTab large-tree <select> DOM capping', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
 
     await vi.waitFor(() => {
-      expect(screen.queryByLabelText('按关键字检索草稿节点')).toBeNull();
+      expect(screen.queryByLabelText('筛选目标节点')).toBeNull();
       expect(Array.from(draftSelect.options).map((o) => o.value)).toEqual([
         'n-0',
         'n-1-other',

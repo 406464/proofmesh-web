@@ -17,7 +17,7 @@ import type { TaskDetail, TaskNote } from '@/api/types';
 import { Badge, Modal, useToast } from '@/components/ui';
 import { MarkdownBody, MarkdownEditor } from '@/components/MarkdownPreview';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
-import { summarizeText } from '@/core/format';
+import { formatInteger, summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
@@ -340,10 +340,10 @@ export function NotesTab({
               {showFilterInput ? (
                 <input
                   type="search"
-                  className="input"
-                  aria-label="按关键字检索笔记节点"
+                  className="input wb-mono-input"
+                  aria-label="筛选关联节点"
                   disabled={busy}
-                  placeholder={`筛选关联节点 ID 或状态（共 ${allNodes.length} 个）`}
+                  placeholder={`筛选关联节点 ID 或状态（共 ${formatInteger(allNodes.length)} 个）…`}
                   value={nodeFilter}
                   onChange={(event) => setNodeFilter(event.target.value)}
                   style={{ marginBottom: 6 }}
@@ -365,7 +365,7 @@ export function NotesTab({
               </select>
               {noteNodeOptions.truncated ? (
                 <span className="field-hint">
-                  当前展示 {noteNodeOptions.options.length} / {noteNodeOptions.matchedCount} 个节点，输入关键字可检索任意节点。
+                  当前展示 {formatInteger(noteNodeOptions.options.length)} / {formatInteger(noteNodeOptions.matchedCount)} 个节点，输入关键字可检索任意节点。
                 </span>
               ) : null}
             </div>
