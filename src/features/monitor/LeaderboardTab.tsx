@@ -219,7 +219,11 @@ const SnapshotEfficiencyAndActivity = memo(function SnapshotEfficiencyAndActivit
                   <div className="activity-meta">
                     {run.backend ? <span>{run.backend}</span> : null}
                     <span>{formatMillis(run.duration_ms)}</span>
-                    {typeof run.peak_rss_mb === 'number' ? <span>{formatInteger(run.peak_rss_mb)} MB</span> : null}
+                    {typeof run.peak_rss_mb === 'number' && Number.isFinite(run.peak_rss_mb) && run.peak_rss_mb >= 0 ? (
+                      <span title="本次任务的峰值常驻内存（RSS），不代表机器总内存或可用内存">
+                        任务峰值内存 {run.peak_rss_mb.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} MiB
+                      </span>
+                    ) : null}
                   </div>
                 </li>
               ))}
