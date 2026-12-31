@@ -6,6 +6,67 @@ const task = '/workbench/L-task-001';
 const panel = (page, name) => page.getByRole('region', { name, exact: true });
 const proofRead = (url) => url.searchParams.get('include_proofs') === '1';
 
+async function assertStartup(page) {
+  const startup = page.locator('#pm-startup');
+  await startup.getByRole('heading', { name: '页面还没加载完成' }).waitFor();
+  assert.equal(await page.locator('#root:empty').count(), 1);
+  assert.equal(await page.getByRole('main').count(), 1);
+  const home = startup.getByRole('link', { name: '重新打开首页' });
+  assert.equal(await home.getAttribute('href'), '/');
+  const box = await home.boundingBox();
+  assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width);
+}
+
+journey('A00 · the same fallback survives a slow entry until React paints', async ({ page, go }) => {
+  const entry = Promise.withResolvers();
+  await page.addInitScript(() => { document.cookie = 'proofmesh_theme=dark'; });
+  await page.route(/\/assets\/index-[\w-]+\.js$/, async (route) => {
+    await entry.promise;
+    await route.fallback();
+  });
+  const opened = go('/account?fixture=slow#sample');
+  try {
+    await assertStartup(page);
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  } finally {
+    entry.resolve();
+    await opened;
+  }
+  await page.getByRole('banner').waitFor();
+  assert.equal(await page.locator('#pm-startup').count(), 0);
+  assert.equal(await page.getByRole('main').count(), 1);
+}, { width: 375 });
+
+journey('A00 · missing assets leave a usable recovery link', async ({ page, go }) => {
+  await page.route('**/assets/**', (route) => route.abort());
+  await go('/account?fixture=offline#sample');
+  await assertStartup(page);
+}, { token: '', width: 320 });
+
+journey('A00 · JavaScript disabled keeps the noscript guidance', async ({ page, go }) => {
+  await go('/account?fixture=disabled#sample');
+  await assertStartup(page);
+  const guidance = page.locator('#pm-startup noscript > p');
+  await guidance.waitFor({ state: 'visible' });
+  assert.equal(await guidance.innerText(), '请先在浏览器中启用 JavaScript。');
+}, { token: '', width: 375, javaScriptEnabled: false });
+
+journey('A00 · a failed router mount does not leave an empty page', async ({ page, go }) => {
+  // Fail browser history initialization during the first (empty) App commit.
+  await page.addInitScript(() => {
+    const failure = new Error('Synthetic history initialization failure');
+    window.addEventListener('error', (event) => {
+      if (event.error !== failure) return;
+      event.preventDefault();
+      document.documentElement.dataset.routerFailed = 'true';
+    });
+    Object.defineProperty(history, 'state', { get() { throw failure; } });
+  });
+  await go('/account?fixture=router#sample');
+  await page.locator('html[data-router-failed]').waitFor();
+  await assertStartup(page);
+}, { token: '' });
+
 async function assertNoProof(page) {
   const view = panel(page, '合并证明');
   assert.ok(!/syntheticMarker|Snapshot\.lean/.test(await page.locator('body').textContent()),

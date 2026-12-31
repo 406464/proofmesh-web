@@ -66,7 +66,7 @@ async function mockReply(origin, req, headers) {
   return { status: incoming.statusCode, json: JSON.parse(body) };
 }
 
-export function journey(name, run, { token = 'dev-prover', width = 1280 } = {}) {
+export function journey(name, run, { token = 'dev-prover', width = 1280, javaScriptEnabled = true } = {}) {
   test(name, { timeout: 30000 }, async (t) => {
     const origin = await mockOrigin(t);
     const storageState = { cookies: [], origins: [{ origin, localStorage: token ? [{
@@ -74,7 +74,7 @@ export function journey(name, run, { token = 'dev-prover', width = 1280 } = {}) 
       value: JSON.stringify({ token, expiresAt: Date.now() + 3600000 }),
     }] : [] }] };
     const context = await browser.newContext({
-      storageState, offline: true, serviceWorkers: 'block', reducedMotion: 'reduce',
+      storageState, offline: true, serviceWorkers: 'block', reducedMotion: 'reduce', javaScriptEnabled,
       viewport: { width, height: 840 }, locale: 'zh-CN',
     });
     t.after(() => context.close());

@@ -18,6 +18,7 @@ Relative paths resolve from the current working directory.
 
 Each case uses a fresh offline browser context and a fresh loopback
 `mock/server.mjs`. Only bundled files and the mock's synthetic identities
-are used. The suite covers proof access and account changes, draft links,
+are used. The suite covers startup with delayed or missing assets, disabled
+JavaScript, and router failure, plus proof access and account changes, draft links,
 unsaved edits during access changes, Agent revocation including a lost reply, and narrow
 token login. It saves no screenshots, traces or browser profiles.

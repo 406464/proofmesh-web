@@ -59,18 +59,17 @@
     <script src="/bootstrap.js"></script>
   </head>
   <body>
-    <div id="root">
-      <!-- React replaces this on its first commit. Never replay the current URL. -->
-      <main id="pm-startup">
-        <div>
-          <strong>ProofMesh</strong>
-          <h1>页面还没加载完成</h1>
-          <noscript><p>请先在浏览器中启用 JavaScript。</p></noscript>
-          <p>请检查网络连接，稍等片刻。如果页面仍未打开，可以从首页重新进入。</p>
-          <a href="%BASE_URL%" rel="noreferrer">重新打开首页</a>
-        </div>
-      </main>
-    </div>
+    <!-- Release receivers require this exact empty mount. -->
+    <div id="root"></div>
+    <main id="pm-startup">
+      <div>
+        <strong>ProofMesh</strong>
+        <h1>页面还没加载完成</h1>
+        <noscript><p>请先在浏览器中启用 JavaScript。</p></noscript>
+        <p>请检查网络连接，稍等片刻。如果页面仍未打开，可以从首页重新进入。</p>
+        <a href="%BASE_URL%" rel="noreferrer">重新打开首页</a>
+      </div>
+    </main>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
