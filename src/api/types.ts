@@ -102,12 +102,21 @@ export interface BootstrapResponse {
   task_tree_pages?: boolean;
   /** True when `/api/cluster/live?omit=tasks_summary` embeds exact `outcomes.task_status_counts`. */
   live_task_status_counts?: boolean;
+  /** Compact `/api/tasks/{id}/tree?view=editor` node selector index without Lean statements. */
+  task_editor_index?: boolean;
+  /** Compact `/api/tasks?view=switcher` `{task_id, module_name}` list for detail header switching. */
+  task_switcher?: boolean;
   metacognition?: boolean;
   /** True when the Host is actively rejecting reads with 503 `host_maintenance`. */
   maintenance?: boolean;
   /** False when GitHub login is off and no admin credential exists (admin console warning). */
   admin_credential_configured?: boolean;
   model_catalog?: ModelCatalog | null;
+}
+
+export interface TaskSwitcherChoice {
+  task_id: string;
+  module_name: string;
 }
 
 /* --------------------------------- notices --------------------------------- */
