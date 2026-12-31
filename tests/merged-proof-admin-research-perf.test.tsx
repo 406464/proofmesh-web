@@ -170,6 +170,105 @@ describe('MergedProofTab planner role gating & admin/research render isolation',
     expect(dataTableSpy.mock.calls.length).toBe(baselineCalls);
   });
 
+  it('retains AttributionTab draft across 409 -> transient 500 -> same-node retry with updated expected_contributor, and clears on 403', async () => {
+    writeStoredToken('tok-admin');
+    let readCount = 0;
+    const { calls } = mockHost({
+      '/api/web/bootstrap': {
+        body: { github_enabled: false, github_username: null, github_bound: false, installer_origin: null },
+      },
+      '/api/health': {
+        body: { ok: true, role: 'admin', roles: ['admin'], member_id: 'ops' },
+      },
+      'GET /api/admin/nodes/p375%3Aleaf': () => {
+        readCount += 1;
+        if (readCount === 1) {
+          return {
+            body: {
+              node_id: 'p375:leaf',
+              task_id: 'p375',
+              status: 'VERIFIED',
+              difficulty: 'hard',
+              contributor: 'Proxy:cli',
+              canonical_member: 'Proxy',
+              history: [],
+            },
+          };
+        }
+        if (readCount === 2) {
+          // Transient 500 during the automatic refresh triggered by 409 conflict.
+          return { status: 500, body: { error: 'transient_db_error' } };
+        }
+        if (readCount === 3) {
+          // Same-node manual retry succeeds with updated contributor.
+          return {
+            body: {
+              node_id: 'p375:leaf',
+              task_id: 'p375',
+              status: 'VERIFIED',
+              difficulty: 'hard',
+              contributor: 'Bob:codex',
+              canonical_member: 'Bob',
+              history: [],
+            },
+          };
+        }
+        if (readCount === 4) {
+          return { status: 403, body: { error: 'admin_required' } };
+        }
+        return {
+          body: {
+            node_id: 'p375:leaf',
+            task_id: 'p375',
+            status: 'VERIFIED',
+            difficulty: 'hard',
+            contributor: 'Bob:codex',
+            canonical_member: 'Bob',
+            history: [],
+          },
+        };
+      },
+      'POST /api/admin/nodes/p375%3Aleaf/contributor': {
+        status: 409,
+        body: { error: 'contributor_changed' },
+      },
+    });
+
+    wrap(<AttributionTab />, '/admin?tab=attribution');
+    fireEvent.change(await screen.findByLabelText('节点 ID'), { target: { value: 'p375:leaf' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
+    await screen.findByText('Proxy:cli');
+
+    fireEvent.change(screen.getByLabelText('新贡献者'), { target: { value: 'Alice:claude' } });
+    fireEvent.change(screen.getByLabelText('更正原因（必填）'), { target: { value: '原样代交核实' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交更正' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认更正' }));
+
+    // 409 triggers refresh -> readCount=2 returns 500 -> card unmounts, showing error alert.
+    expect(await screen.findByText(/本次未写入/)).toBeInTheDocument();
+    expect(await screen.findByText(/transient_db_error/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('新贡献者')).toBeNull();
+
+    // Same-node manual retry (readCount=3) restores draft and binds fresh expected_contributor (Bob:codex).
+    fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
+    expect(await screen.findByText('Bob:codex')).toBeInTheDocument();
+    expect(screen.getByLabelText('新贡献者')).toHaveValue('Alice:claude');
+    expect(screen.getByLabelText('更正原因（必填）')).toHaveValue('原样代交核实');
+
+    fireEvent.click(screen.getByRole('button', { name: '提交更正' }));
+    expect(await screen.findByText('Bob:codex → Alice:claude')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+
+    // Auth denial (403 on readCount=4) must purge the retained draft so a later recovery starts clean.
+    fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
+    expect(await screen.findByText(/admin_required/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查询节点' }));
+    expect(await screen.findByText('Bob:codex')).toBeInTheDocument();
+    expect(screen.getByLabelText('新贡献者')).toHaveValue('');
+    expect(screen.getByLabelText('更正原因（必填）')).toHaveValue('');
+  });
+
   it('fetches once on FeedbackTab filter change and still refreshes when re-submitting identical filters', async () => {
     writeStoredToken('tok-admin');
     const emptyFeedback = { tickets: [], total: 0, provisional_planners: [], planner_total: 0 };

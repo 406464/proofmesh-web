@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, type FormEvent } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, reads } from '@/api/endpoints';
 import type { ContributorChange, ContributorCorrectionBody, NodeAttribution } from '@/api/types';
@@ -40,19 +40,39 @@ interface PendingCorrection {
   body: ContributorCorrectionBody;
 }
 
+interface AttributionDraftSnapshot {
+  scope: string;
+  contributor: string;
+  reason: string;
+}
+
+const EMPTY_DRAFT: AttributionDraftSnapshot = {
+  scope: '',
+  contributor: '',
+  reason: '',
+};
+
 const AttributionCorrectionCard = memo(function AttributionCorrectionCard({
+  scope,
+  draftRef,
   node,
   editable,
   busy,
   onReview,
 }: {
+  scope: string;
+  draftRef: MutableRefObject<AttributionDraftSnapshot>;
   node: NodeAttribution;
   editable: boolean;
   busy: boolean;
   onReview: (pending: PendingCorrection) => void;
 }) {
-  const [contributor, setContributor] = useState('');
-  const [reason, setReason] = useState('');
+  const [contributor, setContributor] = useState(() =>
+    draftRef.current.scope === scope ? draftRef.current.contributor : '',
+  );
+  const [reason, setReason] = useState(() =>
+    draftRef.current.scope === scope ? draftRef.current.reason : '',
+  );
 
   const name = contributor.trim();
   const member = previewMember(name);
@@ -61,6 +81,16 @@ const AttributionCorrectionCard = memo(function AttributionCorrectionCard({
   // Array of up to 1,000 strings on every keystroke while <= 1,000 units.
   const tooLong = explanation.length > 1000 && Array.from(explanation).length > 1000;
   const canSubmit = editable && member && explanation && !tooLong && name !== node.contributor && !busy;
+
+  function updateContributor(next: string) {
+    setContributor(next);
+    draftRef.current = { scope, contributor: next, reason };
+  }
+
+  function updateReason(next: string) {
+    setReason(next);
+    draftRef.current = { scope, contributor, reason: next };
+  }
 
   function review(event: FormEvent) {
     event.preventDefault();
@@ -86,7 +116,7 @@ const AttributionCorrectionCard = memo(function AttributionCorrectionCard({
           <input
             id="attribution-name" className="input" autoComplete="off" spellCheck={false}
             value={contributor} required disabled={!editable || busy}
-            onChange={(event) => setContributor(event.target.value)}
+            onChange={(event) => updateContributor(event.target.value)}
             aria-describedby="attribution-preview" aria-invalid={Boolean(name && !member)}
           />
           <span className="field-hint" id="attribution-preview" aria-live="polite">
@@ -100,7 +130,7 @@ const AttributionCorrectionCard = memo(function AttributionCorrectionCard({
           <textarea
             id="attribution-reason" className="textarea" required rows={3} value={reason}
             placeholder="说明代交情况和核实依据，最多 1000 字"
-            onChange={(event) => setReason(event.target.value)} disabled={!editable || busy}
+            onChange={(event) => updateReason(event.target.value)} disabled={!editable || busy}
             aria-invalid={tooLong}
           />
           {tooLong ? <span className="field-error">更正原因不能超过 1000 字。</span> : null}
@@ -189,10 +219,11 @@ const AttributionHistoryTable = memo(function AttributionHistoryTable({
 });
 
 export function AttributionTab() {
-  const { client } = useSessionAccess();
+  const { client, authEpoch } = useSessionAccess();
   const [nodeId, setNodeId] = useState('');
   const [selected, setSelected] = useState('');
   const [formResetNonce, setFormResetNonce] = useState(0);
+  const draftRef = useRef<AttributionDraftSnapshot>(EMPTY_DRAFT);
   const [pending, setPending] = useState<PendingCorrection | null>(null);
   const [viewingHistory, setViewingHistory] = useState<ContributorChange | null>(null);
   const [saving, setSaving] = useState(false);
@@ -200,12 +231,19 @@ export function AttributionTab() {
   const [error, setError] = useState('');
 
   const query = useQuery({
-    key: selected ? `admin-node:${selected}` : null,
+    clearDataOnUnauthorized: true,
+    key: selected ? `admin-node:${authEpoch}:${selected}` : null,
     fetcher: (signal) => reads.adminNode(client, selected, signal),
   });
+  const authDenied =
+    query.error instanceof ApiError && (query.error.status === 401 || query.error.status === 403);
+  if (authDenied && draftRef.current.scope !== '') {
+    draftRef.current = EMPTY_DRAFT;
+  }
   const node = query.error ? null : query.data;
   const editable = Boolean(node && (node.status === 'VERIFIED' || node.status === 'DECOMPOSED'));
   const busy = saving || query.loading || Boolean(pending);
+  const draftScope = `${authEpoch}:${selected}:${formResetNonce}`;
 
   const handleReview = useCallback((nextPending: PendingCorrection) => {
     setPending(nextPending);
@@ -235,9 +273,14 @@ export function AttributionTab() {
       setNotice(result.changed
         ? `归属已更正为 ${result.new_contributor}，审计 ID 为 ${result.audit_id}。`
         : '归属未变化，未新增审计记录。');
+      draftRef.current = EMPTY_DRAFT;
       setFormResetNonce((n) => n + 1);
       query.refresh();
     } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        draftRef.current = EMPTY_DRAFT;
+        setFormResetNonce((n) => n + 1);
+      }
       if (err instanceof ApiError && err.status === 409) {
         setError('节点状态或归属已变化，本次未写入。请核对最新信息后重新确认。');
         query.refresh();
@@ -266,6 +309,7 @@ export function AttributionTab() {
               onChange={(event) => {
                 setNodeId(event.target.value);
                 setSelected('');
+                draftRef.current = EMPTY_DRAFT;
                 setFormResetNonce((n) => n + 1);
                 setNotice('');
                 setError('');
@@ -301,7 +345,9 @@ export function AttributionTab() {
             </section>
 
             <AttributionCorrectionCard
-              key={`${selected}:${formResetNonce}`}
+              key={draftScope}
+              scope={draftScope}
+              draftRef={draftRef}
               node={node}
               editable={editable}
               busy={busy}
