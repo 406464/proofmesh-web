@@ -48,6 +48,17 @@ import {
 } from '@/core/alerts';
 import { TASK_STATUS, tierTone } from './types';
 
+export function hasExactTaskStatusCounts(snapshot: LiveSnapshot | null | undefined): boolean {
+  const outcomes = snapshot?.outcomes;
+  const totals = outcomes?.task_status_counts;
+  const grouped = totals && Object.entries(totals);
+  return Boolean(
+    grouped
+      && grouped.every(([status, n]) => status && Number.isSafeInteger(n) && n >= 0)
+      && grouped.reduce((sum, [, n]) => sum + n, 0) === outcomes?.tasks_total,
+  );
+}
+
 export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
   const { bootstrap, connected } = useSession();
   const showPool = hasVerifierPool(bootstrap);
@@ -62,11 +73,7 @@ export function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
   const tasks = snapshot.tasks_summary ?? [];
   const totals = outcomes?.task_status_counts;
   const grouped = totals && Object.entries(totals);
-  const exact = Boolean(
-    grouped
-      && grouped.every(([status, n]) => status && Number.isSafeInteger(n) && n >= 0)
-      && grouped.reduce((sum, [, n]) => sum + n, 0) === outcomes?.tasks_total,
-  );
+  const exact = hasExactTaskStatusCounts(snapshot);
   const counts = exact && grouped
     ? grouped.map(([status, count]) => ({ status, count })).sort((a, b) => b.count - a.count)
     : taskStatusCounts(tasks);

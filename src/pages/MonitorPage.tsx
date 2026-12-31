@@ -12,7 +12,12 @@ import { SubTabs, TabFallback, subTabPanelProps } from '@/components/ui';
 import { formatClock } from '@/core/format';
 import { useLiveSnapshot } from '@/core/live';
 import { useSession } from '@/core/session';
-import { OverviewTab, alertLabel, taskStatusCounts } from '@/features/monitor/OverviewTab';
+import {
+  OverviewTab,
+  alertLabel,
+  hasExactTaskStatusCounts,
+  taskStatusCounts,
+} from '@/features/monitor/OverviewTab';
 import { readTime } from '@/features/monitor/QueryTime';
 import { MONITOR_TABS, parseMonitorTab, type MonitorTab } from '@/features/monitor/types';
 import '@/styles/monitor-join.css';
@@ -62,16 +67,21 @@ export function MonitorPage() {
   // is fetched only when the user actually opens the Tasks tab (or on legacy Hosts).
   const compactOverview = bootstrap.live_task_status_counts === true;
   const overviewReady = activeTab === 'overview' && bootstrapReady;
-  const tasksQuery = useLiveSnapshot(
-    liveViews.tasks,
-    activeTab === 'tasks' || (overviewReady && !compactOverview),
-  );
   const summaryQuery = useLiveSnapshot(
     liveViews.models,
     activeTab === 'models' || (overviewReady && compactOverview),
   );
+  const summaryCountsDegraded =
+    compactOverview && Boolean(summaryQuery.data) && !hasExactTaskStatusCounts(summaryQuery.data);
+  const tasksQuery = useLiveSnapshot(
+    liveViews.tasks,
+    activeTab === 'tasks' || (overviewReady && (!compactOverview || summaryCountsDegraded)),
+  );
   const rankingsQuery = useLiveSnapshot(liveViews.leaderboard, activeTab === 'leaderboard');
-  const overviewQuery = compactOverview ? summaryQuery : tasksQuery;
+  const overviewQuery =
+    compactOverview && (!summaryCountsDegraded || (!tasksQuery.data && !tasksQuery.error))
+      ? summaryQuery
+      : tasksQuery;
   const activeQuery =
     activeTab === 'models'
       ? summaryQuery

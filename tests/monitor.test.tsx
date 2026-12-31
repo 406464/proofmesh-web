@@ -237,6 +237,83 @@ describe('monitor page', () => {
     await waitFor(() => expect(calls.some((call) => call.path.endsWith('omit=leaderboards'))).toBe(true));
   });
 
+  it('temporarily falls back to the tasks snapshot when a lightweight summary lacks valid task_status_counts and resumes lightweight mode upon recovery', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    try {
+      const original = sampleSnapshot();
+      let mode: 'missing' | 'mismatch' | 'recovered' = 'missing';
+      const fullTasksSnap = {
+        ...original,
+        tasks_summary: [
+          { task_id: 't1', status: 'MERGED' },
+          { task_id: 't2', status: 'ACTIVE' },
+          { task_id: 't3', status: 'ARCHIVED' },
+        ],
+        outcomes: {
+          ...original.outcomes,
+          tasks_total: 3,
+          tasks_merged: 2,
+        },
+      };
+      const { calls } = mockHost(
+        anonymousHost(
+          { body: fullTasksSnap },
+          {
+            'GET /api/web/bootstrap': { body: { github_enabled: false, live_task_status_counts: true } },
+            '/api/cluster/live?public=1&omit=tasks_summary%2Cleaderboards': () => ({
+              body: {
+                ...original,
+                tasks_summary: undefined,
+                outcomes: {
+                  ...original.outcomes,
+                  tasks_total: 3,
+                  tasks_merged: 2,
+                  task_status_counts:
+                    mode === 'missing'
+                      ? undefined
+                      : mode === 'mismatch'
+                        ? { MERGED: 1 }
+                        : { MERGED: 2, ARCHIVED: 1 },
+                },
+              },
+            }),
+            '/api/cluster/live?public=1&omit=leaderboards': { body: fullTasksSnap },
+          },
+        ),
+      );
+
+      renderMonitorIsolated();
+      const tasksRegion = await screen.findByRole('region', { name: '任务' });
+      await waitFor(() =>
+        expect(calls.filter((call) => call.path.endsWith('omit=leaderboards')).length).toBe(1),
+      );
+      expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('1');
+      expect(within(tasksRegion).getByText('已归档 1')).toBeVisible();
+
+      mode = 'mismatch';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      });
+      expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('1');
+
+      mode = 'recovered';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      });
+      await waitFor(() =>
+        expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('2'),
+      );
+      const tasksCallsAtRecovery = calls.filter((call) => call.path.endsWith('omit=leaderboards')).length;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      });
+      expect(calls.filter((call) => call.path.endsWith('omit=leaderboards')).length).toBe(tasksCallsAtRecovery);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([0, 13])('uses %i current merges even when an archive retains its source', async (merged) => {
     const snap = sampleSnapshot();
     snap.tasks_summary = [
