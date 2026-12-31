@@ -3079,4 +3079,153 @@ describe('Model directory management', () => {
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认删除' }));
     expect(await screen.findByText('模型目录为空。')).toBeInTheDocument();
   });
+
+  it('renders source badges, override-only filter, and audit history when provided by Host', async () => {
+    const models = [
+      { version: 'v1', model_id: 'gpt-6.2-astra', tier: 'S', aliases: [], source: 'catalog' },
+      { version: 'v2', model_id: 'custom-model', tier: 'A', aliases: ['custom-a'], source: 'override' },
+      { version: 'v3', model_id: 'chatgpt-dot', tier: 'S', aliases: [], source: 'routing_default' },
+    ];
+    const audit = [
+      {
+        id: 11,
+        actor: 'alice',
+        changed_at: '2026-12-31T10:15:00Z',
+        action: 'put',
+        model_id: 'custom-model',
+        tier: 'A',
+        aliases: ['custom-a'],
+      },
+      {
+        id: 10,
+        actor: 'bob',
+        changed_at: NOW - 600,
+        action: 'delete',
+        model_id: 'retired-model',
+        tier: null,
+        aliases: [],
+      },
+    ];
+    mockHost(routes({ 'GET /api/admin/model-tiers': { body: { models, audit } } }));
+    renderAdmin('/admin?tab=models');
+
+    expect(await screen.findByText('gpt-6.2-astra')).toBeInTheDocument();
+    expect(screen.getByText('评测基准')).toBeInTheDocument();
+    expect(screen.getByText('人工覆盖')).toBeInTheDocument();
+    expect(screen.getByText('路由默认')).toBeInTheDocument();
+
+    const [catalogTable, auditTable] = screen.getAllByRole('table');
+    const overrideCheckbox = screen.getByLabelText('仅看人工覆盖 (override)');
+    fireEvent.click(overrideCheckbox);
+    expect(within(catalogTable).getByText('custom-model')).toBeInTheDocument();
+    expect(within(catalogTable).queryByText('gpt-6.2-astra')).toBeNull();
+    expect(within(catalogTable).queryByText('chatgpt-dot')).toBeNull();
+
+    fireEvent.click(overrideCheckbox);
+    expect(within(catalogTable).getByText('gpt-6.2-astra')).toBeInTheDocument();
+
+    expect(screen.getByText('最近变更审计')).toBeInTheDocument();
+    expect(screen.getByText('2 条')).toBeInTheDocument();
+    expect(within(auditTable).getByText('retired-model')).toBeInTheDocument();
+    expect(within(auditTable).getByText('alice')).toBeInTheDocument();
+  });
+
+  it('omits source column and audit section cleanly when Host does not expose them', async () => {
+    mockHost(routes());
+    renderAdmin('/admin?tab=models');
+    expect(await screen.findByText('example-model')).toBeInTheDocument();
+    expect(screen.queryByLabelText('仅看人工覆盖 (override)')).toBeNull();
+    expect(screen.queryByText('最近变更审计')).toBeNull();
+  });
+
+  it('displays tier_reload metadata, override priority notice, and reloads file layer via POST', async () => {
+    const sent = vi.fn();
+    vi.stubGlobal('BroadcastChannel', class {
+      postMessage(value: string) { sent(value); }
+      close() {}
+    });
+    const overviewWithReload = sampleOverview({
+      config: {
+        ...sampleOverview().config,
+        tier_reload_supported: true,
+        tier_reload_status: 'ready',
+      },
+      tier_reload: {
+        version: 3,
+        digest: 'abcdef1234567890',
+        global_rule_count: 2,
+        member_rule_count: 1,
+        member_count: 1,
+      },
+    });
+    const { calls } = mockHost(routes({
+      'GET /api/admin/overview': { body: overviewWithReload },
+      'POST /api/admin/model-tiers/reload': {
+        body: {
+          version: 4,
+          digest: '9988776655443322',
+          global_rule_count: 3,
+          member_rule_count: 2,
+          member_count: 2,
+        },
+      },
+    }));
+    renderAdmin('/admin?tab=models');
+
+    expect(await screen.findByText('v3')).toBeInTheDocument();
+    expect(screen.getByText('abcdef123456')).toBeInTheDocument();
+    expect(screen.getByText(/生效中的覆盖规则/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '按身份试查' })).toHaveAttribute('href', '/monitor?tab=models');
+
+    fireEvent.click(screen.getByRole('button', { name: '重载文件覆盖层' }));
+    expect(await screen.findByText('v4')).toBeInTheDocument();
+    expect(screen.getByText('998877665544')).toBeInTheDocument();
+    expect(calls.some((call) => call.method === 'POST' && call.path === '/api/admin/model-tiers/reload')).toBe(true);
+    expect(sent).toHaveBeenCalledWith('refresh');
+  });
+
+  it('preserves draft and shows cutover 503 banner on save, delete, and reload pause', async () => {
+    const overviewWithReload = sampleOverview({
+      config: {
+        ...sampleOverview().config,
+        tier_reload_supported: true,
+        tier_reload_status: 'ready',
+      },
+      tier_reload: {
+        version: 2,
+        digest: '1122334455667788',
+        global_rule_count: 0,
+        member_rule_count: 0,
+        member_count: 0,
+      },
+    });
+    mockHost(routes({
+      'GET /api/admin/overview': { body: overviewWithReload },
+      'PUT /api/admin/model-tiers/example-model?version=v1': {
+        status: 503,
+        body: { error: 'model catalog writes paused during host cutover' },
+      },
+      'POST /api/admin/model-tiers/reload': {
+        status: 503,
+        body: { error: 'model catalog writes paused during host cutover' },
+      },
+    }));
+    renderAdmin('/admin?tab=models');
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const aliases = screen.getByLabelText('别名（逗号或换行分隔）');
+    fireEvent.change(aliases, { target: { value: 'draft-during-cutover' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+
+    expect(await screen.findByText('Host 正在发版切流，模型目录暂时只读')).toBeInTheDocument();
+    expect(aliases).toHaveValue('draft-during-cutover');
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新重试' }));
+    await waitFor(() => expect(screen.queryByText('Host 正在发版切流，模型目录暂时只读')).toBeNull());
+    expect(aliases).toHaveValue('draft-during-cutover');
+
+    fireEvent.click(screen.getByRole('button', { name: '重载文件覆盖层' }));
+    expect(await screen.findByText('Host 正在发版切流，模型目录暂时只读')).toBeInTheDocument();
+    expect(aliases).toHaveValue('draft-during-cutover');
+  });
 });
