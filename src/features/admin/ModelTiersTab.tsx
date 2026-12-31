@@ -1,4 +1,4 @@
-import { useEffect, useRef, useMemo, useState, type FormEvent } from 'react';
+import { useDeferredValue, useEffect, useRef, useMemo, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, reads } from '@/api/endpoints';
 import type { AdminModelTier } from '@/api/types';
@@ -28,7 +28,11 @@ export function ModelTiersTab() {
   const [tier, setTier] = useState('B');
   const [aliases, setAliases] = useState('');
   const [editing, setEditing] = useState<AdminModelTier | null>(null);
-  const stale = editing && models.find((model) => model.model_id === editing.model_id)?.version !== editing.version;
+  const versionById = useMemo(
+    () => new Map(models.map((model) => [model.model_id, model.version])),
+    [models],
+  );
+  const stale = Boolean(editing && versionById.get(editing.model_id) !== editing.version);
   const locked = busy || catalog.loading || !!catalog.error;
   const channel = useRef<BroadcastChannel | null>(null);
   const { refresh } = catalog;
@@ -61,16 +65,26 @@ export function ModelTiersTab() {
       if (!listener) sender.close();
     }
   };
+  const deferredQuery = useDeferredValue(query);
+  const effectiveNeedle = (models.length >= 250 ? deferredQuery : query).trim().toLowerCase();
+  const indexedModels = useMemo(
+    () =>
+      models.map((model) => ({
+        model,
+        searchText: `${model.model_id}\n${model.aliases.join('\n')}`.toLowerCase(),
+      })),
+    [models],
+  );
   const visible = useMemo(
     () =>
-      models.filter(
-        (model) =>
-          (!filter || model.tier === filter) &&
-          (!query ||
-            model.model_id.toLowerCase().includes(query.toLowerCase()) ||
-            model.aliases.some((alias) => alias.toLowerCase().includes(query.toLowerCase()))),
-      ),
-    [models, filter, query],
+      indexedModels
+        .filter(
+          (item) =>
+            (!filter || item.model.tier === filter) &&
+            (!effectiveNeedle || item.searchText.includes(effectiveNeedle)),
+        )
+        .map((item) => item.model),
+    [indexedModels, filter, effectiveNeedle],
   );
 
   const reset = () => {
@@ -88,7 +102,7 @@ export function ModelTiersTab() {
       setError('请输入规范 model_id');
       return;
     }
-    if (!editing && models.some((model) => model.model_id === id)) {
+    if (!editing && versionById.has(id)) {
       setError('该 model_id 已存在，请在列表中选择编辑。');
       return;
     }
