@@ -7,10 +7,9 @@
  *     `session.health` and renders personal access tokens & online Prover agents.
  */
 
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { hasPlannerFlow } from '@/api/config';
-import { MemberFeedback } from '@/features/account/MemberFeedback';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
 import type { GithubAccount } from '@/api/types';
@@ -24,6 +23,10 @@ import { PersonalTokensSection } from '@/features/account/PersonalTokensSection'
 import { AccountErrorCard, GithubSignInCard, TokenSignInCard } from '@/features/account/SignedOutCard';
 import { TokenIdentityCard } from '@/features/account/TokenIdentityCard';
 import '@/styles/account.css';
+
+const MemberFeedback = lazy(() =>
+  import('@/features/account/MemberFeedback').then((module) => ({ default: module.MemberFeedback })),
+);
 
 export function AccountPage() {
   const {
@@ -202,8 +205,11 @@ export function AccountPage() {
           {showFeedback ? '收起反馈' : '我的反馈与提额'}
         </Link>}
       </div>
-      {feedbackEnabled && showFeedback &&
-        <MemberFeedback key={`${authEpoch}:${memberId}`} category={search.get('category')} />}
+      {feedbackEnabled && showFeedback && (
+        <Suspense fallback={<div className="card skeleton-card" aria-busy="true" />}>
+          <MemberFeedback key={`${authEpoch}:${memberId}`} category={search.get('category')} />
+        </Suspense>
+      )}
       {renderContent()}
     </div>
   );
