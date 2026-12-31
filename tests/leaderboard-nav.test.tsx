@@ -232,4 +232,54 @@ describe('top-level leaderboard navigation and home preview (#346)', () => {
     fireEvent.click(within(sec3).getByRole('button', { name: '重试' }));
     expect(await within(sec3).findByText('contributor-01')).toBeInTheDocument();
   });
+
+  it.each([
+    [500, { error: 'upstream error' }],
+    [429, { error: 'rate limited' }],
+  ])(
+    'clears stale HomePage rankings after 200 → 403 so a subsequent %i never resurrects old members, then recovers on fresh 200',
+    async (transientStatus, transientBody) => {
+      let step = 0;
+      authedHost({
+        '/api/leaderboard': () => {
+          step += 1;
+          if (step === 1) return { status: 200, body: sampleBoard({ members: makeMembers(3) }) };
+          if (step === 2) return { status: 403, body: { error: 'member access revoked' } };
+          if (step === 3) return { status: transientStatus, body: transientBody };
+          return {
+            status: 200,
+            body: sampleBoard({
+              members: [
+                {
+                  ...makeMembers(1)[0],
+                  member: 'fresh-leader',
+                  total_score: 250,
+                },
+              ],
+            }),
+          };
+        },
+      });
+
+      renderAt('/');
+      const section = screen.getByRole('heading', { level: 2, name: '贡献排行榜' }).closest('section') as HTMLElement;
+      expect(await within(section).findByText('contributor-01')).toBeInTheDocument();
+
+      // 2nd read via visibilitychange returns 403: must hide and drop cached named rows
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(await within(section).findByText('登录后查看当前赛季贡献榜前 10 名。')).toBeInTheDocument();
+      expect(within(section).queryByText('contributor-01')).not.toBeInTheDocument();
+
+      // 3rd read returns 500 or 429: stale rows MUST NOT reappear
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(await within(section).findByRole('alert')).toHaveTextContent('暂时无法读取排行榜');
+      expect(within(section).queryByText('contributor-01')).not.toBeInTheDocument();
+      expect(within(section).queryByText('contributor-02')).not.toBeInTheDocument();
+
+      // 4th read via explicit retry returns fresh 200: recovers cleanly
+      fireEvent.click(within(section).getByRole('button', { name: '重试' }));
+      expect(await within(section).findByText('fresh-leader')).toBeInTheDocument();
+      expect(within(section).queryByText('contributor-01')).not.toBeInTheDocument();
+    },
+  );
 });

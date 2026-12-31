@@ -38,6 +38,7 @@ export const HomeLeaderboardPreview = memo(function HomeLeaderboardPreview() {
   const query = useQuery<Leaderboard>({
     key: canReadBoard ? `home-leaderboard:${authEpoch}` : null,
     fetcher: (signal) => reads.leaderboard(client, signal),
+    clearDataOnUnauthorized: true,
   });
 
   const unauthorized =
