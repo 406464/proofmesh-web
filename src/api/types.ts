@@ -100,6 +100,8 @@ export interface BootstrapResponse {
   tokenless_workbench?: boolean;
   /** Only an explicit true enables paged task reads. */
   task_tree_pages?: boolean;
+  /** True when `/api/cluster/live?omit=tasks_summary` embeds exact `outcomes.task_status_counts`. */
+  live_task_status_counts?: boolean;
   /** Compact `/api/tasks/{id}/tree?view=editor` node selector index without Lean statements. */
   task_editor_index?: boolean;
   /** Compact `/api/tasks?view=switcher` `{task_id, module_name}` list for detail header switching. */
