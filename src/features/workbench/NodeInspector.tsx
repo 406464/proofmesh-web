@@ -1,23 +1,25 @@
 /* Node detail inspector panel shown beside (or below on mobile) the proof tree. */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasMcpCapability, hasPlannerCapability } from '@/api/config';
 import { useQuery } from '@/core/hooks';
 import { commands, reads } from '@/api/endpoints';
 import type { CountCounterexample, NodeDetail, NodeRow, Solvability } from '@/api/types';
-import { MarkdownBody } from '@/components/MarkdownPreview';
+import { LazyMarkdownBody } from '@/components/LazyMarkdownBody';
 import { Badge, CopyButton, LeanCode, Modal, useConfirm, useToast } from '@/components/ui';
 import { basePath } from '@/core/base';
 import { formatClock, formatSolvabilityTag, summarizeText } from '@/core/format';
 import { useSessionAccess } from '@/core/session';
-import {
-  CounterexampleModal,
-  DispatchModal,
-  GuidanceModal,
-  ReplanModal,
-  RoutingModal,
-} from './NodeModals';
+
+const loadNodeModals = () => import('./NodeModals');
+const GuidanceModal = lazy(() => loadNodeModals().then((m) => ({ default: m.GuidanceModal })));
+const RoutingModal = lazy(() => loadNodeModals().then((m) => ({ default: m.RoutingModal })));
+const DispatchModal = lazy(() => loadNodeModals().then((m) => ({ default: m.DispatchModal })));
+const ReplanModal = lazy(() => loadNodeModals().then((m) => ({ default: m.ReplanModal })));
+const CounterexampleModal = lazy(() =>
+  loadNodeModals().then((m) => ({ default: m.CounterexampleModal })),
+);
 import {
   checkLabel,
   counterexampleDispositionMeta,
@@ -566,7 +568,7 @@ export function NodeInspector({
               <button type="button" className="button button-small" onClick={onMutated}>重试读取</button>
             </div>
           ) : !current ? <p className="hint">正在读取节点详情…</p> : current.planner_guidance ? (
-            <MarkdownBody source={current.planner_guidance} className="wb-guidance-box" />
+            <LazyMarkdownBody source={current.planner_guidance} className="wb-guidance-box" />
           ) : (
             <p className="hint">暂无 Planner 数学指引。</p>
           )}
@@ -875,43 +877,74 @@ export function NodeInspector({
         })() : null}
       </Modal>
 
-      {/* Action modals */}
-      <GuidanceModal
-        open={!staged && editing?.node_id === node.node_id && editing.task_id === taskId}
-        taskId={taskId}
-        node={editing}
-        onClose={() => setEditing(null)}
-        onSaved={detail.refresh}
-      />
-      <RoutingModal
-        open={!staged && routingOpen}
-        taskId={taskId}
-        node={node}
-        onClose={() => setRoutingOpen(false)}
-        onSaved={onMutated}
-      />
-      <DispatchModal
-        open={!staged && dispatchTarget?.taskId === taskId && dispatchTarget.node.node_id === node.node_id}
-        taskId={taskId}
-        node={dispatchTarget?.node ?? null}
-        onClose={() => setDispatchTarget(null)}
-        onSaved={onMutated}
-      />
-      <ReplanModal
-        open={replanOpen && canReplanStatus}
-        taskId={taskId}
-        node={node}
-        onClose={() => setReplanOpen(false)}
-        onSaved={onMutated}
-      />
-      <CounterexampleModal
-        open={!staged && Boolean(reviewingCe)}
-        taskId={taskId}
-        node={node}
-        evidence={reviewingCe}
-        onClose={() => setReviewingCe(null)}
-        onSaved={onMutated}
-      />
+      {/* Action modals — loaded on demand only when an operator opens one */}
+      {(() => {
+        const guidanceOpen = !staged && editing?.node_id === node.node_id && editing.task_id === taskId;
+        const routingModalOpen = !staged && routingOpen;
+        const dispatchModalOpen =
+          !staged && dispatchTarget?.taskId === taskId && dispatchTarget.node.node_id === node.node_id;
+        const replanModalOpen = replanOpen && canReplanStatus;
+        const counterexampleModalOpen = !staged && Boolean(reviewingCe);
+        if (
+          !guidanceOpen &&
+          !routingModalOpen &&
+          !dispatchModalOpen &&
+          !replanModalOpen &&
+          !counterexampleModalOpen
+        ) {
+          return null;
+        }
+        return (
+          <Suspense fallback={null}>
+            {guidanceOpen ? (
+              <GuidanceModal
+                open
+                taskId={taskId}
+                node={editing}
+                onClose={() => setEditing(null)}
+                onSaved={detail.refresh}
+              />
+            ) : null}
+            {routingModalOpen ? (
+              <RoutingModal
+                open
+                taskId={taskId}
+                node={node}
+                onClose={() => setRoutingOpen(false)}
+                onSaved={onMutated}
+              />
+            ) : null}
+            {dispatchModalOpen ? (
+              <DispatchModal
+                open
+                taskId={taskId}
+                node={dispatchTarget?.node ?? null}
+                onClose={() => setDispatchTarget(null)}
+                onSaved={onMutated}
+              />
+            ) : null}
+            {replanModalOpen ? (
+              <ReplanModal
+                open
+                taskId={taskId}
+                node={node}
+                onClose={() => setReplanOpen(false)}
+                onSaved={onMutated}
+              />
+            ) : null}
+            {counterexampleModalOpen ? (
+              <CounterexampleModal
+                open
+                taskId={taskId}
+                node={node}
+                evidence={reviewingCe}
+                onClose={() => setReviewingCe(null)}
+                onSaved={onMutated}
+              />
+            ) : null}
+          </Suspense>
+        );
+      })()}
     </aside>
   );
 }

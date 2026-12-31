@@ -11,13 +11,8 @@ import { formatInteger, formatMillis, summarizeText } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
-import {
-  capSelectOptions,
-  nodeStatusMeta,
-  parseListInput,
-  STAGED_HINT,
-  useCappedSelectFilter,
-} from './utils';
+import { useCappedNodeFilter } from './nodeSelectFilter';
+import { nodeStatusMeta, parseListInput, STAGED_HINT } from './utils';
 
 interface DraftDiagnostic {
   severity?: string;
@@ -66,6 +61,35 @@ interface DraftJob extends JobIdentity {
 
 const emptyDraft = { proofBody: '', helpers: '', importsRaw: '', revision: 0 };
 const recentJobLimit = 8;
+const MAX_DRAFT_NODE_OPTIONS = 300;
+
+function draftNodePriorityBucket(node: NodeRow, owned: boolean): number {
+  if (owned) return 0;
+  if (node.status === 'OPEN' && !node.dispatch_paused) return 1;
+  if (
+    node.status === 'LEASED' ||
+    node.status === 'VERIFYING' ||
+    node.status === 'NEEDS_REPLAN' ||
+    node.status === 'STAGED'
+  ) {
+    return 2;
+  }
+  return 3;
+}
+
+function buildDraftNodeOptionLabel(
+  node: NodeRow,
+  owned: boolean,
+): string {
+  const leaseTag = owned
+    ? ` · 本人租约 (${node.claimed_by})`
+    : node.status === 'VERIFYING'
+      ? ' · 核验中（已锁定）'
+      : node.status === 'LEASED' && node.claimed_by
+        ? ` · 已被 ${node.claimed_by} 认领`
+        : '';
+  return `${node.node_id} · ${nodeStatusMeta(node.status).label}${leaseTag}`;
+}
 
 class NodeVersionMismatchError extends Error {
   constructor(message: string) {
@@ -123,15 +147,17 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   const hasMcp = hasMcpCapability(bootstrap);
   const canVerify = connected && rolesReady && !isVerifierOnlyRoles(roles) && hasMcp;
 
+  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.node_id, node])), [nodes]);
+
   const nodeId = useMemo(() => {
-    if (initialNodeId && nodes.some((node) => node.node_id === initialNodeId)) return initialNodeId;
+    if (initialNodeId && nodeById.has(initialNodeId)) return initialNodeId;
     return (
       nodes.find((node) => !leaseProblem(node, memberId, clockOffsetMs))?.node_id ??
       nodes.find((node) => node.status === 'OPEN' && !node.dispatch_paused)?.node_id ??
       nodes[0]?.node_id ??
       ''
     );
-  }, [initialNodeId, nodes, memberId, clockOffsetMs]);
+  }, [initialNodeId, nodeById, nodes, memberId, clockOffsetMs]);
 
   const [draftByNode, setDraftByNode] = useState<Record<string, typeof emptyDraft>>({});
   const { proofBody, helpers, importsRaw, revision } = draftByNode[nodeId] ?? emptyDraft;
@@ -155,15 +181,15 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   const [history, setHistory] = useState<{ key: string; id: string }>();
   const [lookupJobId, setLookupJobId] = useState('');
   const {
-    isLarge: isLargeNodeList,
-    filter: nodeFilter,
-    setFilter: setNodeFilter,
-    effectiveQuery: effectiveNodeFilter,
-  } = useCappedSelectFilter(nodes.length);
+    nodeFilter,
+    setNodeFilter,
+    effectiveNeedle: effectiveNodeNeedle,
+    showFilterInput,
+  } = useCappedNodeFilter(nodes.length, MAX_DRAFT_NODE_OPTIONS);
 
   const selectedNode = useMemo(
-    () => nodes.find((node) => node.node_id === nodeId) ?? null,
-    [nodes, nodeId],
+    () => (nodeId ? (nodeById.get(nodeId) ?? null) : null),
+    [nodeById, nodeId],
   );
   const needsNodeDetail = Boolean(
     canVerify && selectedNode && typeof selectedNode.statement !== 'string',
@@ -219,20 +245,8 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   const hasVersionMismatch =
     needsNodeDetail && selectedDetailQuery.error instanceof NodeVersionMismatchError;
 
-  const cappedNodes = useMemo(
-    () =>
-      capSelectOptions(nodes, {
-        query: effectiveNodeFilter,
-        selectedKey: nodeId,
-        keyOf: (node) => node.node_id,
-        textOf: (node) => `${node.node_id} ${node.status} ${node.claimed_by ?? ''}`,
-        isPriority: (node) => !leaseProblem(node, memberId, clockOffsetMs),
-      }),
-    [nodes, effectiveNodeFilter, nodeId, memberId, clockOffsetMs],
-  );
-
   // Re-render when this lease expires, without polling or changing the draft target.
-  const [, setExpiredAt] = useState(0);
+  const [expiredAt, setExpiredAt] = useState(0);
   const expiry = selectedNode?.status === 'LEASED' ? selectedNode.lease_expires_at : null;
   useEffect(() => {
     if (!expiry) return;
@@ -241,6 +255,90 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
     const timer = window.setTimeout(() => setExpiredAt(expiry), delay);
     return () => window.clearTimeout(timer);
   }, [expiry, clockOffsetMs]);
+
+  const draftNodeOptions = useMemo(() => {
+    void expiredAt;
+    if (nodes.length <= MAX_DRAFT_NODE_OPTIONS) {
+      return {
+        options: nodes.map((node) => {
+          const owned = !leaseProblem(node, memberId, clockOffsetMs);
+          return {
+            nodeId: node.node_id,
+            label: buildDraftNodeOptionLabel(node, owned),
+          };
+        }),
+        matchedCount: nodes.length,
+        truncated: false,
+      };
+    }
+
+    const matched: Array<{ node: NodeRow; owned: boolean; bucket: number }> = [];
+    for (const node of nodes) {
+      const statusLabel = nodeStatusMeta(node.status).label;
+      if (
+        effectiveNodeNeedle &&
+        !node.node_id.toLowerCase().includes(effectiveNodeNeedle) &&
+        !node.status.toLowerCase().includes(effectiveNodeNeedle) &&
+        !statusLabel.toLowerCase().includes(effectiveNodeNeedle) &&
+        !(node.claimed_by ?? '').toLowerCase().includes(effectiveNodeNeedle)
+      ) {
+        continue;
+      }
+      const owned = !leaseProblem(node, memberId, clockOffsetMs);
+      matched.push({
+        node,
+        owned,
+        bucket: draftNodePriorityBucket(node, owned),
+      });
+    }
+
+    const matchedCount = matched.length;
+    let slice = matched;
+    if (matched.length > MAX_DRAFT_NODE_OPTIONS) {
+      const buckets: [typeof matched, typeof matched, typeof matched, typeof matched] = [
+        [],
+        [],
+        [],
+        [],
+      ];
+      for (const item of matched) {
+        buckets[item.bucket]?.push(item);
+      }
+      slice = [...buckets[0], ...buckets[1], ...buckets[2], ...buckets[3]].slice(
+        0,
+        MAX_DRAFT_NODE_OPTIONS,
+      );
+    }
+
+    const options = slice.map(({ node, owned }) => ({
+      nodeId: node.node_id,
+      label: buildDraftNodeOptionLabel(node, owned),
+    }));
+    if (selectedNode && !options.some((opt) => opt.nodeId === selectedNode.node_id)) {
+      const owned = !leaseProblem(selectedNode, memberId, clockOffsetMs);
+      const selectedOption = {
+        nodeId: selectedNode.node_id,
+        label: buildDraftNodeOptionLabel(selectedNode, owned),
+      };
+      if (options.length >= MAX_DRAFT_NODE_OPTIONS) {
+        options.pop();
+      }
+      options.unshift(selectedOption);
+    }
+
+    return {
+      options,
+      matchedCount,
+      truncated: matchedCount > MAX_DRAFT_NODE_OPTIONS,
+    };
+  }, [
+    nodes,
+    selectedNode,
+    effectiveNodeNeedle,
+    memberId,
+    clockOffsetMs,
+    expiredAt,
+  ]);
   const unavailable = leaseProblem(selectedNode, memberId, clockOffsetMs);
   const leaseAgentId = selectedNode?.claimed_by ?? null;
   const leaseEpoch = selectedNode && 'lease_epoch' in selectedNode && typeof selectedNode.lease_epoch === 'number'
@@ -435,12 +533,13 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                 <label className="field-label" htmlFor="wb-draft-node">
                   目标节点 *
                 </label>
-                {isLargeNodeList ? (
+                {showFilterInput ? (
                   <input
                     type="search"
                     className="input wb-mono-input"
                     aria-label="筛选目标节点"
-                    placeholder={`输入关键词筛选节点（共 ${formatInteger(nodes.length)} 个）…`}
+                    disabled={busy || claiming || Boolean(pendingJob)}
+                    placeholder={`筛选目标节点 ID 或状态（共 ${formatInteger(nodes.length)} 个）…`}
                     value={nodeFilter}
                     onChange={(event) => setNodeFilter(event.target.value)}
                     style={{ marginBottom: 6 }}
@@ -453,25 +552,15 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                   value={nodeId}
                   onChange={(event) => onNodeChange?.(event.target.value)}
                 >
-                  {cappedNodes.visible.map((node) => {
-                    const owned = !leaseProblem(node, memberId, clockOffsetMs);
-                    const leaseTag = owned
-                      ? ` · 本人租约 (${node.claimed_by})`
-                      : node.status === 'VERIFYING'
-                        ? ' · 核验中（已锁定）'
-                        : node.status === 'LEASED' && node.claimed_by
-                          ? ` · 已被 ${node.claimed_by} 认领`
-                          : '';
-                    return (
-                      <option key={node.node_id} value={node.node_id}>
-                        {node.node_id} · {nodeStatusMeta(node.status).label}{leaseTag}
-                      </option>
-                    );
-                  })}
+                  {draftNodeOptions.options.map((opt) => (
+                    <option key={opt.nodeId} value={opt.nodeId}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
-                {cappedNodes.truncated ? (
+                {draftNodeOptions.truncated ? (
                   <span className="field-hint">
-                    已渲染前 {formatInteger(cappedNodes.visible.length)} / {formatInteger(cappedNodes.totalMatched)} 个匹配节点，可输入节点 ID 精确筛选。
+                    当前展示 {formatInteger(draftNodeOptions.options.length)} / {formatInteger(draftNodeOptions.matchedCount)} 个节点（优先显示本人租约与待认领节点），输入关键字可检索任意节点。
                   </span>
                 ) : null}
                 {!unavailable && leaseAgentId ? (
