@@ -45,7 +45,7 @@ server {
   location = / {
     rewrite ^ /index.html last;
   }
-  location ~ ^/(welcome|monitor|admin|live|status)/?$ {
+  location ~ ^/(welcome|monitor|leaderboard|admin|live|status)/?$ {
     rewrite ^ /index.html last;
   }
   location ~ ^/account(/tokens)?/?$ {

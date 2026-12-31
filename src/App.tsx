@@ -1,6 +1,7 @@
 /* Routes.
  *
  *   /                       landing page (lightweight eager entry)
+ *   /leaderboard            top-level contributor & efficiency leaderboard
  *   /monitor                cluster monitor (?tab=overview|tasks|models|leaderboard)
  *   /notices                site notice index (newest first, linked from the nav)
  *   /notices/:noticeId      site notice detail (linked from the nav index and the bar)
@@ -40,6 +41,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ConfirmProvider, SiteNoticeBar, ToastProvider } from '@/components/ui';
 import { HomePage } from '@/pages/HomePage';
 
+const loadLeaderboardPage = () => import('@/pages/LeaderboardPage');
 const loadMonitorPage = () => import('@/pages/MonitorPage');
 const loadWorkbenchPage = () => import('@/pages/WorkbenchPage');
 const loadProjectsPage = () => import('@/pages/ProjectsPage');
@@ -52,6 +54,9 @@ const loadAdminPage = () => import('@/pages/AdminPage');
 
 const WelcomePage = lazy(() =>
   import('@/features/welcome/WelcomePage').then((module) => ({ default: module.WelcomePage })),
+);
+const LeaderboardPage = lazy(() =>
+  loadLeaderboardPage().then((module) => ({ default: module.LeaderboardPage })),
 );
 const MonitorPage = lazy(() =>
   loadMonitorPage().then((module) => ({ default: module.MonitorPage })),
@@ -82,6 +87,7 @@ const AdminPage = lazy(() =>
 );
 
 const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
+  '/leaderboard': loadLeaderboardPage,
   '/monitor': loadMonitorPage,
   '/workbench': loadWorkbenchPage,
   '/projects': loadProjectsPage,
@@ -337,6 +343,7 @@ function createAppRouter() {
         />
         <Route element={<SessionLayout />}>
           <Route index element={<Home />} />
+          <Route path="leaderboard" element={<LeaderboardPage />} />
           <Route path="monitor" element={<MonitorPage />} />
           <Route path="notices" element={<NoticesPage />} />
           <Route path="notices/:noticeId" element={<NoticePage />} />
