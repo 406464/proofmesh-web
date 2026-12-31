@@ -19,7 +19,6 @@ import { useToast } from '@/components/ui';
 import { AccountSummaryCard } from '@/features/account/AccountSummaryCard';
 import { AccountPointsPanel } from '@/features/account/AccountPointsPanel';
 import { AgentsSection } from '@/features/account/AgentsSection';
-import { PersonalTokensSection } from '@/features/account/PersonalTokensSection';
 import { AccountErrorCard, GithubSignInCard, TokenSignInCard } from '@/features/account/SignedOutCard';
 import { TokenIdentityCard } from '@/features/account/TokenIdentityCard';
 import '@/styles/account.css';
@@ -130,14 +129,11 @@ export function AccountPage() {
             client={client}
             capabilities={bootstrap.capabilities}
           />
-          {memberId ? (
-            <PersonalTokensSection
-              identityKey={`token:${authEpoch}:${memberId}`}
-              availableRoles={roles}
-              autoFocusSection={isTokensRoute}
-            />
-          ) : null}
-          <AgentsSection identityKey={`token:${authEpoch}:${memberId ?? ''}`} />
+          <AgentsSection
+            identityKey={`token:${authEpoch}:${memberId ?? ''}`}
+            availableRoles={memberId ? roles : undefined}
+            autoFocusSection={isTokensRoute}
+          />
         </>
       );
     }
@@ -168,15 +164,12 @@ export function AccountPage() {
             solved={account.work?.solved?.nodes}
           />
           {account.member_id ? (
-            <PersonalTokensSection
+            <AgentsSection
               identityKey={`github:${authEpoch}:${account.member_id}`}
               availableRoles={account.roles ?? []}
               autoFocusSection={isTokensRoute}
+              onRevoke={accountQuery.refresh}
             />
-          ) : null}
-
-          {account.member_id ? (
-            <AgentsSection identityKey={`github:${authEpoch}:${account.member_id}`} />
           ) : null}
         </>
       );

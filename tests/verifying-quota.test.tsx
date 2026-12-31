@@ -245,7 +245,7 @@ describe('AgentsSection verifying quota UI', () => {
 
     renderAppAt('/account');
     const agentsSection = await screen.findByRole('region', { name: '租约与 Agent 活动' });
-    await within(agentsSection).findByText('octo:prover-1-abc', { selector: 'td' });
+    await within(agentsSection).findByText('…-1-abc', { selector: 'td' });
 
     const solvingLabel = within(agentsSection).getByText('解题中');
     expect(solvingLabel.parentElement).toHaveTextContent('1');

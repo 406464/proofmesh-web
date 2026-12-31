@@ -600,3 +600,35 @@
   }
 
 }
+
+#personal-tokens {
+  scroll-margin-top: 88px;
+  overflow-wrap: anywhere;
+}
+
+.account-activity {
+  border-top: 1px solid var(--line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.account-activity summary {
+  cursor: pointer;
+  min-height: 44px;
+  padding: 12px 0;
+  line-height: 1.8;
+}
+
+.account-activity .button {
+  min-height: 44px;
+}
+
+.account-last-use {
+  display: block;
+  margin: 0;
+}
+
+.account-pat-history {
+  max-height: 360px;
+  overflow-y: auto;
+}

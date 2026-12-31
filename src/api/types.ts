@@ -286,7 +286,23 @@ export interface AgentVerifyingEntry {
   task_id?: string | null;
 }
 
+export interface MemberWork {
+  task_ref: string;
+  node_ref: string;
+  agent_ref: string | null;
+  /** Internal join key only. A claim does not identify subsequent submitters. */
+  claim_token_id: string | null;
+  phase: 'solving' | 'verifying' | 'verified';
+  quota_occupied: boolean;
+  expires_at: UnixSeconds | null;
+  last_activity_at: UnixSeconds | null;
+}
+
 export interface AgentsReport {
+  /** Current nodes and distinct nodes verified in the past hour. Absent on older Hosts. */
+  work?: MemberWork[];
+  /** Last observed MCP ping per PAT. No process or Agent identity is implied. */
+  pat_pings?: Record<string, UnixSeconds>;
   desired_count: number;
   max_instances: number;
   active_leases: number;
