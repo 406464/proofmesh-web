@@ -22,6 +22,7 @@ export function MergedProofTab({ task }: MergedProofTabProps) {
   const shouldFetch = !hasInlineMerged || manualReloadKey === currentScopeKey;
 
   const { data, error, loading, refresh } = useQuery<TaskDetail>({
+    clearDataOnUnauthorized: true,
     key: shouldFetch ? `wb-merged:${currentScopeKey}` : null,
     enabled: shouldFetch,
     fetcher: async (signal) => {
@@ -45,10 +46,16 @@ export function MergedProofTab({ task }: MergedProofTabProps) {
   };
 
   const forbidden = error instanceof ApiError && error.status === 403;
+  const authDenied = error instanceof ApiError && (error.status === 401 || error.status === 403);
+  const resolvedTask = data ?? (hasInlineMerged ? task : null);
   const status = data?.status || task.status;
   const statusMeta = taskStatusMeta(status);
-  const source = data?.merged_source ?? task.merged_source ?? null;
-  const mergeError = data?.merge_error ?? task.merge_error ?? null;
+  const source = authDenied ? null : (resolvedTask?.merged_source ?? null);
+  const mergeError = authDenied
+    ? null
+    : data
+      ? (data.merge_error ?? null)
+      : (task.merge_error ?? null);
   const fileName = `${(task.module_name || task.task_id).replace(/[^A-Za-z0-9._-]+/g, '_')}.lean`;
 
   const handleDownload = () => {

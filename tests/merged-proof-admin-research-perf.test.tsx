@@ -47,13 +47,15 @@ afterEach(() => {
 });
 
 describe('MergedProofTab planner role gating & admin/research render isolation', () => {
-  it('reuses inline merged_source without a duplicate ?include_proofs=1 fetch until manual refresh', async () => {
+  it('reuses inline merged_source without a duplicate ?include_proofs=1 fetch, overrides stale inline on null refresh, and hides source actions on 403', async () => {
     writeStoredToken('tok-planner');
     const inlineTask: TaskDetail = {
       ...BASE_TASK,
       status: 'MERGED',
       merged_source: 'theorem inline_demo : True := trivial',
+      merge_error: 'old merge warning',
     };
+    let refreshStep = 0;
     const host = mockHost({
       '/api/web/bootstrap': {
         body: { github_enabled: false, github_username: null, github_bound: false, installer_origin: null },
@@ -61,22 +63,58 @@ describe('MergedProofTab planner role gating & admin/research render isolation',
       '/api/health': {
         body: { ok: true, role: 'planner', roles: ['planner'], member_id: 'plan-a' },
       },
-      '/api/tasks/L-erdos-p411?include_proofs=1': {
-        body: { ...inlineTask, merged_source: 'theorem refreshed_demo : True := trivial' },
+      '/api/tasks/L-erdos-p411?include_proofs=1': () => {
+        refreshStep += 1;
+        if (refreshStep === 1) {
+          // Task was replanned back to ACTIVE with explicit null merged_source.
+          return {
+            body: { ...BASE_TASK, status: 'ACTIVE', merged_source: null, merge_error: null },
+          };
+        }
+        if (refreshStep === 2) {
+          return {
+            body: { ...BASE_TASK, status: 'MERGED', merged_source: 'theorem refreshed_demo : True := trivial', merge_error: null },
+          };
+        }
+        // Role demoted: Host omits merged_source -> treated as 403 permission denial.
+        return {
+          body: { ...BASE_TASK, status: 'MERGED' },
+        };
       },
     });
 
     wrap(<MergedProofTab task={inlineTask} />);
     expect(await screen.findByText(/inline_demo/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下载 .lean' })).toBeInTheDocument();
     expect(
       host.calls.filter((call) => call.path === '/api/tasks/L-erdos-p411?include_proofs=1'),
     ).toHaveLength(0);
 
+    // 1. Explicit refresh returning merged_source: null must clear stale inline source & actions.
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(
+      await screen.findByText(/所有叶子验证完成并合入后将在此展示完整 Lean 源码/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/inline_demo/)).toBeNull();
+    expect(screen.queryByText(/old merge warning/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '下载 .lean' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /复制合并证明/ })).toBeNull();
+
+    // 2. Refresh returning a new merged proof restores code and download actions.
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     expect(await screen.findByText(/refreshed_demo/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下载 .lean' })).toBeInTheDocument();
+
+    // 3. Refresh denied (403 / omitted merged_source) clears cached source and hides Copy/Download.
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(await screen.findByText('当前身份无权查看完整合并源码')).toBeInTheDocument();
+    expect(screen.queryByText(/refreshed_demo/)).toBeNull();
+    expect(screen.queryByText(/inline_demo/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '下载 .lean' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /复制合并证明/ })).toBeNull();
     expect(
       host.calls.filter((call) => call.path === '/api/tasks/L-erdos-p411?include_proofs=1'),
-    ).toHaveLength(1);
+    ).toHaveLength(3);
   });
 
   it('isolates AttributionTab history DataTable from keystrokes in contributor and reason inputs', async () => {
