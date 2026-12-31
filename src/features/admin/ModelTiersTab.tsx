@@ -11,11 +11,11 @@ import type {
 } from '@/api/types';
 import { Badge, useConfirm, useToast, type BadgeTone } from '@/components/ui';
 import { useQuery } from '@/core/hooks';
-import { isMaintenanceError } from '@/core/retry';
 import { useSession } from '@/core/session';
 import { formatTimestamp } from './utils';
 
 const TIERS = ['S', 'A', 'B', 'C', 'U'];
+const CUTOVER_PAUSE_ERROR = 'model catalog writes paused during host cutover';
 
 const SOURCE_META: Record<string, { label: string; tone: BadgeTone }> = {
   catalog: { label: '评测基准', tone: 'muted' },
@@ -36,9 +36,11 @@ const unavailable = (error: unknown) =>
   error instanceof ApiError && (error.status === 404 || error.status === 405);
 
 function isCutoverWritePause(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status !== 503) return false;
-  if (isMaintenanceError(error)) return false;
-  return !/not configured|PROOFMESH_.*MODEL_TIER/i.test(error.message);
+  return (
+    error instanceof ApiError &&
+    error.status === 503 &&
+    error.message.trim() === CUTOVER_PAUSE_ERROR
+  );
 }
 
 function sourceMeta(source?: ModelTierSource): { label: string; tone: BadgeTone } | null {
@@ -87,7 +89,14 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
   const [cutoverPaused, setCutoverPaused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reloading, setReloading] = useState(false);
-  const [reloadedSummary, setReloadedSummary] = useState<TierReloadSummary | null>(null);
+  // Keep POST reload response only until the next successful overview arrives,
+  // because tier_reload.version is a per-process counter that resets on cutover/restart.
+  const [pendingReload, setPendingReload] = useState<{
+    summary: TierReloadSummary;
+    baseOverview: AdminOverview | null | undefined;
+  } | null>(null);
+  const overviewRef = useRef<AdminOverview | null | undefined>(overview);
+  overviewRef.current = overview;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [overrideOnly, setOverrideOnly] = useState(false);
@@ -96,13 +105,14 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
   const [aliases, setAliases] = useState('');
   const [editing, setEditing] = useState<AdminModelTier | null>(null);
 
-  const overviewTierReload = overview?.tier_reload ?? null;
-  const tierReload = useMemo(() => {
-    if (reloadedSummary && (!overviewTierReload || reloadedSummary.version >= overviewTierReload.version)) {
-      return reloadedSummary;
+  useEffect(() => {
+    if (pendingReload && overview && overview !== pendingReload.baseOverview) {
+      setPendingReload(null);
     }
-    return overviewTierReload;
-  }, [reloadedSummary, overviewTierReload]);
+  }, [overview, pendingReload]);
+
+  const overviewTierReload = overview?.tier_reload ?? null;
+  const tierReload = pendingReload?.summary ?? overviewTierReload;
   const tierReloadSupported = overview?.config?.tier_reload_supported === true;
   const hasOverrideRules = Boolean(
     tierReload && (tierReload.member_rule_count > 0 || tierReload.global_rule_count > 0),
@@ -119,6 +129,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
   const stale = Boolean(editing && versionById.get(editing.model_id) !== editing.version);
   const working = busy || reloading;
   const locked = working || catalog.loading || !!catalog.error;
+  const writeLocked = locked || cutoverPaused;
   const channel = useRef<BroadcastChannel | null>(null);
   const { refresh } = catalog;
   useEffect(() => {
@@ -143,8 +154,9 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
     if (caught instanceof ApiError && caught.status === 409) refresh();
   };
 
-  const afterWrite = () => {
+  const afterWrite = (keepPendingReload = false) => {
     setCutoverPaused(false);
+    if (!keepPendingReload) setPendingReload(null);
     client.clearReadCache();
     refresh();
     onRefreshOverview?.();
@@ -161,19 +173,21 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
 
   const handleRefresh = () => {
     setCutoverPaused(false);
+    setPendingReload(null);
     setError('');
+    client.clearReadCache();
     refresh();
     onRefreshOverview?.();
   };
 
   const reloadFileLayer = async () => {
-    if (working || catalog.loading) return;
+    if (working || catalog.loading || cutoverPaused) return;
     setReloading(true);
     setError('');
     try {
       const next = await commands.reloadAdminModelTiers(client);
-      setReloadedSummary(next);
-      afterWrite();
+      setPendingReload({ summary: next, baseOverview: overviewRef.current });
+      afterWrite(true);
       toast.show(`已重载文件覆盖层（v${next.version}）`, { tone: 'success' });
     } catch (caught) {
       if (isCutoverWritePause(caught)) {
@@ -219,7 +233,6 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
 
   const reset = () => {
     setError('');
-    setCutoverPaused(false);
     setModelId('');
     setTier('B');
     setAliases('');
@@ -227,7 +240,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
   };
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (locked || stale) return;
+    if (writeLocked || stale) return;
     const id = modelId.trim();
     if (!id) {
       setError('请输入规范 model_id');
@@ -257,6 +270,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
     }
   };
   const remove = async (model: AdminModelTier) => {
+    if (writeLocked) return;
     const approved = await confirm({
       title: '删除模型',
       body: `确认删除模型 ${model.model_id} 及其全部别名？没有其他匹配规则时，后续认领将按 U 档处理。`,
@@ -282,12 +296,12 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
   if (tierReload && tierReload.member_rule_count > 0) {
     overrideSummaryParts.push(
       tierReload.member_count > 0
-        ? `成员例外 ${tierReload.member_rule_count} 条（${tierReload.member_count} 名成员）`
-        : `成员例外 ${tierReload.member_rule_count} 条`,
+        ? `成员精确规则 ${tierReload.member_rule_count} 条（${tierReload.member_count} 名成员）`
+        : `成员精确规则 ${tierReload.member_rule_count} 条`,
     );
   }
   if (tierReload && tierReload.global_rule_count > 0) {
-    overrideSummaryParts.push(`全局通配符 ${tierReload.global_rule_count} 条`);
+    overrideSummaryParts.push(`全局覆盖规则 ${tierReload.global_rule_count} 条`);
   }
 
   return (
@@ -340,7 +354,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
             <button
               type="button"
               className="button button-small"
-              disabled={working || catalog.loading}
+              disabled={working || catalog.loading || cutoverPaused}
               onClick={() => void reloadFileLayer()}
             >
               {reloading ? '重载中…' : '重载文件覆盖层'}
@@ -354,7 +368,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
           <div className="admin-callout-body">
             <strong>生效中的覆盖规则：{overrideSummaryParts.join(' · ')}</strong>
             <span className="hint">
-              成员精确规则与通配符规则优先级高于全局目录；修改或删除全局条目不会覆盖持有个人精确规则的成员。
+              分级优先级：成员精确 &gt; 全局精确 &gt; 全局通配符 &gt; 基础目录 &gt; U；修改或删除全局目录条目不会覆盖持有个人精确规则的成员。
             </span>
           </div>
           <Link className="button button-small button-quiet" to="/monitor?tab=models">
@@ -435,7 +449,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
               />
             </label>
             <div className="admin-op-row">
-              <button className="button button-primary button-small" disabled={locked || !!stale}>
+              <button className="button button-primary button-small" disabled={writeLocked || !!stale}>
                 {busy ? '保存中…' : editing ? '保存修改' : '新增模型'}
               </button>
               {editing ? (
@@ -517,10 +531,9 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
                           <div className="admin-model-actions">
                             <button
                               className="button button-small"
-                              disabled={locked || !model.version}
+                              disabled={writeLocked || !model.version}
                               onClick={() => {
                                 setError('');
-                                setCutoverPaused(false);
                                 setEditing(model);
                                 setModelId(model.model_id);
                                 setTier(model.tier);
@@ -531,7 +544,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
                             </button>
                             <button
                               className="button button-small button-quiet"
-                              disabled={locked || !model.version}
+                              disabled={writeLocked || !model.version}
                               onClick={() => void remove(model)}
                             >
                               删除
