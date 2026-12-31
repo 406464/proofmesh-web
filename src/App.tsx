@@ -90,6 +90,7 @@ const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
   '/notices': NoticesPage.preload,
   '/join': JoinPage.preload,
   '/account': AccountPage.preload,
+  '/auth/github/account': AccountPage.preload,
   '/admin': AdminPage.preload,
 };
 

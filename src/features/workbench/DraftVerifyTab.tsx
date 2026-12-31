@@ -9,10 +9,10 @@ import { Badge, LeanCode, useToast } from '@/components/ui';
 import { formatMillis, summarizeText } from '@/core/format';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
-import { DraftCopies, OtherDrafts, useDraftRevisions } from './DraftRevisions';
+import { DraftCopies, OtherDrafts, useDraftRevisions, useLocalEdits } from './DraftRevisions';
 import { NodePicker } from './NodePicker';
 import { useDraftNodeDetail } from './useDraftNodeDetail';
-import { nodeStatusMeta, parseListInput } from './utils';
+import { nodeStatusMeta, parseListInput, STAGED_HINT } from './utils';
 
 interface DraftDiagnostic {
   severity?: string;
@@ -62,6 +62,41 @@ interface DraftJob extends JobIdentity {
 
 const recentJobLimit = 8;
 
+function draftNodePriorityBucket(node: NodeRow, owned: boolean): number {
+  if (owned) return 0;
+  if (node.status === 'OPEN' && !node.dispatch_paused) return 1;
+  if (
+    node.status === 'LEASED' ||
+    node.status === 'VERIFYING' ||
+    node.status === 'NEEDS_REPLAN' ||
+    node.status === 'STAGED'
+  ) {
+    return 2;
+  }
+  return 3;
+}
+
+function buildDraftNodeOptionLabel(
+  node: NodeRow,
+  owned: boolean,
+): string {
+  const leaseTag = owned
+    ? ` · 本人租约 (${node.claimed_by})`
+    : node.status === 'VERIFYING'
+      ? ' · 核验中（已锁定）'
+      : node.status === 'LEASED' && node.claimed_by
+        ? ` · 已被 ${node.claimed_by} 认领`
+        : '';
+  return `${node.node_id} · ${nodeStatusMeta(node.status).label}${leaseTag}`;
+}
+
+// PM Host accepts 1–96 ASCII letters, digits, dots, underscores or hyphens.
+// getRandomValues is available even where randomUUID needs a secure context.
+function newSubmissionId() {
+  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 // A lookup can fill in metadata missing on older Hosts, but cannot establish
 // which local revision was submitted, or transfer a job to another draft.
 function identifyJob(job: DraftJob, payload: JobIdentity): DraftJob {
@@ -98,12 +133,16 @@ export interface DraftVerifyTabProps {
 
 function leaseProblem(node: NodeRow | null, memberId: string | null, clockOffsetMs: number) {
   if (!node) return '请选择目标证明节点';
+  if (node.status === 'STAGED') return STAGED_HINT;
   if (node.status === 'VERIFYING') return '该节点正在正式核验锁定中，核验结束前不可认领或验证草稿。';
   if (node.status !== 'LEASED') return '请先认领节点后再验证草稿（可直接在下方点击「认领此节点」或通过客户端认领）。';
+  if (node.lease_epoch != null && (!Number.isInteger(node.lease_epoch) || node.lease_epoch < 1 || node.lease_epoch > 2147483647)) {
+    return '租约轮次无效，请刷新任务后核对。';
+  }
   if (!(node.draft_lease_matches ?? (memberId && node.claimed_by === memberId))) {
     return '租约属于其他成员或代理，请使用认领节点的身份验证草稿。';
   }
-  if (!node.lease_expires_at || node.lease_expires_at * 1000 <= Date.now() + clockOffsetMs) {
+  if (!Number.isFinite(node.lease_expires_at) || !node.lease_expires_at || node.lease_expires_at * 1000 <= Date.now() + clockOffsetMs) {
     return '租约已到期或期限未知，请刷新工作台确认。';
   }
   return '';
@@ -126,31 +165,35 @@ function DraftEditor({
 
   // Only an absent URL parameter permits a recommendation. Once shown, even
   // an implicit target stays pinned through refreshes and lease changes.
-  const [defaultNodeId, setDefaultNodeId] = useState<string>();
+  const edits = useLocalEdits();
+  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.node_id, node])), [nodes]);
+  const [defaultNodeId, setDefaultNodeId] = useState(edits.defaultNodeId);
   const nodeId = initialNodeId ?? defaultNodeId
     ?? nodes.find((node) => !leaseProblem(node, memberId, clockOffsetMs))?.node_id
     ?? nodes.find((node) => node.status === 'OPEN' && !node.dispatch_paused)?.node_id
     ?? nodes[0]?.node_id ?? '';
   useLayoutEffect(() => {
-    if (initialNodeId == null && nodeId) setDefaultNodeId(nodeId);
-  }, [initialNodeId, nodeId]);
+    if (initialNodeId == null && nodeId) {
+      edits.defaultNodeId = nodeId;
+      setDefaultNodeId(nodeId);
+    }
+  }, [initialNodeId, nodeId, edits]);
   const [claiming, setClaiming] = useState(false);
   const [validation, setValidation] = useState<{ key: string; message: string }>();
   const [jobs, setJobs] = useState<DraftJob[]>([]);
   const [history, setHistory] = useState<{ key: string; id: string }>();
   const [lookupJobId, setLookupJobId] = useState('');
-
   const selectedNode = useMemo(
-    () => nodeId ? nodes.find((node) => node.node_id === nodeId) ?? null : null,
-    [nodes, nodeId],
+    () => (nodeId ? (nodeById.get(nodeId) ?? null) : null),
+    [nodeById, nodeId],
   );
   const { draft, previous, readOnly, updateDraft, startVersion, others } =
     useDraftRevisions(nodeId, selectedNode, setDraftDirty);
   const { proofBody, helpers, importsRaw, revision } = draft;
   const detail = useDraftNodeDetail(
-    task.task_id, selectedNode, active && canVerify, onObserveNodeDetail, editorUpdatedAt,
+    task.task_id, selectedNode, active && canVerify, onObserveNodeDetail, editorUpdatedAt, onVerified,
   );
-  const writesBlocked = readOnly || detail.blocked;
+  const writesBlocked = readOnly || detail.blocked || editorReadFailed;
 
   // Re-render when this lease expires, without polling or changing the draft target.
   const [expiredAt, setExpiredAt] = useState(0);
@@ -163,14 +206,13 @@ function DraftEditor({
     return () => window.clearTimeout(timer);
   }, [expiry, clockOffsetMs]);
   const nodeOptions = useMemo(() => nodes.map((node) => {
-    const leaseTag = !leaseProblem(node, memberId, clockOffsetMs)
-      ? ` · 本人租约 (${node.claimed_by})`
-      : node.status === 'VERIFYING'
-        ? ' · 核验中（已锁定）'
-        : node.status === 'LEASED' && node.claimed_by
-          ? ` · 已被 ${node.claimed_by} 认领`
-          : '';
-    return { value: node.node_id, label: `${node.node_id} · ${nodeStatusMeta(node.status).label}${leaseTag}` };
+    const owned = !leaseProblem(node, memberId, clockOffsetMs);
+    return {
+      value: node.node_id,
+      status: node.status,
+      priority: draftNodePriorityBucket(node, owned),
+      label: buildDraftNodeOptionLabel(node, owned),
+    };
   }), [nodes, memberId, clockOffsetMs, expiredAt]);
   const unavailable = leaseProblem(selectedNode, memberId, clockOffsetMs);
   const leaseAgentId = selectedNode?.claimed_by ?? null;
@@ -246,16 +288,21 @@ function DraftEditor({
     }
 
     const imports = parseListInput(importsRaw);
+    // Keep a logical attempt across transport failures and temporary access
+    // loss. The draft key changes with the target, lease or any text edit.
+    const submissionId = leaseEpoch == null ? undefined : edits.submissions.get(draftKey) ?? newSubmissionId();
+    if (submissionId) edits.submissions.set(draftKey, submissionId);
     const args: Json = {
       mode: 'draft',
       node_id: nodeId,
       proof_body: proofBody,
+      ...(submissionId && leaseEpoch != null ? { lease_epoch: leaseEpoch, submission_id: submissionId } : {}),
       ...(imports.length ? { imports } : {}),
       ...(helpers.trim() ? { helpers } : {}),
       ...(leaseAgentId ? { agent_id: leaseAgentId } : {}),
     };
 
-    await requestVerification(args);
+    await requestVerification(args, undefined, submissionId);
   };
 
   const lookupJob = (id: string) => {
@@ -264,7 +311,10 @@ function DraftEditor({
     if (job_id && !job?.busy) void requestVerification({ job_id }, job ?? { job_id });
   };
 
-  const requestVerification = async (args: Json, previous?: DraftJob) => {
+  const requestVerification = async (args: Json, previous?: DraftJob, submissionId?: string) => {
+    const acknowledge = () => {
+      if (submissionId && edits.submissions.get(draftKey) === submissionId) edits.submissions.delete(draftKey);
+    };
     const request: DraftJob = {
       ...(previous ?? {
         draftKey, node_id: nodeId, node_version: selectedNode?.version, agent_id: leaseAgentId ?? undefined,
@@ -295,6 +345,7 @@ function DraftEditor({
       // Native Host returns a job envelope. Older hosts may return a direct result.
       if (payload && typeof payload === 'object' && (payload.pending || payload.status === 'pending')) {
         if (!payload.job_id) throw new Error('验证作业缺少作业 ID');
+        acknowledge();
         updateJob(request, { ...job, busy: false, pending: true });
         return;
       }
@@ -307,6 +358,7 @@ function DraftEditor({
         }
       }
       if (!result) throw new Error('Host 未返回草稿验证结果');
+      acknowledge();
       const verdict = draftVerdict(result);
       updateJob(request, {
         ...job, busy: false, pending: false,
@@ -392,15 +444,19 @@ function DraftEditor({
                   <p role="status">正在核对目标节点…</p>
                 ) : detail.error ? (
                   <div className="notice" role="alert">
-                    {detail.error.message}
+                    <strong>读取目标节点冻结命题失败</strong>
+                    <p>{detail.error.message}</p>
                     <button type="button" className="button button-small" onClick={() => {
                       if (onVerified) onVerified();
                       else detail.retry();
-                    }}>重新核对节点</button>
+                    }}>{detail.error instanceof ApiError && detail.error.status >= 500 ? '重试读取命题' : '重新核对节点'}</button>
                   </div>
                 ) : !unavailable && leaseAgentId ? (
                   <div className="cluster" style={{ marginTop: 6 }}>
                     <Badge tone="skin">使用租约 {leaseAgentId}</Badge>
+                    {leaseEpoch == null && (
+                      <span className="field-hint">旧版 Host 未提供租约轮次，无法严格核对提交时的租约或去重重试。请先确认租约和作业状态。</span>
+                    )}
                   </div>
                 ) : selectedNode ? (
                   <div className="cluster" style={{ marginTop: 6 }}>
@@ -411,7 +467,7 @@ function DraftEditor({
                           : '草稿验证需要先持有节点租约。'
                         : selectedNode.status === 'VERIFYING'
                           ? '该节点已提交正式证明并进入核验锁定，核验结束前不可认领或运行草稿验证。'
-                          : selectedNode.status === 'LEASED'
+                          : selectedNode.status === 'LEASED' || selectedNode.status === 'STAGED'
                             ? unavailable
                             : `当前节点状态为「${nodeStatusMeta(selectedNode.status).label}」，无法直接运行草稿验证。`}
                     </span>

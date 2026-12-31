@@ -1,4 +1,4 @@
-/* Installer command builders for the Join page.
+/* Shared installer command builders for onboarding and account setup.
  *
  * Every Host path comes strictly from `@/api/endpoints` (`paths.*`), and every
  * origin embedded in a copyable shell command is validated by `safeInstallerOrigin`.
@@ -12,7 +12,7 @@ import { safeInstallerOrigin } from '@/core/base';
 export { safeInstallerOrigin } from '@/core/base';
 
 export type Platform = 'windows' | 'linux' | 'macos';
-export const INSTALL_ROLES = ['prover', 'researcher', 'planner', 'verifier'] as const;
+export const INSTALL_ROLES = ['prover', 'planner', 'verifier'] as const;
 export type InstallRole = typeof INSTALL_ROLES[number];
 
 /** Rebuild handoff links from public choices only. In particular, never forward
@@ -27,7 +27,7 @@ export function joinPath(role: InstallRole | readonly InstallRole[], platform?: 
 
 export function joinChoices(search: string) {
   const query = new URLSearchParams(search);
-  const requested = query.has('role') ? query.getAll('role') : ['prover'];
+  const requested = query.has('role') ? query.getAll('role').map((role) => role === 'researcher' ? 'prover' : role) : ['prover'];
   const roles = INSTALL_ROLES.filter((id) => requested.includes(id));
   const platform = PLATFORMS.find(({ id }) => id === query.get('platform'))?.id;
   return { roles, platform };

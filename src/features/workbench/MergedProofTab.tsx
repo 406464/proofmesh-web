@@ -1,5 +1,6 @@
 /* Sub-tab 2: Merged Proof view (GET /api/tasks/:taskId?include_proofs=1) with LeanCode + .lean download. */
 
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { paths, reads } from '@/api/endpoints';
 import type { TaskDetail } from '@/api/types';
@@ -46,12 +47,25 @@ function proofSnapshot(task: TaskDetail, full: TaskDetail) {
 }
 
 export function MergedProofTab({ task }: MergedProofTabProps) {
-  const { client, authEpoch, connected, memberId, hostCredential, isAdmin, isPlanner } = useSessionAccess();
+  const { client, authEpoch, connected, memberId, hostCredential, isAdmin, isPlanner, rolesReady = true } = useSessionAccess();
   const toast = useToast();
+  // An active overview can carry source from a previous merge. Only reuse a
+  // completed snapshot (or an explicit removal) in its original reader scope.
+  const readerKey = JSON.stringify([authEpoch, connected, memberId, hostCredential, isAdmin, isPlanner]);
+  const initialReader = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (rolesReady && initialReader.current === null) initialReader.current = readerKey;
+  }, [readerKey, rolesReady]);
+  const hasInlineMerged = rolesReady && isPlanner && (initialReader.current === null || initialReader.current === readerKey)
+    && Object.hasOwn(task, 'merged_source')
+    && (task.status === 'MERGED' || task.merged_source === null);
+  const [manualReloadKey, setManualReloadKey] = useState<string | null>(null);
+  const currentScopeKey = JSON.stringify([task.task_id, task.merge_version, task.status, readerKey]);
+  const shouldFetch = rolesReady && (!hasInlineMerged || manualReloadKey === currentScopeKey);
 
-  const { data, error, loading, refresh, updatedAt } = useQuery({
-    key: JSON.stringify(['wb-merged', task.task_id, task.merge_version, task.status,
-      authEpoch, connected, memberId, hostCredential, isAdmin, isPlanner]),
+  const { data, error: readError, loading, refresh, updatedAt } = useQuery({
+    key: shouldFetch ? `wb-merged:${currentScopeKey}` : null,
+    enabled: shouldFetch,
     clearOnAccessError: true,
     fetcher: async (signal) => {
       try {
@@ -68,10 +82,25 @@ export function MergedProofTab({ task }: MergedProofTabProps) {
     },
   });
 
+  const handleRefresh = () => {
+    if (!shouldFetch) {
+      setManualReloadKey(currentScopeKey);
+    } else {
+      refresh();
+    }
+  };
+
+  let error = readError;
+  let current = !loading && !error ? data : null;
+  if (hasInlineMerged && !shouldFetch) {
+    try {
+      current = proofSnapshot(task, task);
+    } catch (cause) {
+      error = cause instanceof Error ? cause : new Error('合并证明响应格式异常，请重试。');
+      current = null;
+    }
+  }
   const forbidden = error instanceof ApiError && error.unauthorized;
-  // useQuery retains previous data while refreshing and after errors. Nothing
-  // that displays or exports a proof may use that retained snapshot.
-  const current = !loading && !error ? data : null;
   const { source, status, fileName, version, mergeError } = current ?? {};
   const statusMeta = taskStatusMeta(status);
 
@@ -96,7 +125,7 @@ export function MergedProofTab({ task }: MergedProofTabProps) {
           ) : null}
         </div>
         <div className="cluster">
-          <button type="button" className="button button-small button-quiet" onClick={refresh} disabled={loading}>
+          <button type="button" className="button button-small button-quiet" onClick={handleRefresh} disabled={loading || !rolesReady}>
             {loading ? '读取中…' : '刷新'}
           </button>
           {source ? (
@@ -126,7 +155,7 @@ export function MergedProofTab({ task }: MergedProofTabProps) {
               {data.version ? `（v${data.version}）` : ''}，重试成功前已隐藏源码并暂停导出。
             </p>
           ) : null}
-          <button type="button" className="button button-small" onClick={refresh}>
+          <button type="button" className="button button-small" onClick={handleRefresh}>
             重试
           </button>
         </div>

@@ -109,6 +109,32 @@
   flex: 1 1 240px;
 }
 
+.admin-gate-form.feedback-filters .field {
+  flex-basis: 170px;
+}
+
+.admin-feedback-row {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+
+.admin-feedback-row summary {
+  cursor: pointer;
+}
+
+.admin-feedback-row > details,
+.admin-feedback-row p,
+.admin-feedback-row form {
+  margin-top: 12px;
+}
+
+.admin-feedback-body {
+  white-space: pre-wrap;
+}
+
 /* Highlight banners & callouts */
 
 .admin-callout {

@@ -3,7 +3,7 @@
  * A 404 does not establish absence. Creation requires an explicit choice.
  * Binding and optional seeding are separate, resumable stages. */
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, paths } from '@/api/endpoints';
@@ -25,7 +25,7 @@ import {
   PARITY_LAB_TITLE,
 } from './parityLab';
 
-export function ParityLabOverviewBanner() {
+export const ParityLabOverviewBanner = memo(function ParityLabOverviewBanner() {
   return (
     <section className="card parity-lab-hero" aria-label="Parity-Lab 1218 研究概览">
       <div className="cluster project-browser-row-head">
@@ -59,9 +59,9 @@ export function ParityLabOverviewBanner() {
       </div>
     </section>
   );
-}
+});
 
-export function ParityLabLauncher({
+export const ParityLabLauncher = memo(function ParityLabLauncher({
   mode,
   ownerId,
   onLaunched,
@@ -343,4 +343,4 @@ export function ParityLabLauncher({
       </section>
     </div>
   );
-}
+});

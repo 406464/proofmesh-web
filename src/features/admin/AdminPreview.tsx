@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
 import { apiBase } from '@/api/config';
 import { useConfirm, useToast, type ConfirmOptions } from '@/components/ui';
@@ -46,13 +46,13 @@ export function useAdminConfirm(scope: string) {
     generation.current = revision;
     return () => { generation.current = null; };
   }, [revision]);
-  const isCurrent = () => revision === generation.current;
-  const review = async (options: ConfirmOptions) => {
+  const isCurrent = useCallback(() => revision === generation.current, [revision]);
+  const review = useCallback(async (options: ConfirmOptions) => {
     if (!await confirm({ tone: 'danger', ...options })) return false;
     if (isCurrent()) return true;
     toast.show('操作对象或内容已变更，本次未提交。请重新核对。', { tone: 'error' });
     return false;
-  };
+  }, [confirm, isCurrent, toast]);
   return { review, isCurrent };
 }
 

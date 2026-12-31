@@ -1,11 +1,13 @@
 /* Public project reads share the member views. The embedded editors
  * independently gate every write on the current role and fresh detail. */
+
+import { memo, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { Badge, type BadgeTone } from '@/components/ui';
 import { formatClock } from '@/core/format';
 import { useQuery } from '@/core/hooks';
-import { useSession } from '@/core/session';
+import { useSessionAccess } from '@/core/session';
 import {
   readDeliveryDetail,
   readDeliveryList,
@@ -156,7 +158,7 @@ function ListError({
   );
 }
 
-function WorkRow({ projectId, work }: { projectId: string; work: WorkSummary }) {
+const WorkRow = memo(function WorkRow({ projectId, work }: { projectId: string; work: WorkSummary }) {
   const state = useResearchOrigin();
   return (
     <li>
@@ -188,9 +190,9 @@ function WorkRow({ projectId, work }: { projectId: string; work: WorkSummary }) 
       </p>
     </li>
   );
-}
+});
 
-function DeliveryRow({ projectId, item }: { projectId: string; item: DeliverySummary }) {
+const DeliveryRow = memo(function DeliveryRow({ projectId, item }: { projectId: string; item: DeliverySummary }) {
   const state = useResearchOrigin();
   return (
     <li>
@@ -214,16 +216,17 @@ function DeliveryRow({ projectId, item }: { projectId: string; item: DeliverySum
       </p>
     </li>
   );
-}
+});
 
 function WorkBrowser({ projectId, refreshToken = 0 }: { projectId: string; refreshToken?: number }) {
-  const session = useSession();
+  const { client, authEpoch } = useSessionAccess();
   const list = useResearchList('工单', projectId);
   const { history, setHistory } = list;
   const after = history.at(-1);
   const { data, error, loading, refresh } = useQuery({
-    key: JSON.stringify(['browser-work', projectId, after ?? null, session.authEpoch, refreshToken]),
-    fetcher: (signal) => readWorkList(session.client, signal, projectId, after),
+    clearOnAccessError: true,
+    key: JSON.stringify(['browser-work', projectId, after ?? null, authEpoch, refreshToken]),
+    fetcher: (signal) => readWorkList(client, signal, projectId, after),
   });
   const next = data?.next_after;
   const rows = data?.items.filter((work) => list.matches(work.title, work.work_id)) ?? [];
@@ -292,16 +295,27 @@ function VerificationGuide() {
 }
 
 function DeliveryBrowser({ projectId, refreshToken = 0 }: { projectId: string; refreshToken?: number }) {
-  const session = useSession();
+  const { client, authEpoch } = useSessionAccess();
   const list = useResearchList('交付', projectId);
   const { history, setHistory } = list;
   const after = history.at(-1);
   const { data, error, loading, refresh } = useQuery({
-    key: JSON.stringify(['browser-deliveries', projectId, after ?? null, session.authEpoch, refreshToken]),
-    fetcher: (signal) => readDeliveryList(session.client, signal, projectId, after),
+    clearOnAccessError: true,
+    key: JSON.stringify(['browser-deliveries', projectId, after ?? null, authEpoch, refreshToken]),
+    fetcher: (signal) => readDeliveryList(client, signal, projectId, after),
   });
+  const sortedDeliveries = useMemo(
+    () =>
+      data
+        ? data.items
+            .map((item, index) => ({ item, index }))
+            .sort((a, b) => Number(Boolean(b.item.is_current)) - Number(Boolean(a.item.is_current)) || a.index - b.index)
+            .map(({ item }) => item)
+        : [],
+    [data],
+  );
   const next = data?.next_after;
-  const rows = data?.items.filter((item) => list.matches(item.delivery_id, item.work_id, item.author_id)) ?? [];
+  const rows = sortedDeliveries.filter((item) => list.matches(item.delivery_id, item.work_id, item.author_id));
   const restart = after ? () => setHistory([]) : refresh;
   return (
     <section className="card member-queue" aria-label="交付列表" aria-busy={loading}>
@@ -323,12 +337,9 @@ function DeliveryBrowser({ projectId, refreshToken = 0 }: { projectId: string; r
         <p role="status">本页没有匹配的交付。</p>
       ) : (
         <ul {...list.listProps} tabIndex={0} aria-label="交付记录滚动列表">
-          {rows
-            .map((item, index) => ({ item, index }))
-            .sort((a, b) => Number(Boolean(b.item.is_current)) - Number(Boolean(a.item.is_current)) || a.index - b.index)
-            .map(({ item }) => (
-              <DeliveryRow key={item.delivery_id} projectId={projectId} item={item} />
-            ))}
+          {rows.map((item) => (
+            <DeliveryRow key={item.delivery_id} projectId={projectId} item={item} />
+          ))}
         </ul>
       )}
       {(after || next) && (
@@ -409,12 +420,17 @@ function DetailFailure({
 }
 
 export function WorkDetailView({ projectId, workId, stale = false }: { projectId: string; workId: string; stale?: boolean }) {
-  const session = useSession();
+  const session = useSessionAccess();
   const state = useResearchOrigin();
   const { data, error, loading, refresh } = useResearchDetail<WorkDetail>({
     key: JSON.stringify(['work-detail', projectId, workId, session.authEpoch]),
     fetcher: (signal) => readWorkDetail(session.client, signal, projectId, workId),
   }, 'work');
+  const specJson = useMemo(() => (data ? JSON.stringify(data.spec ?? null, null, 2) : ''), [data?.spec, Boolean(data)]);
+  const manifestJson = useMemo(
+    () => (data && data.manifest !== undefined ? JSON.stringify(data.manifest, null, 2) : null),
+    [data?.manifest, Boolean(data)],
+  );
   if (error && !data) {
     return <DetailFailure error={error} loading={loading} retry={refresh} what="工单" />;
   }
@@ -476,12 +492,12 @@ export function WorkDetailView({ projectId, workId, stale = false }: { projectId
       <WorkActionControls work={data} onUpdated={refresh} stale={stale || loading || Boolean(error)} />
       <details className="project-detail-section">
         <summary>查看工单规格原始 JSON</summary>
-        <pre className="project-json" style={{ marginTop: 8 }}>{JSON.stringify(data.spec ?? null, null, 2)}</pre>
+        <pre className="project-json" style={{ marginTop: 8 }}>{specJson}</pre>
       </details>
-      {data.manifest !== undefined ? (
+      {manifestJson !== null ? (
         <details className="project-detail-section">
           <summary>查看锁定的研究台清单原始 JSON</summary>
-          <pre className="project-json" style={{ marginTop: 8 }}>{JSON.stringify(data.manifest, null, 2)}</pre>
+          <pre className="project-json" style={{ marginTop: 8 }}>{manifestJson}</pre>
         </details>
       ) : null}
       <details className="project-detail-section" data-empty={data.events.length === 0 ? 'true' : undefined}>
@@ -527,7 +543,7 @@ function StaleDetail(props: Parameters<typeof DetailFailure>[0]) {
 }
 
 export function DeliveryDetailView({ projectId, deliveryId, stale = false }: { projectId: string; deliveryId: string; stale?: boolean }) {
-  const session = useSession();
+  const session = useSessionAccess();
   const state = useResearchOrigin();
   const { data, error, loading, refresh } = useResearchDetail<DeliveryDetail>({
     key: JSON.stringify(['delivery-detail', projectId, deliveryId, session.authEpoch]),

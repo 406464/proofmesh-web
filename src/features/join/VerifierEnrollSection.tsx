@@ -38,8 +38,8 @@ export function VerifierEnrollSection({ canInstall, loading, dev, githubEnabled 
         <li className="step-item">
           <h3 className="step-title">授权与停用</h3>
           <p>
-            {canInstall && <>在<a href="#quick-start">向导</a>勾选 Verifier。仅旧版交互菜单需选择 4，并明确核对更新方式。</>}
-            {githubEnabled ? '完成 GitHub 设备授权后' : '按安装器提示完成凭据配置后'}，安装器会复用或申请 <code>draft_verifier</code> 凭据。
+            {canInstall && <>在<a href="#quick-start">向导</a>选择 Verifier。执行前请核对更新方式。</>}
+            {githubEnabled ? '完成 GitHub 设备授权后' : '按安装器提示完成凭据配置后'}，安装器会复用或申请个人 <code>draft_verifier</code> 凭据，自动启动参与者容器并等待 Lean 自检。无需手动复制或粘贴令牌。
             查看状态或停用时，使用安装结束时打印的本项目 Compose <code>ps</code> 或 <code>down</code> 命令。
           </p>
         </li>

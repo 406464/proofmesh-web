@@ -5,6 +5,7 @@
  * offers the one next step that actually applies to the caller's identity
  * (sign in, finish binding, or nothing further once bound). */
 
+import { memo } from 'react';
 import { Link } from 'react-router-dom';
 import { paths } from '@/api/endpoints';
 import { GithubMark } from '@/components/icons';
@@ -12,7 +13,7 @@ import { githubBindingState, useSession } from '@/core/session';
 import type { ProjectSummary } from './memberReads';
 import { canCreateProject, canPlanProject, canUseMemberControls } from './projectAccess';
 
-export function ProjectAccessNotice({ project }: { project?: ProjectSummary | null }) {
+export const ProjectAccessNotice = memo(function ProjectAccessNotice({ project }: { project?: ProjectSummary | null }) {
   const session = useSession();
   const binding = githubBindingState(session.bootstrap);
 
@@ -91,4 +92,4 @@ export function ProjectAccessNotice({ project }: { project?: ProjectSummary | nu
       </div>
     </section>
   );
-}
+});

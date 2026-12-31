@@ -113,6 +113,8 @@ journey('A02 · unresolved link stays inert until a deliberate selection', async
   assert.equal(writes.length, 1);
   const args = writes[0].body.params.arguments;
   assert.equal(args.node_id, 'child-3');
+  assert.equal(args.lease_epoch, 1);
+  assert.match(args.submission_id, /^[A-Za-z0-9._-]{1,96}$/);
   assert.deepEqual([args.proof_body, args.helpers, ...args.imports], draftText);
   await assertDraft(view);
 });
@@ -143,46 +145,80 @@ journey('A03 · node, tab, Back and task switch retain each draft field', async 
   assert.equal(writes.length, 0);
 }, { token: 'dev-admin' });
 
-journey('A04 · a nonzero adjustment needs no stop confirmation', async ({ page, go, writes }) => {
-  await go('/account');
-  const count = page.getByRole('spinbutton', { name: '并行 Prover 数量' });
-  await count.fill('1');
-  await count.press('Enter');
-  await page.getByText(/已将期望并行 Prover 数量调整为 1/).waitFor();
-  assert.equal(await page.getByRole('dialog').count(), 0);
-  assert.deepEqual(writes, [{ path: '/api/me/agents', body: { count: 1 } }]);
+journey('A03 · a temporary 404 retires remote data without losing local edits', async (s) => {
+  const { page, go, writes } = s;
+  let denied = false;
+  s.transform = ({ url, reply }) => {
+    if (url.searchParams.get('include_proofs') !== '0') return;
+    if (denied) Object.assign(reply, { status: 404, json: { error: 'unavailable' } });
+    else reply.json.module_name = 'privateMarker';
+  };
+  await go(task + '?tab=draft&node=child-1');
+  const view = panel(page, '草稿验证');
+  await fillDraft(view);
+  assert.match(await page.locator('body').innerText(), /privateMarker/);
+  denied = true;
+  await button(page, '刷新任务').click();
+  const local = panel(page, '本地未保存内容');
+  for (const text of draftText) assert.ok((await local.innerText()).includes(text));
+  assert.doesNotMatch(await page.locator('body').innerText(), /privateMarker/);
+  assert.equal(await button(page, '提交草稿验证').count(), 0);
+  await button(page, '← 返回目录').click();
+  await button(page.getByRole('dialog'), '留在任务').click();
+  denied = false;
+  await button(page, '重试').click();
+  await assertDraft(view);
+  assert.deepEqual(writes, []);
 });
 
-for (const path of ['input', 'stepper', 'Enter', 'stop all', 'lost reply']) {
-  journey('A04 · cancel and double-confirm zero via ' + path, async (s) => {
+journey('A04 · activity is readable without retired slot controls', async ({ page, go, writes }) => {
+  await go('/account');
+  const report = page.getByRole('region', { name: '租约与 Agent 活动' });
+  await report.getByText('child-3', { exact: true }).waitFor();
+  assert.equal(await report.getByRole('button', { name: '撤销授权' }).count(), 2);
+  assert.equal(await report.getByRole('spinbutton', { name: '并行 Prover 数量' }).count(), 0);
+  assert.equal(await button(report, '全部停止').count(), 0);
+  assert.deepEqual(writes, []);
+});
+
+for (const path of ['working', 'idle', 'Enter', 'offline', 'lost reply']) {
+  journey('A04 · cancel and double-confirm one Agent revocation via ' + path, async (s) => {
     const { go, page, writes } = s;
+    let target;
     let readBack = false;
     s.transform = ({ url, method, reply }) => {
-      if (url.pathname !== '/api/me/agents' || !writes.length) return;
-      if (method === 'POST' && path === 'lost reply') reply.drop = true;
-      if (method === 'GET' && reply.json.desired_count === 0) readBack = true;
+      if (url.pathname === '/api/me/agents/revoke' && method === 'POST' && path === 'lost reply') reply.drop = true;
+      if (url.pathname !== '/api/me/agents' || method !== 'GET') return;
+      const agent = reply.json.agents[path === 'idle' ? 1 : 0];
+      if (!writes.length) target = { agent_id: agent.agent_id, access_id: agent.access_id };
+      else if (agent.access_id == null) readBack = true;
+      if (path === 'offline') Object.assign(agent, { status: 'offline', node_id: null, solved_hour: 0 });
     };
     await go('/account');
-    const count = page.getByRole('spinbutton', { name: '并行 Prover 数量' });
-    assert.equal(await count.inputValue(), '2');
-    if (path === 'stepper') await button(page, '减少并行数量').dblclick();
-    else if (path !== 'stop all') await count.fill('0');
-    const submit = () => path === 'Enter' ? count.press('Enter')
-      : button(page, path === 'stop all' ? '全部停止' : '应用并行数').click();
+    const report = page.getByRole('region', { name: '租约与 Agent 活动' });
+    await report.getByRole('button', { name: '撤销授权' }).first().waitFor();
+    if (path === 'offline') await report.getByRole('checkbox', { name: /显示仍有授权的离线/ }).check();
+    const row = report.getByRole('row').filter({ hasText: target.agent_id });
+    const revoke = button(row, '撤销授权');
+    const submit = () => path === 'Enter' ? revoke.press('Enter') : revoke.click();
     await submit();
     const dialog = page.getByRole('dialog');
-    assert.match(await dialog.innerText(), /从 2 调整为 0/);
-    assert.match(await dialog.innerText(), /在线 2 个实例，活跃租约 1 个/);
+    assert.ok((await dialog.innerText()).includes(target.agent_id));
+    assert.ok(!(await dialog.innerText()).includes(target.access_id));
+    if (path === 'working') assert.match(await dialog.innerText(), /child-3/);
     await button(dialog, '取消').click();
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(writes.length, 0);
     await submit();
-    await button(dialog, '确认全部停止').dblclick();
-    await button(page, '全部停止').waitFor({ state: 'hidden' });
+    await button(dialog, '确认撤销').dblclick();
+    await row.getByRole('button', { name: /撤销/ }).waitFor({ state: 'hidden' });
     assert.ok(readBack, 'Expected a fresh activity report after the write');
-    assert.deepEqual(writes, [{ path: '/api/me/agents', body: { count: 0 } }]);
-    assert.equal(await count.inputValue(), '0');
-    if (path === 'lost reply') assert.equal(await page.getByText(/已停用全部并行/).count(), 0);
+    assert.deepEqual(writes, [{ path: '/api/me/agents/revoke', body: target }]);
+    assert.equal(await report.getByRole('button', { name: '撤销授权' }).count(), 1);
+    if (path === 'lost reply') {
+      assert.equal(await page.getByText(/已撤销 .* 的访问授权/).count(), 0);
+      await page.getByText(/撤销结果待确认/).waitFor();
+    }
   });
 }
 

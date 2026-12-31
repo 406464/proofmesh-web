@@ -24,6 +24,8 @@ export interface UseQueryOptions<T> {
   fetcher: (signal: AbortSignal) => Promise<T>;
   /** Polling cadence in ms (0/undefined disables). */
   interval?: number;
+  /** Drop the last payload when the Host denies access. */
+  clearDataOnUnauthorized?: boolean;
   enabled?: boolean;
   initialData?: T | null;
   /** An access failure must evict sensitive data even if a later retry times out. */
@@ -64,6 +66,7 @@ export function useQuery<T>({
   key,
   fetcher,
   interval,
+  clearDataOnUnauthorized = false,
   enabled = true,
   initialData = null,
   clearOnAccessError = false,
@@ -173,8 +176,10 @@ export function useQuery<T>({
             cooldown.current = { key: requestKey, until: retryBlockedUntil };
             schedulePostCooldownPoll();
           }
-          const revoked = clearOnAccessError && error instanceof ApiError &&
-            (error.status === 401 || error.status === 403 || error.status === 404);
+          const revoked = error instanceof ApiError && (
+            (clearOnAccessError && (error.unauthorized || error.status === 404)) ||
+            (clearDataOnUnauthorized && error.unauthorized)
+          );
           setState((prev) =>
             prev.key === requestKey
               ? {
@@ -221,7 +226,7 @@ export function useQuery<T>({
       document.removeEventListener('visibilitychange', onVisible);
     };
     // `key`/`enabled`/`interval` define the request lifecycle; `nonce` forces a reload.
-  }, [key, active, interval, nonce, clearOnAccessError]);
+  }, [key, active, interval, nonce, clearOnAccessError, clearDataOnUnauthorized]);
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 

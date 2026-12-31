@@ -1,12 +1,12 @@
 /* Site header: brand, page links, sign-in control and theme switch. */
 
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ApiError } from '@/api/client';
 import { projectApi } from '@/api/config';
 import { paths } from '@/api/endpoints';
 import { SITE } from '@/config/site';
-import { githubBindingState, useSession } from '@/core/session';
+import { githubBindingState, useSession, useSessionAccess } from '@/core/session';
 import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { GithubMark, ProofMeshMark } from './icons';
 import { GithubAvatar } from './GithubAvatar';
@@ -57,8 +57,11 @@ function moveNavFocus(event: KeyboardEvent<HTMLElement>) {
   links[next]?.focus();
 }
 
-export function SiteHeader({ noticeCount = 0, onPrefetchRoute }: SiteHeaderProps & { noticeCount?: number }) {
-  const { isAdmin, bootstrap } = useSession();
+export const SiteHeader = memo(function SiteHeader({
+  noticeCount = 0,
+  onPrefetchRoute,
+}: SiteHeaderProps & { noticeCount?: number }) {
+  const { isAdmin, bootstrap } = useSessionAccess();
   const showProjects = projectApi(bootstrap) !== 'disabled';
   const location = useLocation();
   const navRef = useSlidingIndicator<HTMLElement>(`${location.pathname}:${showProjects}:${isAdmin ? 1 : 0}`);
@@ -148,7 +151,7 @@ export function SiteHeader({ noticeCount = 0, onPrefetchRoute }: SiteHeaderProps
       </nav>
     </header>
   );
-}
+});
 
 /** These are non-modal disclosures. Leaving by pointer or Tab should keep
  *  focus at the new destination. Escape explicitly returns to the trigger. */

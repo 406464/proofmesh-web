@@ -1,9 +1,12 @@
 import { useId, useMemo, useRef, useState } from 'react';
+import { useCappedNodeFilter } from './nodeSelectFilter';
 
 interface NodeOption {
   value: string;
   label: string;
   disabled?: boolean;
+  priority?: number;
+  status?: string;
 }
 
 interface NodePickerProps {
@@ -27,20 +30,21 @@ export function NodePicker({
   const generatedId = useId();
   const selectId = id ?? generatedId;
   const select = useRef<HTMLSelectElement>(null);
-  const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
-  const query = search.trim();
   const current = useMemo(() => options.find((item) => item.value === value), [options, value]);
-  const large = options.length + (current ? 0 : 1) > NATIVE_LIMIT;
+  const { nodeFilter: search, setNodeFilter: setSearch, effectiveNeedle: needle, showFilterInput: large } =
+    useCappedNodeFilter(options.length + (current ? 0 : 1), NATIVE_LIMIT);
+  const query = search.trim();
   const { matches, exact, empty } = useMemo(() => {
-    const needle = query.toLowerCase();
     const exact = large && query ? options.find((item) => item.value === query) : undefined;
     const matches = large ? options.filter((item) =>
-      item.value && item !== exact && (!needle || item.value.toLowerCase().includes(needle)),
+      item.value && item !== exact && (!needle || item.value.toLowerCase().includes(needle) ||
+        item.label.toLowerCase().includes(needle) || item.status?.toLowerCase().includes(needle)),
     ) : [];
+    if (matches.length > PAGE_SIZE) matches.sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
     if (exact) matches.unshift(exact);
     return { matches, exact, empty: large ? options.find((item) => !item.value) : undefined };
-  }, [large, options, query]);
+  }, [large, options, query, needle]);
 
   const lastPage = Math.max(0, Math.ceil(matches.length / PAGE_SIZE) - 1);
   const index = Math.min(page, lastPage);
@@ -75,51 +79,56 @@ export function NodePicker({
       {visible.map(option)}
     </select>
   );
-  if (!large) return field;
 
   return (
     <div className="stack" data-gap="sm">
-      <input
-        className="input"
-        type="search"
-        placeholder="按节点 ID 搜索"
-        aria-label={`搜索${label}`}
-        aria-controls={selectId}
-        aria-describedby={`${selectId}-help ${selectId}-status`}
-        disabled={disabled}
-        value={search}
-        onChange={(event) => updateSearch(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (disabled || event.nativeEvent.isComposing) return;
-          if (event.key === 'Escape' && search) {
-            event.preventDefault();
-            event.stopPropagation();
-            updateSearch('');
-          } else if (event.key === 'Enter' || event.key === 'ArrowDown') {
-            event.preventDefault();
-            if (event.key === 'Enter' && exact && !exact.disabled && exact !== current) {
-              onChange(exact.value);
-            }
-            select.current?.focus();
-          }
-        }}
-      />
-      <span className="hint" id={`${selectId}-help`}>输入完整 ID 后按回车选择，或按 ↓ 转到列表。</span>
+      {large && (
+        <>
+          <input
+            className="input"
+            type="search"
+            placeholder="按节点 ID、状态或认领人搜索"
+            aria-label={`搜索${label}`}
+            aria-controls={selectId}
+            aria-describedby={`${selectId}-help ${selectId}-status`}
+            disabled={disabled}
+            value={search}
+            onChange={(event) => updateSearch(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (disabled || event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape' && search) {
+                event.preventDefault();
+                event.stopPropagation();
+                updateSearch('');
+              } else if (event.key === 'Enter' || event.key === 'ArrowDown') {
+                event.preventDefault();
+                if (event.key === 'Enter' && exact && !exact.disabled && exact !== current) {
+                  onChange(exact.value);
+                }
+                select.current?.focus();
+              }
+            }}
+          />
+          <span className="hint" id={`${selectId}-help`}>输入完整 ID 后按回车选择，或按 ↓ 转到列表。</span>
+        </>
+      )}
       {field}
-      <div className="cluster" role="group" aria-label={`${label}分页`}>
-        <span className="hint" id={`${selectId}-status`} role="status">
-          {matches.length ? `第 ${start + 1}–${start + visible.length} 项，共 ${matches.length} 项` : '没有匹配的节点'}
-          {exact?.disabled ? '，该 ID 暂不可选' : exact && exact === current ? '，已选中该 ID' : null}
-        </span>
-        {lastPage > 0 && (
-          <>
-            <button type="button" className="button button-small" aria-controls={selectId}
-              disabled={disabled || index === 0} onClick={() => setPage(index - 1)}>上一页</button>
-            <button type="button" className="button button-small" aria-controls={selectId}
-              disabled={disabled || index === lastPage} onClick={() => setPage(index + 1)}>下一页</button>
-          </>
-        )}
-      </div>
+      {large && (
+        <div className="cluster" role="group" aria-label={`${label}分页`}>
+          <span className="hint" id={`${selectId}-status`} role="status">
+            {matches.length ? `第 ${start + 1}–${start + visible.length} 项，共 ${matches.length} 项` : '没有匹配的节点'}
+            {exact?.disabled ? '，该 ID 暂不可选' : exact && exact === current ? '，已选中该 ID' : null}
+          </span>
+          {lastPage > 0 && (
+            <>
+              <button type="button" className="button button-small" aria-controls={selectId}
+                disabled={disabled || index === 0} onClick={() => setPage(index - 1)}>上一页</button>
+              <button type="button" className="button button-small" aria-controls={selectId}
+                disabled={disabled || index === lastPage} onClick={() => setPage(index + 1)}>下一页</button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

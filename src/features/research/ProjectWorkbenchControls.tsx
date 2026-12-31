@@ -9,7 +9,7 @@
  * Write panels are only rendered for bound non-verifier members; anonymous and
  * unbound visitors stay strictly read-only. */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
@@ -19,7 +19,7 @@ import { apiBase } from '@/api/config';
 import { safeInstallerOrigin } from '@/core/base';
 import { formatClock } from '@/core/format';
 import { useQuery } from '@/core/hooks';
-import { useSession } from '@/core/session';
+import { useSession, useSessionAccess } from '@/core/session';
 import { canCreateProject, canPlanProject, canReviewDelivery, canUseMemberControls, validProjectResourceId } from './projectAccess';
 import { useResearchDraft } from './researchDrafts';
 import { useResearchOrigin } from './researchLists';
@@ -48,6 +48,7 @@ import { evidenceLabel, researchKindLabel, verificationLabel } from './verificat
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const MAX_CONTENT_BYTES = 65_536;
+const UTF8_ENCODER = new TextEncoder();
 const DEFAULT_SPEC = JSON.stringify({ max_n: 1006, split: 'explore', timeout_secs: 10 }, null, 2);
 
 // Host scopes request_id to (project_id, work_id, author_id). Keep existing
@@ -559,24 +560,27 @@ export function WorkActionControls({
   const handleContentChange = (next: string) => {
     const changes: Partial<typeof initial> = { content: next };
     let extracted = false;
-    try {
-      const parsed = parity ? JSON.parse(next) as Record<string, unknown> : null;
-      if (parsed && typeof parsed === 'object' && typeof parsed.config_sha256 === 'string' && SHA256_RE.test(parsed.config_sha256)) {
-        changes.configSha = parsed.config_sha256;
-        changes.inputFingerprint = `sha256:${parsed.config_sha256}`;
-        extracted = true;
-        changes.autoConfig = true;
-        changes.autoFingerprint = true;
-        if (typeof parsed.proof_status === 'string' && parsed.proof_status.trim()) {
-          changes.evidenceLevel = parsed.proof_status.trim();
-          changes.autoEvidence = true;
-        } else if (draft.value.autoEvidence) {
-          changes.evidenceLevel = initial.evidenceLevel;
-          changes.autoEvidence = false;
+    const trimmed = next.trimStart();
+    if (parity && trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && typeof parsed.config_sha256 === 'string' && SHA256_RE.test(parsed.config_sha256)) {
+          changes.configSha = parsed.config_sha256;
+          changes.inputFingerprint = `sha256:${parsed.config_sha256}`;
+          extracted = true;
+          changes.autoConfig = true;
+          changes.autoFingerprint = true;
+          if (typeof parsed.proof_status === 'string' && parsed.proof_status.trim()) {
+            changes.evidenceLevel = parsed.proof_status.trim();
+            changes.autoEvidence = true;
+          } else if (draft.value.autoEvidence) {
+            changes.evidenceLevel = initial.evidenceLevel;
+            changes.autoEvidence = false;
+          }
         }
+      } catch {
+        /* Allow arbitrary UTF-8 report text or partial JSON while typing. */
       }
-    } catch {
-      /* Allow arbitrary UTF-8 report text or partial JSON while typing. */
     }
     if (!extracted) {
       if (draft.value.autoConfig) changes.configSha = '';
@@ -603,7 +607,7 @@ export function WorkActionControls({
       setSubmitError('config_sha256 必须是 64 位小写十六进制 SHA-256 摘要。');
       return;
     }
-    if (!cleanFp || new TextEncoder().encode(cleanFp).length > 256) {
+    if (!cleanFp || UTF8_ENCODER.encode(cleanFp).length > 256) {
       setSubmitError('请填写 256 字节以内的输入指纹。');
       return;
     }
@@ -615,7 +619,7 @@ export function WorkActionControls({
       setSubmitError('请填写报告正文。');
       return;
     }
-    if (new TextEncoder().encode(finalContent).length > MAX_CONTENT_BYTES) {
+    if (UTF8_ENCODER.encode(finalContent).length > MAX_CONTENT_BYTES) {
       setSubmitError('交付正文超过 64 KiB 上限，请按研究台要求精简。');
       return;
     }
@@ -864,7 +868,7 @@ export function DeliveryReviewControls({
       setError('退修时请填写具体原因。');
       return;
     }
-    if (new TextEncoder().encode(note.trim()).length > 4096) {
+    if (UTF8_ENCODER.encode(note.trim()).length > 4096) {
       setError('复核说明不能超过 4096 字节，请精简后重试。');
       return;
     }
@@ -976,17 +980,20 @@ export function DeliveryReviewControls({
 
 /* --------------------- Project Knowledge Panel -------------------------- */
 
-function KnowledgeRow({
+const KnowledgeRow = memo(function KnowledgeRow({
   projectId,
   item,
+  identityScope,
 }: {
   projectId: string;
   item: KnowledgeSummary;
+  identityScope: string;
 }) {
-  const session = useSession();
+  const session = useSessionAccess();
   const [expanded, setExpanded] = useState(false);
   const detailQuery = useQuery<KnowledgeDetail>({
-    key: expanded ? JSON.stringify(['knowledge-detail', projectId, item.entry_id, session.authEpoch]) : null,
+    clearDataOnUnauthorized: true,
+    key: expanded ? JSON.stringify(['knowledge-detail', projectId, item.entry_id, identityScope]) : null,
     enabled: expanded,
     fetcher: (signal) => readKnowledgeDetail(session.client, signal, projectId, item.entry_id),
   });
@@ -1027,15 +1034,75 @@ function KnowledgeRow({
       </p>
     </li>
   );
-}
+});
 
 export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId: string; stale?: boolean }) {
-  const session = useSession();
+  const session = useSessionAccess();
+  const identityRef = useRef<{
+    authEpoch: number;
+    connected: boolean;
+    memberId: string | null;
+    hydrated: boolean;
+    gen: number;
+  }>({
+    authEpoch: session.authEpoch,
+    connected: session.connected,
+    memberId: session.memberId,
+    hydrated: !session.connected || session.memberId !== null,
+    gen: 0,
+  });
+  if (identityRef.current.authEpoch !== session.authEpoch) {
+    identityRef.current = {
+      authEpoch: session.authEpoch,
+      connected: session.connected,
+      memberId: session.memberId,
+      hydrated: !session.connected || session.memberId !== null,
+      gen: 0,
+    };
+  } else if (
+    identityRef.current.connected !== session.connected
+    || identityRef.current.memberId !== session.memberId
+  ) {
+    if (
+      !identityRef.current.hydrated
+      && identityRef.current.connected
+      && session.connected
+      && identityRef.current.memberId === null
+      && session.memberId !== null
+    ) {
+      identityRef.current = {
+        authEpoch: session.authEpoch,
+        connected: session.connected,
+        memberId: session.memberId,
+        hydrated: true,
+        gen: identityRef.current.gen,
+      };
+    } else {
+      identityRef.current = {
+        authEpoch: session.authEpoch,
+        connected: session.connected,
+        memberId: session.memberId,
+        hydrated: !session.connected || session.memberId !== null,
+        gen: identityRef.current.gen + 1,
+      };
+    }
+  }
+  const identityScope = `${projectId}:${session.authEpoch}:${identityRef.current.gen}`;
   const [searchInput, setSearchInput] = useState('');
   const [q, setQ] = useState('');
-  const [cursors, setCursors] = useState<string[]>([]);
+  const [cursorState, setCursorState] = useState<{ scope: string; list: string[] }>({
+    scope: identityScope,
+    list: [],
+  });
+  const cursors = cursorState.scope === identityScope ? cursorState.list : [];
   const after = cursors.at(-1);
-  const [lookup, setLookup] = useState('');
+  const [lookupState, setLookupState] = useState<{ scope: string; id: string }>({
+    scope: identityScope,
+    id: '',
+  });
+  const lookup = lookupState.scope === identityScope ? lookupState.id : '';
+  const setCursors = (list: string[]) => setCursorState({ scope: identityScope, list });
+  const setLookup = (id: string) => setLookupState({ scope: identityScope, id });
   const searchRef = useRef<HTMLFormElement>(null);
   const draft = useResearchDraft('知识', projectId, {
     entryId: '', kind: 'barrier_note', title: '', tagsText: 'parity-725', content: '',
@@ -1044,16 +1111,23 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
   const { entryId, kind, title, tagsText, content } = draft.value;
   const saving = draft.pending;
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [savedId, setSavedId] = useState<string | null>(null);
+  const [savedState, setSavedState] = useState<{ scope: string; id: string | null }>({
+    scope: identityScope,
+    id: null,
+  });
+  const savedId = savedState.scope === identityScope ? savedState.id : null;
+  const setSavedId = (id: string | null) => setSavedState({ scope: identityScope, id });
 
   const query = useQuery({
-    key: JSON.stringify(['project-knowledge', projectId, q, after, session.authEpoch]),
+    clearDataOnUnauthorized: true,
+    key: JSON.stringify(['project-knowledge', identityScope, q, after]),
     fetcher: (signal) => readKnowledgeList(session.client, signal, projectId, { q: q || undefined, limit: 20, after }),
   });
 
   const next = query.data?.next_after;
   const detail = useQuery({
-    key: lookup ? JSON.stringify(['knowledge-by-id', projectId, lookup, session.authEpoch]) : null,
+    clearDataOnUnauthorized: true,
+    key: lookup ? JSON.stringify(['knowledge-by-id', identityScope, lookup]) : null,
     fetcher: (signal) => readKnowledgeDetail(session.client, signal, projectId, lookup),
   });
 
@@ -1274,7 +1348,7 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
       ) : (
         <ul>
           {query.data.items.map((item) => (
-            <KnowledgeRow key={item.entry_id} projectId={projectId} item={item} />
+            <KnowledgeRow key={item.entry_id} projectId={projectId} item={item} identityScope={identityScope} />
           ))}
         </ul>
       )}
@@ -1293,9 +1367,11 @@ export function ProjectKnowledgePanel({ projectId, stale = false }: { projectId:
 
 /* --------------------- Parity-Lab Runner Quickstart --------------------- */
 
-export function ParityLabCliGuide({ projectId }: { projectId: string }) {
-  const origin = safeInstallerOrigin(apiBase() || (typeof window !== 'undefined' ? window.location.origin : null));
-  const snippet = origin ? buildParityLabCliSnippet(origin, projectId) : null;
+export const ParityLabCliGuide = memo(function ParityLabCliGuide({ projectId }: { projectId: string }) {
+  const snippet = useMemo(() => {
+    const origin = safeInstallerOrigin(apiBase() || (typeof window !== 'undefined' ? window.location.origin : null));
+    return origin ? buildParityLabCliSnippet(origin, projectId) : null;
+  }, [projectId]);
   return (
     <section className="card" aria-label="725 算力机接入速查">
       <details>
@@ -1318,4 +1394,4 @@ export function ParityLabCliGuide({ projectId }: { projectId: string }) {
       </details>
     </section>
   );
-}
+});

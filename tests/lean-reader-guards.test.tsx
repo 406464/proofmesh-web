@@ -146,6 +146,18 @@ describe('merged proof snapshot', () => {
     expectNoProof();
   });
 
+  it('retires inline merged evidence when the same mounted reader changes identity', async () => {
+    const get = vi.spyOn(reads, 'task').mockRejectedValue(unavailable(403));
+    const { rerender } = render(view(full));
+    expect(screen.getByText('localProof')).toBeVisible();
+    expect(get).not.toHaveBeenCalled();
+    session.memberId = 'second';
+    rerender(view(full));
+    expectNoProof();
+    expect(await screen.findByText('当前身份无权查看完整合并源码')).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
   it('permits an explicitly returned unversioned preview on older Hosts', async () => {
     vi.spyOn(reads, 'task').mockResolvedValue({ ...full, status: 'ACTIVE', merge_version: undefined });
     render(view({ ...task, merge_version: null }));
@@ -185,6 +197,9 @@ describe('long Lean reader', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog.querySelector('pre')).toBe(original);
     expect(document.querySelectorAll('pre')).toHaveLength(1);
+    expect(document.querySelectorAll('.lean-line')).toHaveLength(600);
+    fireEvent.click(within(dialog).getByRole('button', { name: '显示全部' }));
+    expect(dialog.querySelector('pre')).toBe(original);
     expect(document.querySelectorAll('.lean-line')).toHaveLength(3000);
     expect(document.querySelectorAll('*').length).toBeLessThan(10_000);
     expect(dialog.querySelector('.lean-kw')).toBeNull();

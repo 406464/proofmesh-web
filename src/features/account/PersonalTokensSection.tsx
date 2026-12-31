@@ -5,8 +5,8 @@
  * are never persisted to browser storage or table rows.
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ApiError, errorMessage } from '@/api/client';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ApiError, errorMessage, type ApiClient } from '@/api/client';
 import { hasPersonalTokensCapability } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
 import type { CreateMemberPatBody, CreatedMemberPat, MemberPatRecord } from '@/api/types';
@@ -97,17 +97,14 @@ export function PersonalTokensSection({
   const patEnabled = hasPersonalTokensCapability(bootstrap);
   const confirm = useConfirm();
   const toast = useToast();
-  const labelInputId = useId();
-  const expirySelectId = useId();
   const sectionRef = useRef<HTMLElement | null>(null);
 
-  const normalizedRoles = useMemo(() => uniqueSortedRoles(availableRoles), [availableRoles]);
-  const rolesSignature = normalizedRoles.join(',');
+  const rolesSignature = useMemo(() => uniqueSortedRoles(availableRoles).join(','), [availableRoles]);
+  const normalizedRoles = useMemo(
+    () => (rolesSignature ? rolesSignature.split(',') : []),
+    [rolesSignature],
+  );
 
-  const [label, setLabel] = useState('');
-  const [expiresHours, setExpiresHours] = useState('');
-  const [selectedRoles, setSelectedRoles] = useState<string[]>(normalizedRoles);
-  const [formError, setFormError] = useState('');
   const [creating, setCreating] = useState(false);
   const [createdPat, setCreatedPat] = useState<CreatedMemberPat | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -118,6 +115,7 @@ export function PersonalTokensSection({
   const tokensQuery = useQuery<MemberPatRecord[]>({
     key: patEnabled ? `account-pats:${identityKey}` : null,
     enabled: patEnabled,
+    clearOnAccessError: true,
     fetcher: (signal) => reads.meTokens(client, signal),
   });
 
@@ -126,11 +124,6 @@ export function PersonalTokensSection({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, [identityKey]);
-
-  /* Keep role checkboxes aligned with the caller's latest granted roles. */
-  useEffect(() => {
-    setSelectedRoles(normalizedRoles);
-  }, [rolesSignature]);
 
   useEffect(() => {
     if (!autoFocusSection || !sectionRef.current) return;
@@ -152,68 +145,20 @@ export function PersonalTokensSection({
   const listAvailable = tokensQuery.data !== null && !tokensQuery.error;
   const canMint = listAvailable && !usingPat && !mintForbidden && normalizedRoles.length > 0;
 
-  const toggleRole = (role: string) => {
-    setFormError('');
-    setSelectedRoles((current) =>
-      current.includes(role) ? current.filter((item) => item !== role) : [...current, role].sort(),
-    );
-  };
-
-  const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (writing.current || !canMint || activeCount >= MAX_ACTIVE_PATS) return;
-    if (createdPat) {
-      setFormError('请先确认已保存当前令牌明文，再签发下一枚令牌。');
-      return;
-    }
-    const trimmedLabel = label.trim();
-    if (utf8ByteLength(trimmedLabel) > MAX_LABEL_BYTES) {
-      setFormError(`备注长度不能超过 ${MAX_LABEL_BYTES} 字节。`);
-      return;
-    }
-    if (normalizedRoles.length > 1 && selectedRoles.length === 0) {
-      setFormError('请至少保留一个令牌角色。');
-      return;
-    }
-
-    const body: CreateMemberPatBody = { label: trimmedLabel };
-    if (normalizedRoles.length > 1 && selectedRoles.length < normalizedRoles.length) {
-      body.roles = selectedRoles;
-    }
-    if (expiresHours !== '') {
-      const parsedHours = Number(expiresHours);
-      if (!Number.isFinite(parsedHours) || parsedHours < 0.01 || parsedHours > 8760) {
-        setFormError('有效期参数无效，请重新选择。');
-        return;
-      }
-      body.expires_hours = parsedHours;
-    }
-
-    writing.current = true;
-    setCreating(true);
-    setFormError('');
-    try {
-      const created = await commands.createMemberPat(client, body);
+  const handlePatCreated = useCallback(
+    (created: CreatedMemberPat) => {
       if (!mounted.current) return;
       setCreatedPat(created);
-      setLabel('');
-      setExpiresHours('');
-      setSelectedRoles(normalizedRoles);
       const { token: _secret, notice: _notice, ...record } = created;
-      tokensQuery.mutate([record, ...tokens.filter((item) => item.token_id !== record.token_id)]);
+      tokensQuery.mutate((prev) => [
+        record,
+        ...(prev ?? []).filter((item) => item.token_id !== record.token_id),
+      ]);
       tokensQuery.refresh();
       toast.show(`已签发个人访问令牌 ${record.token_hint}，请立即复制保存明文`, { tone: 'success' });
-    } catch (error) {
-      if (!mounted.current) return;
-      if (error instanceof ApiError && error.status === 403) setMintForbidden(true);
-      const message = sanitizeSecretError(sanitizeSecretError(errorMessage(error), trimmedLabel), token);
-      setFormError(message);
-      toast.show(message, { tone: 'error' });
-    } finally {
-      writing.current = false;
-      setCreating(false);
-    }
-  };
+    },
+    [tokensQuery.mutate, tokensQuery.refresh, toast],
+  );
 
   const handleRevoke = useCallback(
     async (pat: MemberPatRecord) => {
@@ -429,91 +374,19 @@ export function PersonalTokensSection({
             <p className="account-access-note">Host 拒绝了签发请求。请核对当前凭据的签发权限。</p>
           ) : null}
           {canMint ? (
-            <form className="account-pat-form" onSubmit={(event) => void handleCreate(event)}>
-              <div className="account-pat-form-grid">
-                <div className="field">
-                  <label className="field-label" htmlFor={labelInputId}>
-                    令牌备注（可选）
-                  </label>
-                  <input
-                    id={labelInputId}
-                    type="text"
-                    className="input"
-                    value={label}
-                    maxLength={MAX_LABEL_BYTES}
-                    placeholder="例如：本机 CLI / 725 算力机 / Lean4 研究台"
-                    autoComplete="off"
-                    disabled={creating}
-                    onChange={(event) => {
-                      setLabel(event.target.value);
-                      if (formError) setFormError('');
-                    }}
-                  />
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor={expirySelectId}>
-                    有效期
-                  </label>
-                  <select
-                    id={expirySelectId}
-                    className="input"
-                    value={expiresHours}
-                    disabled={creating}
-                    onChange={(event) => setExpiresHours(event.target.value)}
-                  >
-                    {EXPIRY_OPTIONS.map((option) => (
-                      <option key={option.value || 'never'} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {normalizedRoles.length > 1 ? (
-                <fieldset className="account-role-fieldset">
-                  <legend>授予角色 · 建议只勾选本次接入需要的权限</legend>
-                  <div className="account-role-options">
-                    {normalizedRoles.map((role) => {
-                      const checked = selectedRoles.includes(role);
-                      return (
-                        <label key={role} className="account-role-option" data-checked={checked}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={creating}
-                            onChange={() => toggleRole(role)}
-                          />
-                          <span>{role}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </fieldset>
-              ) : null}
-
-              {formError ? (
-                <p className="field-error" role="alert">
-                  {formError}
-                </p>
-              ) : null}
-
-              <div className="account-pat-form-actions">
-                <button
-                  type="submit"
-                  className="button button-primary"
-                  disabled={creating || createdPat !== null || revokingId !== null || activeCount >= MAX_ACTIVE_PATS}
-                >
-                  {creating ? '签发中…' : '签发个人令牌'}
-                </button>
-                <span className="hint">
-                  {activeCount >= MAX_ACTIVE_PATS
-                    ? '已达有效令牌上限。'
-                    : `已选 ${selectedRoles.length} 项权限 · ${EXPIRY_OPTIONS.find((item) => item.value === expiresHours)?.label}`}
-                </span>
-              </div>
-            </form>
+            <PatIssuanceForm
+              key={identityKey}
+              client={client}
+              normalizedRoles={normalizedRoles}
+              hasPendingSecret={createdPat !== null}
+              onCreated={handlePatCreated}
+              onForbidden={() => setMintForbidden(true)}
+              blocked={revokingId !== null}
+              activeCount={activeCount}
+              creating={creating}
+              setCreating={setCreating}
+              writing={writing}
+            />
           ) : null}
 
           {createdPat ? (
@@ -559,19 +432,216 @@ export function PersonalTokensSection({
               </button>
             </div>
           ) : (
-            <DataTable
+            <PersonalTokensTable
               rows={orderedTokens}
               columns={columns}
-              rowKey={(row) => row.token_id}
-              label="个人访问令牌列表"
               loading={tokensQuery.loading && !tokensQuery.data}
-              pageSize={10}
-              maxHeight="360px"
-              empty={canMint ? '暂无个人访问令牌。可在上方签发令牌供客户端或脚本接入。' : '暂无个人访问令牌。'}
             />
           )}
         </>
       )}
     </section>
+  );
+}
+
+const PersonalTokensTable = memo(function PersonalTokensTable({
+  rows,
+  columns,
+  loading,
+}: {
+  rows: MemberPatRecord[];
+  columns: Array<DataColumn<MemberPatRecord>>;
+  loading: boolean;
+}) {
+  return (
+    <DataTable
+      rows={rows}
+      columns={columns}
+      rowKey={(row) => row.token_id}
+      label="个人访问令牌列表"
+      loading={loading}
+      pageSize={10}
+      maxHeight="360px"
+      empty="暂无个人访问令牌。"
+    />
+  );
+});
+
+function PatIssuanceForm({
+  client,
+  normalizedRoles,
+  hasPendingSecret, onForbidden, blocked, activeCount, writing, creating, setCreating,
+  onCreated,
+}: {
+  client: ApiClient;
+  normalizedRoles: string[];
+  hasPendingSecret: boolean;
+  onForbidden: () => void;
+  blocked: boolean;
+  activeCount: number;
+  writing: { current: boolean };
+  creating: boolean;
+  setCreating: (value: boolean) => void;
+  onCreated: (created: CreatedMemberPat) => void;
+}) {
+  const { token } = useSession();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const toast = useToast();
+  const labelInputId = useId();
+  const expirySelectId = useId();
+  const [label, setLabel] = useState('');
+  const [expiresHours, setExpiresHours] = useState('');
+  const [selectedRoles, setSelectedRoles] = useState<string[]>(normalizedRoles);
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    setSelectedRoles(normalizedRoles);
+  }, [normalizedRoles]);
+
+  const toggleRole = (role: string) => {
+    setFormError('');
+    setSelectedRoles((current) =>
+      current.includes(role) ? current.filter((item) => item !== role) : [...current, role].sort(),
+    );
+  };
+
+  const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (writing.current || blocked || activeCount >= MAX_ACTIVE_PATS) return;
+    if (hasPendingSecret) {
+      setFormError('请先确认已保存当前令牌明文，再签发下一枚令牌。');
+      return;
+    }
+    const trimmedLabel = label.trim();
+    if (utf8ByteLength(trimmedLabel) > MAX_LABEL_BYTES) {
+      setFormError(`备注长度不能超过 ${MAX_LABEL_BYTES} 字节。`);
+      return;
+    }
+    if (normalizedRoles.length > 1 && selectedRoles.length === 0) {
+      setFormError('请至少保留一个令牌角色。');
+      return;
+    }
+
+    const body: CreateMemberPatBody = { label: trimmedLabel };
+    if (normalizedRoles.length > 1 && selectedRoles.length < normalizedRoles.length) {
+      body.roles = selectedRoles;
+    }
+    if (expiresHours !== '') {
+      const parsedHours = Number(expiresHours);
+      if (!Number.isFinite(parsedHours) || parsedHours < 0.01 || parsedHours > 8760) {
+        setFormError('有效期参数无效，请重新选择。');
+        return;
+      }
+      body.expires_hours = parsedHours;
+    }
+
+    writing.current = true;
+    setCreating(true);
+    setFormError('');
+    try {
+      const created = await commands.createMemberPat(client, body);
+      if (!mounted.current) return;
+      setLabel('');
+      setExpiresHours('');
+      setSelectedRoles(normalizedRoles);
+      onCreated(created);
+    } catch (error) {
+      if (!mounted.current) return;
+      if (error instanceof ApiError && error.status === 403) onForbidden();
+      const message = sanitizeSecretError(sanitizeSecretError(errorMessage(error), trimmedLabel), token);
+      setFormError(message);
+      toast.show(message, { tone: 'error' });
+    } finally {
+      writing.current = false;
+      setCreating(false);
+    }
+  };
+
+  return (
+    <form className="account-pat-form" onSubmit={(event) => void handleCreate(event)}>
+      <div className="account-pat-form-grid">
+        <div className="field">
+          <label className="field-label" htmlFor={labelInputId}>
+            令牌备注（可选）
+          </label>
+          <input
+            id={labelInputId}
+            type="text"
+            className="input"
+            value={label}
+            maxLength={MAX_LABEL_BYTES}
+            placeholder="例如：本机 CLI / 725 算力机 / Lean4 研究台"
+            autoComplete="off"
+            disabled={creating}
+            onChange={(event) => {
+              setLabel(event.target.value);
+              if (formError) setFormError('');
+            }}
+          />
+        </div>
+
+        <div className="field">
+          <label className="field-label" htmlFor={expirySelectId}>
+            有效期
+          </label>
+          <select
+            id={expirySelectId}
+            className="input"
+            value={expiresHours}
+            disabled={creating}
+            onChange={(event) => setExpiresHours(event.target.value)}
+          >
+            {EXPIRY_OPTIONS.map((option) => (
+              <option key={option.value || 'never'} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {normalizedRoles.length > 1 ? (
+        <fieldset className="account-role-fieldset">
+          <legend>授予角色（仅限当前账号已拥有角色的范围内）</legend>
+          <div className="account-role-options">
+            {normalizedRoles.map((role) => {
+              const checked = selectedRoles.includes(role);
+              return (
+                <label key={role} className="account-role-option" data-checked={checked}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={creating}
+                    onChange={() => toggleRole(role)}
+                  />
+                  <span>{role}</span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      ) : null}
+
+      {formError ? (
+        <p className="field-error" role="alert">
+          {formError}
+        </p>
+      ) : null}
+
+      <div className="account-pat-form-actions">
+        <button type="submit" className="button button-primary" disabled={creating || hasPendingSecret || blocked || activeCount >= MAX_ACTIVE_PATS}>
+          {creating ? '签发中…' : '签发个人令牌'}
+        </button>
+        <span className="hint">
+          {activeCount >= MAX_ACTIVE_PATS
+            ? '已达有效令牌上限。'
+            : `已选 ${selectedRoles.length} 项权限 · ${EXPIRY_OPTIONS.find((item) => item.value === expiresHours)?.label}`}
+        </span>
+      </div>
+    </form>
   );
 }

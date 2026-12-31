@@ -6,14 +6,23 @@
  * (`rust/crates/pm-router` v4.2+); payload shapes live in ./types and ./live.
  */
 
+import type { RequestOptions } from './client';
 import { apiBase } from './config';
 import type { LiveSnapshot } from './live';
-import type { EditorIndex, TaskChoice, TreeOverview, TreePage, TreePath, TreeScope } from './taskTree';
+import type { EditorIndex, TreeOverview, TreePage, TreePath, TreeScope } from './taskTree';
 import type {
   AdminNodeDetail,
+  AdminFeedbackPage,
+  FeedbackQuery,
+  FeedbackResolution,
+  FeedbackSubmission,
+  FeedbackTicket,
+  PlannerAudit,
+  PlannerStatus,
   AdminOverview,
   AdminSettingsResponse,
   AgentNoticesResponse,
+  AccountPointsDetails,
   AgentsActivityReport,
   AgentsReport,
   BindProjectBenchBody,
@@ -41,6 +50,7 @@ import type {
   GithubSession,
   GoldbachCatalogue,
   GoldbachGap,
+  HistoricalMemberResponse,
   GoldbachPlan,
   HostHealth,
   HostRuntime,
@@ -50,6 +60,9 @@ import type {
   McpCallResponse,
   MemberPatRecord,
   ModelCatalog,
+  AdminModelTiersResponse,
+  AdminModelTier,
+  AdminModelTierBody,
   NodeAction,
   NodeActionBodies,
   NodeActionResults,
@@ -60,14 +73,16 @@ import type {
   ReviewProjectDeliveryBody,
   ReviewProjectDeliveryResult,
   RevokeAgentBody,
-  SetAgentsBody,
   SiteNoticesResponse,
   SubmitProjectDeliveryBody,
   SubmitProjectDeliveryResult,
   TaskCredits,
+  TaskCatalogPage,
+  TaskCatalogQuery,
   NodeDetail,
   TaskDetail,
   TaskListItem,
+  TaskSwitcherChoice,
   TaskNotesResponse,
   TaskPolicyBody,
   TaskPolicyResult,
@@ -112,7 +127,8 @@ export const paths = {
     }),
   siteNotices: () => '/api/site-notices',
   agentNotices: () => '/api/notices',
-  leaderboard: () => '/api/leaderboard',
+  leaderboard: (scope?: 'season' | 'historical', member?: string) =>
+    withQuery('/api/leaderboard', { scope, member: member?.trim() || undefined }),
   modelTiers: (modelId?: string) => withQuery('/api/models/tiers', { model_id: modelId?.trim() }),
   verifiers: () => '/api/verifiers',
   dispatchQueue: (params: { model_id?: string; ready_only?: boolean } = {}) =>
@@ -134,7 +150,15 @@ export const paths = {
     }),
   githubAccount: () => '/auth/github/account',
   githubLogout: () => '/auth/github/logout',
+  mePoints: () => '/api/me/points',
   meAgents: () => '/api/me/agents',
+  plannerStatus: () => '/api/me/planner/status',
+  applyPlanner: () => '/api/me/planner/apply',
+  myFeedback: () => '/api/me/feedback',
+  adminFeedback: (params: FeedbackQuery) => withQuery('/api/admin/feedback', { ...params }),
+  resolveFeedback: (ticketId: string) => `/api/admin/feedback/${enc(ticketId)}/resolve`,
+  auditPlanner: () => '/api/admin/planner/audit',
+  setPlannerQuota: (memberId: string) => `/api/admin/members/${enc(memberId)}/quota`,
   meAgentsActivity: () => '/api/me/agents?activity=1',
   meAgentsRevoke: () => '/api/me/agents/revoke',
   meTokens: () => '/api/me/tokens',
@@ -142,6 +166,18 @@ export const paths = {
 
   /* tasks & workbench */
   tasks: () => '/api/tasks',
+  taskCatalog: (params: TaskCatalogQuery = {}) =>
+    withQuery('/api/tasks', {
+      view: 'catalog',
+      page: params.page,
+      limit: params.limit,
+      q: params.q?.trim() || undefined,
+      status: params.status && params.status !== 'ALL' ? params.status : undefined,
+      attention: params.attention ? 1 : undefined,
+      leased: params.leased ? 1 : undefined,
+      sort: params.sort && params.sort !== 'recent' ? params.sort : undefined,
+    }),
+  taskSwitcher: () => '/api/tasks?view=switcher',
   memberProjects: (after?: string) => withQuery('/api/v4/projects', { after }),
   memberProject: (id: string) => '/api/v4/projects/' + enc(id),
   memberProjectBench: (id: string, benchId: string) =>
@@ -178,6 +214,7 @@ export const paths = {
   taskNode: (taskId: string, nodeId: string) => `${paths.task(taskId)}/nodes/${enc(nodeId)}`,
   taskTree: (taskId: string, context?: boolean) =>
     withQuery(`${paths.task(taskId)}/tree`, { include_context: context ? 1 : undefined }),
+  taskEditor: (taskId: string) => withQuery(`${paths.task(taskId)}/tree`, { view: 'editor' }),
   taskNodes: (taskId: string, scope: TreeScope, after?: string) =>
     withQuery(`${paths.task(taskId)}/nodes`, { ...scope, limit: 50, after }),
   taskNodePath: (taskId: string, nodeId: string) => `${paths.taskNode(taskId, nodeId)}/path?limit=50`,
@@ -192,6 +229,8 @@ export const paths = {
 
   /* admin console */
   adminOverview: () => '/api/admin/overview',
+  adminModelTiers: () => '/api/admin/model-tiers',
+  adminModelTier: (modelId: string, version: string) => `/api/admin/model-tiers/${enc(modelId)}?version=${enc(version)}`,
   adminNode: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}`,
   adminNodeContributor: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}/contributor`,
   adminMaintenance: () => '/api/admin/maintenance',
@@ -210,10 +249,7 @@ export const paths = {
 } as const;
 
 export interface Reader {
-  get<T>(
-    path: string,
-    options?: { signal?: AbortSignal; noCache?: boolean; timeoutMs?: number; omitAuth?: boolean },
-  ): Promise<T>;
+  get<T>(path: string, options?: RequestOptions): Promise<T>;
 }
 
 export interface Writer {
@@ -223,9 +259,14 @@ export interface Writer {
 export interface PutWriter {
   put<T>(path: string, body?: unknown, options?: { signal?: AbortSignal; omitAuth?: boolean }): Promise<T>;
 }
+export interface DeleteWriter { delete<T>(path: string, options?: { signal?: AbortSignal }): Promise<T> }
 
 type Signal = AbortSignal | undefined;
 type ReadOptions = { signal?: Signal; timeoutMs?: number; noCache?: boolean };
+
+function optionalAccountRead(signal?: Signal): RequestOptions {
+  return { signal, noCache: true, localAuthError: true };
+}
 
 export const NOTE_PAGE_SIZE = 50;
 
@@ -236,6 +277,12 @@ export const reads = {
   health: (api: Reader, signal?: Signal, timeoutMs?: number) =>
     api.get<HostHealth>(paths.health(), { signal, timeoutMs }),
   githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession(), { omitAuth: true }),
+  plannerStatus: (api: Reader, signal?: Signal) =>
+    api.get<PlannerStatus>(paths.plannerStatus(), { signal, noCache: true }),
+  myFeedback: (api: Reader, signal?: Signal) =>
+    api.get<{ tickets: FeedbackTicket[] }>(paths.myFeedback(), { signal, noCache: true }),
+  adminFeedback: (api: Reader, params: FeedbackQuery, signal?: Signal) =>
+    api.get<AdminFeedbackPage>(paths.adminFeedback(params), { signal, noCache: true }),
 
   /* public & observability */
   clusterLive: (api: Reader, publicView: boolean, signal?: Signal, view: LiveView = 'full') =>
@@ -243,6 +290,8 @@ export const reads = {
   siteNotices: (api: Reader, signal?: Signal) => api.get<SiteNoticesResponse>(paths.siteNotices(), { signal }),
   agentNotices: (api: Reader, signal?: Signal) => api.get<AgentNoticesResponse>(paths.agentNotices(), { signal }),
   leaderboard: (api: Reader, signal?: Signal) => api.get<Leaderboard>(paths.leaderboard(), { signal }),
+  historicalLeaderboard: (api: Reader, signal?: Signal) =>
+    api.get<Leaderboard>(paths.leaderboard('historical'), { signal }),
   modelTiers: (api: Reader, modelId?: string, signal?: Signal) =>
     api.get<ModelCatalog>(paths.modelTiers(modelId), { signal }),
   verifiers: (api: Reader, signal?: Signal) => api.get<VerifierPool>(paths.verifiers(), { signal }),
@@ -250,6 +299,12 @@ export const reads = {
     api.get<DispatchQueue>(paths.dispatchQueue(params), { signal }),
 
   /* account */
+  accountLeaderboard: (api: Reader, signal?: Signal) =>
+    api.get<Leaderboard>(paths.leaderboard(), optionalAccountRead(signal)),
+  accountHistoricalMember: (api: Reader, memberId: string, signal?: Signal) =>
+    api.get<HistoricalMemberResponse>(paths.leaderboard('historical', memberId), optionalAccountRead(signal)),
+  mePoints: (api: Reader, signal?: Signal) =>
+    api.get<AccountPointsDetails>(paths.mePoints(), optionalAccountRead(signal)),
   meAgents: (api: Reader, signal?: Signal) => api.get<AgentsReport>(paths.meAgents(), { signal }),
   meAgentsActivity: (api: Reader, signal?: Signal) =>
     api.get<AgentsActivityReport>(paths.meAgentsActivity(), { signal }),
@@ -283,10 +338,12 @@ export const reads = {
 
   /* tasks & workbench */
   tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
-  taskSwitcher: (api: Reader, signal: Signal) =>
-    api.get<TaskChoice[]>(withQuery(paths.tasks(), { view: 'switcher' }), { signal, noCache: true }),
-  taskEditor: (api: Reader, taskId: string, signal: Signal) =>
-    api.get<EditorIndex>(withQuery(paths.taskTree(taskId), { view: 'editor' }), { signal, noCache: true }),
+  taskCatalog: (api: Reader, params: TaskCatalogQuery, signal?: Signal) =>
+    api.get<TaskCatalogPage>(paths.taskCatalog(params), { signal }),
+  taskSwitcher: (api: Reader, signal?: Signal) =>
+    api.get<TaskSwitcherChoice[]>(paths.taskSwitcher(), { signal, noCache: true }),
+  taskEditor: (api: Reader, taskId: string, signal?: Signal) =>
+    api.get<EditorIndex>(paths.taskEditor(taskId), { signal, noCache: true }),
   task: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 1 }), { signal }),
   taskNode: (api: Reader, taskId: string, nodeId: string, signal?: Signal) =>
@@ -315,6 +372,7 @@ export const reads = {
   githubMembers: (api: Writer, query: string, offset: number, github_id?: number, signal?: Signal) =>
     api.post<GithubMemberPage>(paths.adminGithub(), { action: 'search', query, offset, github_id }, { signal }),
   adminOverview: (api: Reader, signal?: Signal) => api.get<AdminOverview>(paths.adminOverview(), { signal }),
+  adminModelTiers: (api: Reader, signal?: Signal) => api.get<AdminModelTiersResponse>(paths.adminModelTiers(), { signal, noCache: true }),
   adminNode: (api: Reader, nodeId: string, signal?: Signal) =>
     api.get<AdminNodeDetail>(paths.adminNode(nodeId), { signal, noCache: true }),
   tokens: (api: Reader, signal?: Signal) => api.get<TokenRecord[]>(paths.adminTokens(), { signal }),
@@ -329,11 +387,18 @@ export const reads = {
 let mcpRequestId = 0;
 
 export const commands = {
+  applyPlanner: (api: Writer) => api.post<PlannerStatus>(paths.applyPlanner(), {}),
+  submitFeedback: (api: Writer, body: FeedbackSubmission) =>
+    api.post<unknown>(paths.myFeedback(), body),
+  resolveFeedback: (api: Writer, ticketId: string, body: FeedbackResolution) =>
+    api.post<unknown>(paths.resolveFeedback(ticketId), body),
+  auditPlanner: (api: Writer, body: PlannerAudit) => api.post<unknown>(paths.auditPlanner(), body),
+  setPlannerQuota: (api: Writer, memberId: string, limit: number | null, version?: number) =>
+    api.post<unknown>(paths.setPlannerQuota(memberId), { hourly_task_limit: limit, expected_profile_version: version }),
   /* account */
   githubAccount: (api: Writer, signal?: Signal) =>
     api.post<GithubAccount>(paths.githubAccount(), {}, { signal }),
   logoutGithub: (api: Writer) => api.post<unknown>(paths.githubLogout(), {}),
-  setAgents: (api: Writer, body: SetAgentsBody) => api.post<AgentsReport>(paths.meAgents(), body),
   revokeAgentAccess: (api: Writer, body: RevokeAgentBody) => api.post<AgentsReport>(paths.meAgentsRevoke(), body),
   createMemberPat: (api: Writer, body: CreateMemberPatBody) =>
     api.post<CreatedMemberPat>(paths.meTokens(), body),
@@ -373,6 +438,9 @@ export const commands = {
 
   /* admin console */
   setMaintenance: (api: Writer, enabled: boolean) => api.post<MaintenanceState>(paths.adminMaintenance(), { enabled }),
+  saveAdminModelTier: (api: PutWriter, modelId: string, version: string, body: AdminModelTierBody) =>
+    api.put<AdminModelTier>(paths.adminModelTier(modelId, version), body),
+  deleteAdminModelTier: (api: DeleteWriter, modelId: string, version: string) => api.delete<void>(paths.adminModelTier(modelId, version)),
   correctContributor: (api: Writer, nodeId: string, body: ContributorCorrectionBody) =>
     api.post<ContributorCorrectionResult>(paths.adminNodeContributor(nodeId), body),
   revokeToken: (api: Writer, tokenId: string) => api.post<TokenRecord>(paths.adminTokenRevoke(tokenId), {}),

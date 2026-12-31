@@ -1,6 +1,6 @@
 /* Create a v4 research project with an explicit visibility choice. */
 
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands } from '@/api/endpoints';
@@ -13,6 +13,7 @@ import { canCreateProject, parseProjectMembers, validProjectResourceId } from '.
 import { ResearchLeaveGuard } from './researchDrafts';
 
 const MAX_TITLE_BYTES = 256;
+const UTF8_ENCODER = new TextEncoder();
 
 interface CreateFormProps {
   conceal?: boolean;
@@ -20,9 +21,9 @@ interface CreateFormProps {
   onCreated: (project: ProjectSummary, memberCount: number) => void;
 }
 
-export function CreateProjectModal({ open, ...props }: CreateFormProps & { open: boolean }) {
+export const CreateProjectModal = memo(function CreateProjectModal({ open, ...props }: CreateFormProps & { open: boolean }) {
   return open ? <CreateForm {...props} /> : null;
-}
+});
 
 function CreateForm({ onClose, onCreated, conceal }: CreateFormProps) {
   const session = useSession();
@@ -46,7 +47,7 @@ function CreateForm({ onClose, onCreated, conceal }: CreateFormProps) {
   const name = title.trim();
   const idError = validProjectResourceId(id) ? null : '项目 ID 需为 1–128 个英文字母、数字或 - _ : .，以字母或数字开头，不能含连续两个点。';
   const titleError = !name || name.includes('\0') ? '请填写有效的项目名称。'
-    : new TextEncoder().encode(name).length > MAX_TITLE_BYTES ? '项目名称不能超过 256 字节。' : null;
+    : UTF8_ENCODER.encode(name).length > MAX_TITLE_BYTES ? '项目名称不能超过 256 字节。' : null;
   const { members, error: membersError } = parseProjectMembers(membersText, session.memberId);
 
   useEffect(() => {

@@ -36,6 +36,7 @@ export function reviewBlock(row: PendingRow, taskId: string, reviewer: string): 
 // decomposition to the node, so a node version conflict must not hide rejection.
 export function approvalBlock(row: ProposalRow, node: NodeRow | undefined, legacy: boolean): string {
   if (!node || !Number.isSafeInteger(node.version)) return '无法核对当前节点版本，暂停批准。';
+  if (node.status === 'STAGED') return '节点正在等待首证，暂停批准。';
   if (node.status === 'PRUNED' || node.status === 'VERIFIED') return '节点已剪枝或验证，不能批准旧提案。';
   if (row.target_version === undefined && legacy) return '';
   if (!Number.isSafeInteger(row.target_version)) return '提案缺少目标版本，暂停批准。';

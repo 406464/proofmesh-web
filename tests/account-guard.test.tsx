@@ -50,48 +50,50 @@ afterEach(() => {
 });
 
 describe('Agent controls', () => {
-  it.each(['input', 'stepper', 'form submit', 'stop all', 'last slot'])(
-    'confirms zero via %s, cancel leaves the Host unchanged and repeated confirmation writes once',
+  it.each(['working', 'idle', 'offline', 'numeric access', 'lost reply'])(
+    'confirms a single %s authorization, cancel leaves the Host unchanged and repeated confirmation writes once',
     async (path) => {
-      let report = slots(path === 'last slot' ? 1 : 2);
+      const report = slots();
+      const target = report.agents[path === 'idle' ? 1 : 0];
+      if (path === 'offline') Object.assign(target, { status: 'offline', node_id: null, solved_hour: 0 });
+      if (path === 'numeric access') target.access_id = 120;
+      const expected = { agent_id: target.agent_id, access_id: target.access_id };
       const calls = openAccount({
         '/api/me/agents?activity=1': () => ({ body: report }),
-        'POST /api/me/agents': () => {
-          report = slots(0);
-          return { body: report };
+        'POST /api/me/agents/revoke': () => {
+          Object.assign(target, { status: 'offline', node_id: null, access_id: null });
+          return path === 'lost reply' ? { status: 503, body: {} } : { body: report };
         },
       });
-      const writes = () => calls.filter((item) => item.path === '/api/me/agents' && item.method === 'POST');
-      const input = await screen.findByRole('spinbutton', { name: '并行 Prover 数量' });
-      if (path === 'stepper') {
-        const minus = screen.getByRole('button', { name: '减少并行数量' });
-        fireEvent.click(minus);
-        fireEvent.click(minus);
-      } else if (path === 'input' || path === 'form submit') {
-        fireEvent.change(input, { target: { value: '0' } });
+      if (path === 'offline') {
+        const filter = await screen.findByRole('checkbox', { name: /显示仍有授权的离线/ });
+        expect(screen.queryByText(target.agent_id)).toBeNull();
+        fireEvent.click(filter);
       }
-      const submit = () => {
-        // jsdom does not implement implicit Enter. Dispatch the native form event it produces.
-        if (path === 'form submit') return fireEvent.submit(input.closest('form')!);
-        const name = path === 'stop all' ? '全部停止' : path === 'last slot' ? '停止槽位' : '应用并行数';
-        return fireEvent.click(screen.getByRole('button', { name }));
-      };
+      const row = (await screen.findByText(target.agent_id)).closest('tr')!;
+      expect(screen.queryByRole('spinbutton', { name: '并行 Prover 数量' })).toBeNull();
+      const submit = () => fireEvent.click(within(row).getByRole('button', { name: '撤销授权' }));
       submit();
       const dialog = await screen.findByRole('dialog');
-      expect(dialog).toHaveTextContent(`从 ${report.desired_count} 调整为 0`);
-      expect(dialog).toHaveTextContent('在线 2 个实例');
-      expect(dialog).toHaveTextContent('活跃租约 1 个');
-      expect(dialog).toHaveTextContent('已有租约不会立即释放');
+      expect(dialog).toHaveTextContent(target.agent_id);
+      if (target.node_id) expect(dialog).toHaveTextContent(target.node_id);
+      expect(dialog).not.toHaveTextContent(String(expected.access_id));
       fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
-      expect(writes()).toHaveLength(0);
+      expect(calls.filter((item) => item.method === 'POST' && item.path.startsWith('/api/me/agents'))).toHaveLength(0);
       submit();
-      const confirm = await screen.findByRole('button', { name: '确认全部停止' });
+      const confirm = await screen.findByRole('button', { name: '确认撤销' });
       fireEvent.click(confirm);
       fireEvent.click(confirm);
-      await waitFor(() => expect(input).toHaveValue(0));
-      await waitFor(() => expect(screen.queryByRole('button', { name: '全部停止' })).toBeNull());
-      expect(writes().map((item) => item.body)).toEqual([path === 'last slot' ? { stop: [1] } : { count: 0 }]);
+      await waitFor(() => expect(screen.queryByText(target.agent_id)).toBeNull());
+      expect(screen.getAllByRole('button', { name: '撤销授权' })).toHaveLength(1);
+      expect(calls.filter((item) => item.method === 'POST' && item.path.startsWith('/api/me/agents'))).toEqual([
+        { method: 'POST', path: '/api/me/agents/revoke', body: expected },
+      ]);
       expect(calls.filter((item) => item.path === '/api/me/agents?activity=1').length).toBeGreaterThan(1);
+      if (path === 'lost reply') {
+        expect(screen.getByText(/撤销结果待确认/)).toBeVisible();
+        expect(screen.queryByText(/已撤销 .* 的访问授权/)).toBeNull();
+      }
     },
   );
 
@@ -99,17 +101,17 @@ describe('Agent controls', () => {
     const report = slots();
     const calls = openAccount({ '/api/me/agents?activity=1': () => ({ body: report }) });
     const row = (await screen.findByText('ada:prover-1')).closest('tr')!;
-    expect(within(row).getByRole('button', { name: '复制槽位 #1 的 Agent ID' })).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: '复制 Agent ID ada:prover-1' })).toBeInTheDocument();
     fireEvent.click(within(row).getByRole('button', { name: '撤销授权' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('task/leaf');
     expect(dialog).not.toHaveTextContent('access-1');
     report.agents[0].access_id = 'access-new';
     report.agents[1].access_id = null;
-    fireEvent.click(screen.getByRole('button', { name: '刷新节点' }));
+    fireEvent.click(screen.getByRole('button', { name: '刷新活动' }));
     await waitFor(() => expect(screen.getAllByRole('button', { name: '撤销授权' })).toHaveLength(1));
     fireEvent.click(within(dialog).getByRole('button', { name: '确认撤销' }));
-    expect(await screen.findByText(/该槽位的授权或任务已变化/)).toBeInTheDocument();
+    expect(await screen.findByText(/该 Agent 的授权或任务已变化/)).toBeInTheDocument();
     expect(calls.some((item) => item.path === '/api/me/agents/revoke')).toBe(false);
   });
 
@@ -120,8 +122,8 @@ describe('Agent controls', () => {
     });
     expect(await screen.findByText('ada:prover-1')).toBeVisible();
     denied = true;
-    fireEvent.click(screen.getByRole('button', { name: '刷新节点' }));
-    expect(await screen.findByText(/当前账号角色无权查看或管理/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '刷新活动' }));
+    expect(await screen.findByText(/当前账号角色无权查看租约与 Agent 活动/)).toBeVisible();
     expect(screen.queryByText('ada:prover-1')).toBeNull();
     expect(screen.getByRole('region', { name: '成员令牌身份' })).toHaveTextContent('ada');
     expect(screen.getByRole('button', { name: '签发个人令牌' })).toBeEnabled();

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
-import { useSession } from '@/core/session';
+import { useSessionAccess } from '@/core/session';
 import { CommunityHelpSection } from '@/features/join/CommunityHelpSection';
 import { QuickStartSection } from '@/features/join/QuickStartSection';
 import { VerifierEnrollSection } from '@/features/join/VerifierEnrollSection';
@@ -9,7 +9,7 @@ import '@/styles/monitor-join.css';
 import '@/features/join/join-flow.css';
 
 export function JoinPage() {
-  const { bootstrap, authEpoch } = useSession();
+  const { bootstrap, authEpoch } = useSessionAccess();
   const { search, hash } = useLocation();
   const installation = useInstallation();
 

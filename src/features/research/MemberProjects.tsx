@@ -409,7 +409,7 @@ function ProjectResourceDetail({
     fetcher: (signal) => readProjectDetail(session.client, signal, projectId),
   });
   const project = projectQuery.data;
-  const blocked = unverified || projectQuery.loading || Boolean(projectQuery.error);
+  const blocked = unverified || !project || projectQuery.loading || Boolean(projectQuery.error);
   useEffect(() => {
     if (parityLab) {
       document.title = `${project?.title ?? PARITY_LAB_TITLE} · ProofMesh`;
@@ -442,7 +442,7 @@ function ProjectResourceDetail({
         <Failure error={projectQuery.error} retry={projectQuery.refresh} busy={projectQuery.loading} />
       )}
       {!project && !projectQuery.error && <p role="status">正在读取项目目录…</p>}
-      {project && (
+      {(project || !projectQuery.error) && (
         <div style={conceal ? { visibility: 'hidden' } : undefined}>
           {projectQuery.error && <p role="status">项目刷新失败。已保留当前输入，重新读取成功前暂停写入。</p>}
           {workId ? (

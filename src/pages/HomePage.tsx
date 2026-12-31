@@ -1,7 +1,7 @@
 /* Landing page: what ProofMesh is, how to join in one command, where the
  * community lives and how many members are online right now. */
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { SITE } from '@/config/site';
 import { useSessionAccess } from '@/core/session';
@@ -21,7 +21,7 @@ import {
   installCommand,
   joinPath,
   type Platform,
-} from '@/features/join/install';
+} from '@/core/install';
 import '@/styles/home-flow.css';
 import '@/styles/home.css';
 
@@ -136,7 +136,8 @@ function JoinCard({ sectionRef, installation, platform, setPlatform }: {
 
   const { scripts, dev, loading, supportsAssistant, retry } = installation;
   const problem = installation.problem ?? (!supportsAssistant ? '本站未开放 AI 工具，请查看其他参与方式。' : null);
-  const command = platform && !problem ? installCommand(platform, scripts, { roles: ['prover'] }) : null;
+  const command = useMemo(() => platform && !problem ? installCommand(platform, scripts, { roles: ['prover'] }) : null,
+    [platform, problem, scripts]);
   const current = PLATFORMS.find((item) => item.id === platform);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -219,7 +220,7 @@ function JoinCard({ sectionRef, installation, platform, setPlatform }: {
 
 /* --------------------------------- community -------------------------------- */
 
-function CommunityCard() {
+const CommunityCard = memo(function CommunityCard() {
   const { qqGroup, qqJoinUrl, qrImage } = SITE.community;
   return (
     <section className="card community-card" aria-labelledby="community-title">
@@ -253,4 +254,4 @@ function CommunityCard() {
       <p className="hint card-foot">交流 Lean 4 形式化、多 Agent 协作证明、集群部署与算力贡献。</p>
     </section>
   );
-}
+});

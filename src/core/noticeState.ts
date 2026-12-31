@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { apiBase } from '@/api/config';
 import { basePath } from './base';
 import { noticeKey, opaquePartition, stableNoticeId, type NoticeReference } from './noticeIds';
@@ -151,5 +151,5 @@ export function useNoticeState() {
     window.dispatchEvent(new Event(NOTICE_STATE_EVENT));
   }, [key, persist]);
   const state = snapshot.key === key ? snapshot.state : reader ? readNoticeState(reader) : empty;
-  return { ...state, markRead, dismiss };
+  return useMemo(() => ({ ...state, markRead, dismiss }), [state, markRead, dismiss]);
 }

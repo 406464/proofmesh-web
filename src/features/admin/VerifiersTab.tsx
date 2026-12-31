@@ -4,7 +4,7 @@
  * Legacy health-events stream & manual cooldown endpoints are retired in v4.
  */
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { errorMessage } from '@/api/client';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import { reads } from '@/api/endpoints';
@@ -21,6 +21,7 @@ import { formatInteger } from '@/core/format';
 import { EMPTY_VERIFIER_POOL_HINT } from '@/core/verifierPool';
 import {
   formatCapacityReason,
+  normalizeCapacityReason,
   formatDegradedReason,
   formatWorkerStatusLabel,
   isWorkerCooling,
@@ -225,17 +226,17 @@ export interface VerifiersTabProps {
 }
 
 /** Only cap an explicit per-queue report. A newly freed slot is not a new report. */
-function workerCapacity(row: MergedWorker, stale: boolean): { dispatchBadge: VerifierStatusBadge | null; text: string | null } {
+function workerCapacity(row: MergedWorker, stale: boolean, nowMs: number): { dispatchBadge: VerifierStatusBadge | null; text: string | null } {
   const total = row.max_concurrency;
   const active = row.active_jobs;
   const remaining = total == null || active == null ? undefined : Math.max(0, total - active);
   const shared = row.available_slots == null ? remaining : reportedCount(row.available_slots);
-  const reason = row.capacity_reason?.trim().toLowerCase();
-  const expired = row.capacity_expires_at != null && row.capacity_expires_at * 1000 <= Date.now();
+  const reason = normalizeCapacityReason(row.capacity_reason)?.toLowerCase();
+  const expired = row.capacity_expires_at != null && row.capacity_expires_at * 1000 <= nowMs;
   const paused = !isWorkerOnline(row) || isWorkerProbing(row) || row.ready === false ||
     expired || Boolean(reason && reason !== 'ready');
   const trustedPaused = paused || row.trusted === false || row.trusted_dispatch === false ||
-    isWorkerCooling(row) || isWorkerDegraded(row);
+    isWorkerCooling(row, nowMs) || isWorkerDegraded(row);
   const formal = reportedCount(row.available_trusted_slots);
   const draft = reportedCount(row.available_draft_slots);
   const clamp = (value?: number) => value == null || remaining == null || shared == null
@@ -257,7 +258,7 @@ function workerCapacity(row: MergedWorker, stale: boolean): { dispatchBadge: Ver
     ...row,
     capacity_reason: expired ? 'capacity_expired' : row.capacity_reason,
     trusted_dispatch: trustedPaused ? false : row.trusted_dispatch,
-  });
+  }, nowMs);
   if (row.trusted && row.trusted_dispatch === true && !trustedPaused) {
     if (unconfirmed) dispatchBadge = { label: '派发状态待确认', tone: 'muted' };
     else if (formalSlots === 0 || remaining === 0 || shared === 0) {
@@ -271,30 +272,9 @@ function workerCapacity(row: MergedWorker, stale: boolean): { dispatchBadge: Ver
   };
 }
 
-export function VerifiersTab({ overview, overviewStale, onRefreshOverview }: VerifiersTabProps) {
-  const { client, authEpoch } = useSession();
-
-  const verifiersQuery = useAdminRead<VerifierPool>({
-    key: `admin-verifiers:${authEpoch}`,
-    interval: POLL_INTERVAL_MS,
-    fetcher: (signal) => reads.verifiers(client, signal),
-  });
-  const retry = useRetryCountdown(verifiersQuery.error);
-
-  const workers = useMemo(
-    () => mergeWorkers(verifiersQuery.data?.workers, overview?.live?.workers),
-    [verifiersQuery.data?.workers, overview?.live?.workers],
-  );
-
-  const refreshAll = () => {
-    verifiersQuery.refresh();
-    onRefreshOverview?.();
-  };
-  const capacity = (row: MergedWorker) => workerCapacity(
-    row, Boolean(verifiersQuery.error || (overviewStale && overview) || row.overviewOnly),
-  );
-
-  const workerColumns: Array<DataColumn<MergedWorker>> = [
+function createWorkerColumns(nowMs: number, stale: boolean): Array<DataColumn<MergedWorker>> {
+  const capacity = (row: MergedWorker) => workerCapacity(row, stale || !!row.overviewOnly, nowMs);
+  return [
     {
       key: 'worker_id',
       header: '节点名称',
@@ -302,7 +282,7 @@ export function VerifiersTab({ overview, overviewStale, onRefreshOverview }: Ver
       sortValue: (row) => row.display_name?.trim() || row.worker_id || '—',
       render: (row) => {
         const online = isWorkerOnline(row);
-        const cooling = isWorkerCooling(row);
+        const cooling = isWorkerCooling(row, nowMs);
         const degraded = isWorkerDegraded(row);
         return (
           <div>
@@ -395,14 +375,14 @@ export function VerifiersTab({ overview, overviewStale, onRefreshOverview }: Ver
       key: 'cooldown',
       header: '冷静期 / 健康',
       render: (row) => {
-        const cooling = isWorkerCooling(row);
-        const healthBadge = resolveWorkerHealthBadge(row);
+        const cooling = isWorkerCooling(row, nowMs);
+        const healthBadge = resolveWorkerHealthBadge(row, nowMs);
         const degradedNote = formatDegradedReason(row.degraded_reason);
         const capacityNote = isWorkerOnline(row) ? formatCapacityReason(row.capacity_reason, row.active_jobs) : null;
         const details = [row.capacity_reason, row.degraded_reason,
           row.cooldown_reason && row.cooldown_reason.length > 64 ? row.cooldown_reason : null,
           row.quarantine_reason && row.quarantine_reason.length > 64 ? row.quarantine_reason : null]
-          .filter((value) => value && value.toLowerCase() !== 'ready');
+          .filter((value) => value && normalizeCapacityReason(value)?.toLowerCase() !== 'ready');
         return (
           <div className="admin-cell-wrap">
             {row.quarantined ? (
@@ -439,6 +419,80 @@ export function VerifiersTab({ overview, overviewStale, onRefreshOverview }: Ver
       },
     },
   ];
+}
+
+function useWorkerCooldownNowMs(workers: MergedWorker[]): number {
+  const [, setTick] = useState(0);
+  const boundariesMs = useMemo(() => {
+    const set = new Set<number>();
+    for (const w of workers) {
+      if (typeof w.capacity_expires_at === 'number' && Number.isFinite(w.capacity_expires_at) && w.capacity_expires_at > 0) {
+        set.add(Math.ceil(w.capacity_expires_at * 1000));
+      }
+      if (typeof w.cooldown_until === 'number' && Number.isFinite(w.cooldown_until) && w.cooldown_until > 0) {
+        set.add(Math.ceil(w.cooldown_until * 1000));
+      }
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [workers]);
+
+  const now = Date.now();
+  let phase = 0;
+  while (phase < boundariesMs.length && boundariesMs[phase] <= now) {
+    phase += 1;
+  }
+  const nextBoundaryMs = phase < boundariesMs.length ? boundariesMs[phase] : null;
+
+  useEffect(() => {
+    if (nextBoundaryMs === null) return;
+    const delay = Math.min(2_147_483_647, Math.max(0, nextBoundaryMs - Date.now() + 10));
+    const timer = window.setTimeout(() => setTick((v) => v + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [nextBoundaryMs]);
+
+  return useMemo(() => Date.now(), [boundariesMs, phase]);
+}
+
+const workerRowKey = (row: MergedWorker) => row.worker_id;
+
+const workerSearchText = (row: MergedWorker) =>
+  `${row.display_name ?? ''} ${row.worker_id} ${row.member_id ?? ''} ${row.status} ${row.health_status ?? ''} ${row.capacity_reason ?? ''} ${row.degraded_reason ?? ''} ${row.backend}`;
+
+export function VerifiersTab({ overview, overviewStale, onRefreshOverview }: VerifiersTabProps) {
+  const { client, authEpoch } = useSession();
+
+  const verifiersQuery = useAdminRead<VerifierPool>({
+    key: `admin-verifiers:${authEpoch}`,
+    interval: POLL_INTERVAL_MS,
+    fetcher: (signal) => reads.verifiers(client, signal),
+  });
+  const retry = useRetryCountdown(verifiersQuery.error);
+
+  const workers = useMemo(
+    () => mergeWorkers(verifiersQuery.data?.workers, overview?.live?.workers),
+    [verifiersQuery.data?.workers, overview?.live?.workers],
+  );
+
+  const refreshAll = () => {
+    verifiersQuery.refresh();
+    onRefreshOverview?.();
+  };
+
+  const boundaryNowMs = useWorkerCooldownNowMs(workers);
+  const stale = Boolean(verifiersQuery.error || (overviewStale && overview));
+  const workerColumns = useMemo(() => createWorkerColumns(boundaryNowMs, stale), [boundaryNowMs, stale]);
+  const poolRows = useMemo(() => workers.filter((row) => !row.overviewOnly), [workers]);
+  const workerCounts = useMemo(() => {
+    let online = 0;
+    let cooling = 0;
+    let degraded = 0;
+    for (const w of poolRows) {
+      if (isWorkerOnline(w)) online += 1;
+      if (isWorkerCooling(w, boundaryNowMs)) cooling += 1;
+      if (isWorkerDegraded(w)) degraded += 1;
+    }
+    return { online, cooling, degraded };
+  }, [poolRows, boundaryNowMs]);
 
   const pool = verifiersQuery.data;
   const jobs = pool?.jobs ?? {};
@@ -450,15 +504,14 @@ export function VerifiersTab({ overview, overviewStale, onRefreshOverview }: Ver
   const waitingForSlots = queues.filter(({ available, waiting }) =>
     !verifiersQuery.error && available === 0 && waiting != null && waiting > 0,
   );
-  const poolRows = workers.filter((row) => !row.overviewOnly);
   const totalCount = reportedCount(pool?.total_workers) ?? poolRows.length;
   const partial = poolRows.length < totalCount;
   const onlineCount = reportedCount(pool?.online_workers) ??
-    (partial || poolRows.some((row) => row.status === 'UNKNOWN') ? undefined : poolRows.filter(isWorkerOnline).length);
+    (partial || poolRows.some((row) => row.status === 'UNKNOWN') ? undefined : workerCounts.online);
   const compatibleEmpty = !totalCount && !onlineCount && !hasBreakdown && !poolRows.length;
   const job = (value?: number) => formatInteger(jobCount(value, compatibleEmpty));
-  const coolingCount = poolRows.filter((w) => isWorkerCooling(w)).length;
-  const degradedCount = poolRows.filter((w) => isWorkerDegraded(w)).length;
+  const coolingCount = workerCounts.cooling;
+  const degradedCount = workerCounts.degraded;
 
   return (
     <div className="admin-panel">
@@ -554,13 +607,11 @@ export function VerifiersTab({ overview, overviewStale, onRefreshOverview }: Ver
             <DataTable
               rows={workers}
               columns={workerColumns}
-              rowKey={(row) => row.worker_id}
+              rowKey={workerRowKey}
               label="已登记验证节点"
               searchable
               searchPlaceholder="按节点名或成员筛选…"
-              searchText={(row) =>
-                `${row.display_name ?? ''} ${row.worker_id} ${row.member_id ?? ''} ${row.status} ${row.health_status ?? ''} ${row.capacity_reason ?? ''} ${row.degraded_reason ?? ''} ${row.backend}`
-              }
+              searchText={workerSearchText}
               loading={verifiersQuery.loading && !verifiersQuery.data && workers.length === 0}
               empty={workers.length === 0 ? partial ? '未返回节点明细。' : EMPTY_VERIFIER_POOL_HINT : undefined}
               pageSize={10}

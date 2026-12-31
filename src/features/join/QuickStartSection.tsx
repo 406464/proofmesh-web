@@ -1,15 +1,15 @@
-import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useHref } from 'react-router-dom';
-import { hasPlannerCapability, projectApi } from '@/api/config';
+import { hasPlannerCapability, hasPlannerFlow } from '@/api/config';
 import { SITE } from '@/config/site';
 import { InstallCommand } from '@/components/InstallCommand';
 import { CopyButton } from '@/components/ui';
-import { useSession } from '@/core/session';
+import { useSessionAccess } from '@/core/session';
 import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { MemberRoles } from './MemberRoles';
 import { ConnectionCheck } from './ConnectionCheck';
 import { VERIFIER_GUIDE } from './VerifierEnrollSection';
-import { PLATFORMS, browserPlatform, installCommand, joinChoices, joinPath, type InstallRole, type Platform } from './install';
+import { PLATFORMS, browserPlatform, installCommand, joinChoices, joinPath, type InstallRole, type Platform } from '@/core/install';
 import type { useInstallation } from './useInstallation';
 
 const ONBOARDING_DOC_URL = 'https://github.com/ProofMesh-org/ProofMesh/blob/main/docs/MEMBER_ONBOARDING.md';
@@ -19,8 +19,8 @@ interface QuickStartProps {
   search: string;
 }
 
-export function QuickStartSection({ installation, search }: QuickStartProps) {
-  const { bootstrap, bootstrapReady } = useSession();
+export const QuickStartSection = memo(function QuickStartSection({ installation, search }: QuickStartProps) {
+  const { bootstrap, bootstrapReady } = useSessionAccess();
   const { scripts, dev, canInstallVerifier, loading, problem, retry } = installation;
   const [initial] = useState(() => joinChoices(search));
   const [selected, setSelected] = useState(initial.roles);
@@ -39,10 +39,9 @@ export function QuickStartSection({ installation, search }: QuickStartProps) {
   const autoUpgrade = verifier && canInstallVerifier && !dev && autoUpgradeFor === bootstrap;
   const unavailable: Partial<Record<InstallRole, string>> = {};
   if (!installation.supportsAssistant) {
-    unavailable.prover = unavailable.researcher = unavailable.planner = '本站未开放 AI 工具';
+    unavailable.prover = unavailable.planner = '本站未开放 AI 工具';
   }
   if (!hasPlannerCapability(bootstrap)) unavailable.planner = '本站未开放规划功能';
-  if (projectApi(bootstrap) === 'disabled') unavailable.researcher = '本站未开放研究项目';
   if (!canInstallVerifier) {
     unavailable.verifier = bootstrap.remote_verifier === false ? '本站未开启独立核验'
       : !scripts.startsWith('https://') ? '核验节点需要 HTTPS'
@@ -51,14 +50,14 @@ export function QuickStartSection({ installation, search }: QuickStartProps) {
   const blocked = problem || selected.map((id) => unavailable[id]).find(Boolean)
     || (!selected.length && '请至少选择一个用途，再复制安装命令或代装提示词。')
     || (!confirmedPlatform && '请选择运行助手或节点的电脑系统。');
-  const command = blocked ? '' : installCommand(platform, scripts, {
+  const command = useMemo(() => blocked ? '' : installCommand(platform, scripts, {
     roles: selected, autoUpgrade: autoUpgrade ? 'enable' : 'disable',
-  });
-  const prompt = [
+  }), [blocked, platform, scripts, selected, autoUpgrade]);
+  const prompt = useMemo(() => [
     `请帮我接入 ProofMesh，在 ${current.label} 安装 ${selected.join(' + ')}，使用站点返回的成员 ID。`,
     `使用安装命令 ${command}。`,
     '请先核对站点和 Python 3.11+。如需设备授权，由我本人在 GitHub 完成。请勿读取或输出令牌或设备码。',
-    selected.includes('planner') && 'Planner 需要管理员授权。',
+    selected.includes('planner') && (hasPlannerFlow(bootstrap) ? 'Planner 需要登录并绑定成员后自助开通。' : 'Planner 需要管理员授权。'),
     verifier && `运行前请检查 Docker Compose v2（2.17+）和至少 ${SITE.verifierRequirements.minMemoryGiB} GiB 的 Lean 预算，先征得我同意再启动容器。`,
     verifier && (autoUpgrade
       ? '自动更新需由 Watchtower 管理 Docker，执行前请再次向我确认该权限。'
@@ -66,7 +65,7 @@ export function QuickStartSection({ installation, search }: QuickStartProps) {
     assistant && '按安装器输出为当前助手配置 MCP，保留其他服务。在此助手中只读检查 initialize 和 tools/list。',
     verifier && '检查容器健康状态及验证服务的 ready 回执。',
     '若参数不受支持请停止。逐项报告成功、未授权和待检查的项目，不要领取或提交任务。',
-  ].filter(Boolean).join('\n');
+  ].filter(Boolean).join('\n'), [current, selected, command, bootstrap, verifier, autoUpgrade, assistant]);
 
   const choosePlatform = (next: Platform) => {
     if (platform !== next) setAutoUpgradeFor(null);
@@ -115,6 +114,7 @@ export function QuickStartSection({ installation, search }: QuickStartProps) {
       )}
       {bootstrapReady && (
         <MemberRoles
+          platform={platform}
           selected={selected}
           unavailable={unavailable}
           onChange={(roles) => {
@@ -223,4 +223,4 @@ export function QuickStartSection({ installation, search }: QuickStartProps) {
       </p>
     </section>
   );
-}
+});

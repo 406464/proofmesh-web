@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../src/api/client';
 import { commands } from '../src/api/endpoints';
 import type { McpCallResponse, NodeRow, TaskDetail } from '../src/api/types';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
@@ -86,6 +87,84 @@ afterEach(() => {
 });
 
 describe('draft targets', () => {
+  it('sends the epoch seen before a same-agent re-claim and leaves the new lease budget untouched', async () => {
+    const target = task([node('A')]);
+    const { writes } = await open(target, 'A');
+    fillDraft();
+    let attempts = 0;
+    const jobs = new Set();
+    // The client still has version 1/epoch 4. Treat an omitted epoch like
+    // the compatibility Host, which would otherwise run against epoch 5.
+    const remote = { ...target.nodes[0], version: 2, lease_epoch: 5 };
+    vi.spyOn(commands, 'callMcpTool').mockImplementation(async (_, _tool, args) => {
+      if (args.lease_epoch != null && args.lease_epoch !== remote.lease_epoch) {
+        throw new ApiError('Conflict: stale lease', { status: 409, path: '/mcp' });
+      }
+      attempts += 1;
+      jobs.add(args.submission_id);
+      return { jsonrpc: '2.0', id: 1, result: { content: [], structuredContent: { ok: true } } };
+    });
+    fireEvent.click(submit());
+    expect(await within(proof().closest('form')!).findByRole('alert')).toHaveTextContent('Conflict: stale lease');
+    expect(commands.callMcpTool).toHaveBeenCalledWith(expect.anything(), 'submit_proof', expect.objectContaining({
+      mode: 'draft', node_id: 'A', agent_id: 'member:A', lease_epoch: 4,
+      submission_id: expect.stringMatching(/^[A-Za-z0-9._-]{1,96}$/),
+    }));
+    expect(attempts).toBe(0);
+    expect(jobs.size).toBe(0);
+    expect(writes()).toEqual([]);
+    checkDraft();
+  });
+
+  it('reuses an unacknowledged submission on retry, then rotates IDs after acknowledgement or edits', async () => {
+    await open(task([node('A')]), 'A');
+    fillDraft();
+    const jobs = new Set();
+    const calls = vi.spyOn(commands, 'callMcpTool').mockImplementation(async (_, _tool, args) => {
+      jobs.add(args.submission_id);
+      if (calls.mock.calls.length === 1 || calls.mock.calls.length === 3) {
+        throw new ApiError('Gateway Timeout', { status: 504, path: '/mcp' });
+      }
+      return { jsonrpc: '2.0', id: 1, result: { content: [], structuredContent: { ok: true } } };
+    });
+    const run = async () => {
+      await waitFor(() => expect(submit()).toBeEnabled());
+      fireEvent.click(submit());
+      await waitFor(() => expect(submit()).toBeEnabled());
+      return calls.mock.calls.at(-1)![2];
+    };
+    const first = await run();
+    expect(first).toMatchObject({ lease_epoch: 4, submission_id: expect.stringMatching(/^[A-Za-z0-9._-]{1,96}$/) });
+    expect(await run()).toEqual(first);
+    expect(jobs.size).toBe(1);
+    const next = await run();
+    expect(next.submission_id).not.toBe(first.submission_id);
+    change(helpers(), 'lemma aux : True := by trivial');
+    expect((await run()).submission_id).not.toBe(next.submission_id);
+    expect(jobs.size).toBe(3);
+  });
+
+  it('explains the legacy fallback without sending a partial pair', async () => {
+    const legacy = node('A');
+    delete legacy.lease_epoch;
+    const { writes } = await open(task([legacy]), 'A');
+    expect(screen.getByText(/未提供租约轮次/)).toBeVisible();
+    fillDraft();
+    fireEvent.click(submit());
+    await screen.findByRole('region', { name: '草稿验证结果' });
+    const args = (writes()[0] as { params: { arguments: Record<string, unknown> } }).params.arguments;
+    expect(args).not.toHaveProperty('lease_epoch');
+    expect(args).not.toHaveProperty('submission_id');
+  });
+
+  it.each([0, -1, 1.5, 2147483648])('never falls back to an unfenced submission for epoch %s', async (epoch) => {
+    const { writes } = await open(task([{ ...node('A'), lease_epoch: epoch }]), 'A');
+    fillDraft();
+    expect(submit()).toBeDisabled();
+    fireEvent.submit(submit().closest('form')!);
+    expect(writes()).toEqual([]);
+  });
+
   it.each(['removed', ''])('never redirects an explicit missing target "%s" to a writable node', async (id) => {
     const { select, selected, writes } = await open(task([node('A', false), node('B')]), id);
     expect(selected()).toBe(id);

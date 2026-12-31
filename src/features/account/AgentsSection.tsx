@@ -1,8 +1,8 @@
-import { useCallback, useLayoutEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasAgentsCapability, POLL_INTERVAL_MS } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
-import type { AgentSlot, AgentsReport } from '@/api/types';
+import type { AgentActivity, AgentsReport } from '@/api/types';
 import { formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
@@ -16,28 +16,35 @@ import {
   verifyingQuotaMeta,
 } from './format';
 
+function hasAccess(agent: AgentActivity) {
+  return agent.access_id != null && String(agent.access_id).trim() !== '';
+}
+
+function hasActivity(agent: AgentActivity) {
+  return (
+    agent.status === 'working' ||
+    agent.status === 'idle' ||
+    Boolean(agent.node_id) ||
+    (agent.solved_hour ?? 0) > 0
+  );
+}
+
 export interface AgentsSectionProps {
   /** Cache-busting key reflecting current member/session identity. */
   identityKey: string;
   onAccessRevoked: () => void;
 }
 
-function onlineAgents(report: AgentsReport) {
-  return isFiniteNumber(report.online_count)
-    ? report.online_count
-    : report.agents.filter((agent) => agent.status === 'working' || agent.status === 'idle').length;
-}
-
 export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionProps) {
-  const { client, bootstrap, memberId, token } = useSession();
+  const { client, bootstrap, token } = useSession();
   const agentsEnabled = hasAgentsCapability(bootstrap);
   const confirm = useConfirm();
   const toast = useToast();
-  const countInputId = useId();
 
   const agentsQuery = useQuery<AgentsReport>({
     key: agentsEnabled ? `account-agents:${identityKey}` : null,
     enabled: agentsEnabled,
+    clearOnAccessError: true,
     interval: POLL_INTERVAL_MS,
     fetcher: async (signal) => {
       try {
@@ -54,181 +61,59 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
     },
   });
 
-  const report = agentsQuery.error instanceof ApiError && agentsQuery.error.unauthorized ? null : agentsQuery.data;
-  const maxInstances = report?.max_instances ?? 0;
+  const report = agentsQuery.data;
+  const [revokingAgentId, setRevokingAgentId] = useState<string | null>(null);
 
-  const [desiredDraft, setDesiredDraft] = useState<string>('0');
-  const [countError, setCountError] = useState('');
-  const [busy, setBusy] = useState<'count' | 'stop' | 'revoke' | null>(null);
-  const [busySlot, setBusySlot] = useState<number | null>(null);
-  // The shared modal serializes confirmations. Guard the actual write synchronously
-  // so cancellation can be followed immediately by a new user action.
+  const latest = useRef<AgentsReport | null>(null);
   const actionPending = useRef(false);
-  const [checkingStop, setCheckingStop] = useState(false);
-  const latest = useRef<AgentsReport | null>(report);
   useLayoutEffect(() => {
     latest.current = agentsQuery.error ? null : report;
-    setCheckingStop(false);
     return () => { latest.current = null; };
-  }, [report, agentsQuery.error, agentsQuery.updatedAt]);
-  const blocked = busy !== null || checkingStop || Boolean(agentsQuery.error);
-
-  useLayoutEffect(() => {
-    if (report && isFiniteNumber(report.desired_count)) {
-      setDesiredDraft(String(report.desired_count));
-      setCountError('');
-    }
-  }, [report?.desired_count]);
-
-  const parsedDraft = desiredDraft.trim() === '' ? Number.NaN : Number(desiredDraft);
-  const draftValid =
-    Number.isInteger(parsedDraft) && parsedDraft >= 0 && parsedDraft <= maxInstances;
-  const draftChanged = report !== null && draftValid && parsedDraft !== report.desired_count;
-
-  const changeSlots = useCallback(
-    async (target: number | AgentSlot) => {
-      const snapshot = latest.current;
-      if (actionPending.current || !snapshot) return;
-      const slot = typeof target === 'number' ? null : target;
-      const next = typeof target === 'number' ? target : snapshot.desired_count - 1;
-      if (!Number.isInteger(next) || next < 0 || next > snapshot.max_instances ||
-          next === snapshot.desired_count) return;
-      setCountError('');
-      if (next === 0) {
-        const ok = await confirm({
-          title: '停用全部并行 Prover 槽位',
-          body: (
-            <div className="account-impact">
-              <strong>期望并行数将从 {snapshot.desired_count} 调整为 0</strong>
-              <p>当前在线 {onlineAgents(snapshot)} 个实例，活跃租约 {formatInteger(snapshot.active_leases)} 个。</p>
-              <p>所有槽位将停止领取新节点。已有租约不会立即释放，持有有效租约的实例仍可发送心跳。</p>
-            </div>
-          ),
-          confirmLabel: '确认全部停止',
-          cancelLabel: '取消',
-          tone: 'danger',
-        });
-        if (!ok || !latest.current || actionPending.current) return;
-        if (latest.current.desired_count !== snapshot.desired_count ||
-            onlineAgents(latest.current) !== onlineAgents(snapshot) ||
-            latest.current.active_leases !== snapshot.active_leases) {
-          setCountError('在线节点或租约已变化，请核对后重新确认。');
-          return;
-        }
-      }
-      if (slot && !latest.current?.agents.some((row) =>
-        row.slot === slot.slot && row.agent_id === slot.agent_id && row.enabled)) {
-        setCountError('槽位状态已变化，请刷新后重试。');
-        return;
-      }
-      actionPending.current = true;
-      try {
-        setBusy(slot ? 'stop' : 'count');
-        setBusySlot(slot?.slot ?? null);
-        const updated = await commands.setAgents(client, slot ? { stop: [slot.slot] } : { count: next });
-        if (!latest.current) return;
-        if (updated.desired_count !== next) {
-          setCountError('Host 返回的并行数与预期不同，请核对最新节点状态。');
-          return;
-        }
-        toast.show(
-          slot ? `槽位 #${slot.slot}（${slot.agent_id}）已停止接收新任务` :
-            next === 0 ? '已停用全部并行 Prover 槽位' : `已将期望并行 Prover 数量调整为 ${next}`,
-          { tone: 'success' },
-        );
-      } catch (error) {
-        if (!latest.current) return;
-        setCountError(sanitizeSecretError(errorMessage(error), token));
-      } finally {
-        // Configuration responses omit activity IDs. Keep the zero action
-        // locked through the activity read so a repeat can't submit it twice.
-        if (latest.current) {
-          if (next === 0) {
-            latest.current = null;
-            setCheckingStop(true);
-          }
-          agentsQuery.refresh();
-        }
-        actionPending.current = false;
-        setBusy(null);
-        setBusySlot(null);
-      }
-    },
-    [client, confirm, toast, token, agentsQuery.refresh],
-  );
-
-  const onCountSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!report) return;
-    if (!draftValid) {
-      setCountError(`请输入 0 至 ${maxInstances} 之间的整数。`);
-      return;
-    }
-    if (draftChanged) void changeSlots(parsedDraft);
-  };
+  }, [report, agentsQuery.error]);
 
   const revokeAgent = useCallback(
-    async (slot: AgentSlot) => {
-      if (actionPending.current || !latest.current || !String(slot.access_id ?? '').trim()) return;
+    async (agent: AgentActivity) => {
       const ok = await confirm({
         title: '撤销 Agent 访问授权',
-        body: (
-          <div className="account-impact">
-            <strong>槽位 #{slot.slot} · {slot.agent_id}</strong>
-            <p>最后心跳 {slot.last_seen_at ? formatTimestamp(slot.last_seen_at) : '尚未连接'}</p>
-            {slot.node_id ? <p>当前任务 {slot.node_id}</p> : null}
-            <p>该 Agent 当前会话将立即失效，正在解题的租约会被释放。其他槽位和个人访问令牌保留。</p>
-          </div>
-        ),
+        body: `确定撤销 ${agent.agent_id} 的访问授权吗？当前会话将立即失效，正在进行的任务租约会被释放。${agent.node_id ? `当前任务：${agent.node_id}` : ''}`,
         confirmLabel: '确认撤销',
         cancelLabel: '取消',
         tone: 'danger',
       });
       if (!ok || !latest.current || actionPending.current) return;
-      const current = latest.current.agents.find((row) => row.slot === slot.slot);
-      if (current?.agent_id !== slot.agent_id || current.access_id !== slot.access_id ||
-          current.node_id !== slot.node_id) {
-        toast.show('该槽位的授权或任务已变化，请核对刷新后的节点。', { tone: 'error' });
+      const current = latest.current.agents.find((row) => row.agent_id === agent.agent_id);
+      if (!current || current.access_id !== agent.access_id || current.node_id !== agent.node_id) {
+        toast.show('该 Agent 的授权或任务已变化，请核对刷新后的记录。', { tone: 'error' });
         agentsQuery.refresh();
         return;
       }
       actionPending.current = true;
+      setRevokingAgentId(agent.agent_id);
       try {
-        setBusy('revoke');
-        setBusySlot(slot.slot);
         await commands.revokeAgentAccess(client, {
-          agent_id: slot.agent_id,
-          access_id: slot.access_id,
+          agent_id: agent.agent_id,
+          access_id: agent.access_id,
         });
         if (!latest.current) return;
         onAccessRevoked();
+        toast.show(`已撤销 ${agent.agent_id} 的访问授权`, { tone: 'success' });
         agentsQuery.refresh();
-        toast.show(`已撤销 ${slot.agent_id} 的访问授权`, { tone: 'success' });
       } catch (error) {
         if (!latest.current) return;
+        const uncertain = !(error instanceof ApiError) || error.status < 400 || error.status === 408 || error.status >= 500;
+        toast.show(uncertain ? '撤销结果待确认，正在重新读取 Agent 活动。'
+          : sanitizeSecretError(errorMessage(error), token), { tone: 'error' });
         agentsQuery.refresh();
-        const message = sanitizeSecretError(errorMessage(error), String(slot.access_id));
-        toast.show(sanitizeSecretError(message, token), { tone: 'error' });
       } finally {
         actionPending.current = false;
-        setBusy(null);
-        setBusySlot(null);
+        setRevokingAgentId(null);
       }
     },
-    [client, confirm, toast, token, agentsQuery.refresh, onAccessRevoked],
+    [client, confirm, toast, agentsQuery.refresh, onAccessRevoked, token],
   );
 
-  const columns = useMemo<Array<DataColumn<AgentSlot>>>(
+  const columns = useMemo<Array<DataColumn<AgentActivity>>>(
     () => [
-      {
-        key: 'slot',
-        header: '槽位',
-        mono: true,
-        width: '72px',
-        hideOnMobile: true,
-        sortValue: (row) => row.slot,
-        render: (row) => `#${row.slot}`,
-      },
       {
         key: 'agent_id',
         header: 'Agent',
@@ -236,10 +121,8 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
         sortValue: (row) => row.agent_id,
         render: (row) => (
           <>
-            {row.agent_id}
-            <span className="account-mobile-detail">槽位 #{row.slot}</span>
-            <span className="account-mobile-detail">任务 {row.node_id || '—'}</span>
-            <span className="account-mobile-detail">心跳 {row.last_seen_at ? formatTimestamp(row.last_seen_at) : '尚未连接'}</span>
+            {row.agent_id}{' '}
+            <CopyButton text={row.agent_id} label={` Agent ID ${row.agent_id}`} />
           </>
         ),
       },
@@ -249,19 +132,13 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
         sortValue: (row) => row.status,
         render: (row) => {
           const meta = agentStatusMeta(row.status);
-          return (
-            <span className="account-status-badges">
-              <Badge tone={meta.tone}>{meta.label}</Badge>
-              <Badge tone={row.enabled ? 'flesh' : 'muted'}>{row.enabled ? '已启用' : '已停用'}</Badge>
-            </span>
-          );
+          return <Badge tone={meta.tone}>{meta.label}</Badge>;
         },
       },
       {
         key: 'node_id',
         header: '当前任务 / 租约',
         mono: true,
-        hideOnMobile: true,
         render: (row) => (row.node_id ? row.node_id : <span className="muted">—</span>),
       },
       {
@@ -273,7 +150,7 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
       },
       {
         key: 'solved_hour',
-        header: '近一小时',
+        header: '近一小时解决',
         align: 'right',
         hideOnMobile: true,
         sortValue: (row) => (isFiniteNumber(row.solved_hour) ? row.solved_hour : -1),
@@ -284,72 +161,42 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
         header: '操作',
         align: 'right',
         render: (row) => {
-          const hasAccess =
-            row.access_id !== null && row.access_id !== undefined && String(row.access_id).trim() !== '';
-          const stopping = busy === 'stop' && busySlot === row.slot;
-          const revoking = busy === 'revoke' && busySlot === row.slot;
+          if (!hasAccess(row)) return null;
+          const revoking = revokingAgentId === row.agent_id;
           return (
-            <div className="account-row-actions">
-              <CopyButton text={row.agent_id} label={`槽位 #${row.slot} 的 Agent ID`} />
-              {row.enabled ? (
-                <button
-                  type="button"
-                  className="button button-small button-quiet"
-                  disabled={blocked}
-                  onClick={() => void changeSlots(row)}
-                >
-                  {stopping ? '停止中…' : '停止槽位'}
-                </button>
-              ) : null}
-              {hasAccess ? (
-                <button
-                  type="button"
-                  className="button button-small button-quiet account-danger-outline"
-                  disabled={blocked}
-                  onClick={() => void revokeAgent(row)}
-                >
-                  {revoking ? '撤销中…' : '撤销授权'}
-                </button>
-              ) : null}
-            </div>
+            <button
+              type="button"
+              className="button button-small button-quiet account-danger-outline"
+              disabled={revokingAgentId !== null || !!agentsQuery.error}
+              onClick={() => void revokeAgent(row)}
+            >
+              {revoking ? '撤销中…' : '撤销授权'}
+            </button>
           );
         },
       },
     ],
-    [busySlot, busy, blocked, changeSlots, revokeAgent],
+    [revokingAgentId, revokeAgent, agentsQuery.error],
   );
 
-  const onlineCount = report ? onlineAgents(report) : null;
-
-  const solvedHour = report
-    ? isFiniteNumber(report.solved_hour)
-      ? report.solved_hour
-      : report.agents.some((agent) => isFiniteNumber(agent.solved_hour))
-        ? report.agents.reduce((sum, agent) => sum + (isFiniteNumber(agent.solved_hour) ? agent.solved_hour : 0), 0)
-        : null
-    : null;
-
+  const [showInactive, setShowInactive] = useState(false);
+  const active = report?.agents.filter(hasActivity) ?? [];
+  const inactive = report?.agents.filter((agent) => !hasActivity(agent) && hasAccess(agent)) ?? [];
+  const agents = showInactive ? [...active, ...inactive] : active;
   const quota = useMemo(() => (report ? normalizeAgentQuotaSummary(report) : null), [report]);
-
-  const stepBy = (delta: number) => {
-    const base = Number.isInteger(parsedDraft) ? parsedDraft : (report?.desired_count ?? 0);
-    const next = Math.min(maxInstances, Math.max(0, base + delta));
-    setDesiredDraft(String(next));
-    setCountError('');
-  };
 
   if (!agentsEnabled) {
     return (
-      <section className="card account-section" aria-label="我的在线节点与 Agent 管理">
+      <section className="card account-section" aria-label="租约与 Agent 活动">
         <div className="account-section-head">
           <div className="account-section-title">
-            <h2>我的在线节点</h2>
+            <h2>租约与 Agent 活动</h2>
             <Badge tone="muted">未启用</Badge>
           </div>
         </div>
         <div className="empty-state" role="status">
           <p className="muted">
-            当前 Host 未启用在线 Prover 实例管理能力组（agents），暂不可查看或调整并行节点槽位。
+            当前 Host 未启用租约与 Agent 活动查询（agents）。
           </p>
         </div>
       </section>
@@ -357,13 +204,10 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
   }
 
   return (
-    <section className="card account-section" aria-label="我的在线节点与 Agent 管理">
+    <section className="card account-section" aria-label="租约与 Agent 活动">
       <div className="account-section-head">
         <div className="account-section-title">
-          <h2>我的在线节点</h2>
-          {onlineCount !== null ? (
-            <Badge tone={onlineCount > 0 ? 'flesh' : 'muted'}>在线 {formatInteger(onlineCount)}</Badge>
-          ) : null}
+          <h2>租约与 Agent 活动</h2>
         </div>
         <button
           type="button"
@@ -371,40 +215,25 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
           onClick={agentsQuery.refresh}
           disabled={agentsQuery.loading}
         >
-          {agentsQuery.loading ? '刷新中…' : '刷新节点'}
+          {agentsQuery.loading ? '刷新中…' : '刷新活动'}
         </button>
       </div>
 
       {agentsQuery.error && !report ? (
-        <AgentsError error={agentsQuery.error} onRetry={agentsQuery.refresh} />
+        <AgentsError token={token} error={agentsQuery.error} onRetry={agentsQuery.refresh} />
       ) : !report ? (
         <div className="skeleton-card" aria-busy="true">
-          <span className="sr-only">正在读取在线节点…</span>
+          <span className="sr-only">正在读取租约与 Agent 活动…</span>
         </div>
       ) : (
         <>
           {agentsQuery.error ? (
             <p className="field-error" role="alert">
-              刷新节点状态失败：{sanitizeSecretError(errorMessage(agentsQuery.error), token)}
+              刷新活动失败：{sanitizeSecretError(errorMessage(agentsQuery.error), token)}
             </p>
           ) : null}
-          {checkingStop ? <p className="hint" role="status">正在核对槽位、在线状态与租约…</p> : null}
 
           <dl className="stats account-agents-stats">
-            <div className="stat">
-              <dt>在线节点</dt>
-              <dd>
-                <span className="stat-value">{formatInteger(onlineCount)}</span>
-              </dd>
-            </div>
-            <div className="stat">
-              <dt>期望并行数</dt>
-              <dd>
-                <span className="stat-value">
-                  {`${formatInteger(report.desired_count)} / ${formatInteger(report.max_instances)}`}
-                </span>
-              </dd>
-            </div>
             {quota?.supportsVerifyingSplit ? (
               <>
                 <div className="stat">
@@ -448,12 +277,6 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
                 </div>
               </>
             )}
-            <div className="stat">
-              <dt>近一小时解决</dt>
-              <dd>
-                <span className="stat-value">{formatInteger(solvedHour)}</span>
-              </dd>
-            </div>
           </dl>
 
           {quota && quota.verifying.length > 0 ? (
@@ -487,106 +310,33 @@ export function AgentsSection({ identityKey, onAccessRevoked }: AgentsSectionPro
             </div>
           ) : null}
 
-          <form className="account-agents-control" onSubmit={onCountSubmit}>
-            <div className="account-agents-control-copy">
-              <label className="account-agents-control-label" htmlFor={countInputId}>
-                并行 Prover 数量
-              </label>
-              <span className="field-hint">
-                {maxInstances > 0
-                  ? `最多启用 ${formatInteger(maxInstances)} 个槽位。设为 0 将停止领取新任务。`
-                  : '当前成员暂未分配 Prover 并行实例配额。'}
-              </span>
-              {countError ? (
-                <span className="field-error" id={`${countInputId}-error`} role="alert">
-                  {countError}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="account-agents-control-actions">
-              <div className="account-stepper">
-                <button
-                  type="button"
-                  className="account-stepper-btn"
-                  aria-label="减少并行数量"
-                  disabled={blocked || maxInstances === 0 || (Number.isInteger(parsedDraft) && parsedDraft <= 0)}
-                  onClick={() => stepBy(-1)}
-                >
-                  −
-                </button>
-                <input
-                  id={countInputId}
-                  className="account-stepper-input"
-                  aria-invalid={!draftValid || undefined}
-                  aria-describedby={countError ? `${countInputId}-error` : undefined}
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={maxInstances}
-                  step={1}
-                  disabled={blocked || maxInstances === 0}
-                  value={desiredDraft}
-                  onChange={(event) => {
-                    setDesiredDraft(event.target.value);
-                    if (countError) setCountError('');
-                  }}
-                />
-                <button
-                  type="button"
-                  className="account-stepper-btn"
-                  aria-label="增加并行数量"
-                  disabled={
-                    blocked ||
-                    maxInstances === 0 ||
-                    (Number.isInteger(parsedDraft) && parsedDraft >= maxInstances)
-                  }
-                  onClick={() => stepBy(1)}
-                >
-                  +
-                </button>
-              </div>
-              <button
-                type="submit"
-                className="button button-primary button-small"
-                disabled={blocked || maxInstances === 0 || !draftChanged}
-              >
-                {busy === 'count' ? '应用中…' : '应用并行数'}
-              </button>
-              {report.desired_count > 0 ? (
-                <button
-                  type="button"
-                  className="button button-small button-danger"
-                  disabled={blocked}
-                  onClick={() => void changeSlots(0)}
-                >
-                  全部停止
-                </button>
-              ) : null}
-            </div>
-          </form>
-
-          <p className="hint">
-            <strong>成员 {memberId}</strong> 的 Agent ID 随槽位保留，换机后请核对心跳和任务。
-            停止槽位只停止接新任务。撤销授权会断开该会话并释放解题中的租约。
-          </p>
-          <DataTable
-            rows={report.agents}
-            columns={columns}
-            rowKey={(row) => `${row.slot}:${row.agent_id}`}
-            label="在线 Prover 节点列表"
-            pageSize={10}
-            maxHeight="360px"
-            empty="暂无 Prover 节点槽位，可先调整上方并行数量或连接客户端。"
-          />
+          {inactive.length > 0 && (
+            <label>
+              <input
+                type="checkbox"
+                checked={showInactive}
+                onChange={(event) => setShowInactive(event.target.checked)}
+              />
+              显示仍有授权的离线 Agent（{inactive.length}）
+            </label>
+          )}
+          {agents.length > 0 && (
+            <DataTable
+              rows={agents}
+              columns={columns}
+              rowKey={(row) => row.agent_id}
+              label="Agent 活动与授权"
+              pageSize={10}
+              maxHeight="360px"
+            />
+          )}
         </>
       )}
     </section>
   );
 }
 
-function AgentsError({ error, onRetry }: { error: Error; onRetry: () => void }) {
-  const { token } = useSession();
+function AgentsError({ error, onRetry, token }: { error: Error; token: string; onRetry: () => void }) {
   if (error instanceof ApiError && error.status === 401) {
     return (
       <div className="empty-state" role="alert">
@@ -597,7 +347,7 @@ function AgentsError({ error, onRetry }: { error: Error; onRetry: () => void }) 
   if (error instanceof ApiError && error.status === 403) {
     return (
       <div className="empty-state">
-        <p className="muted">当前账号角色无权查看或管理 Prover 并行节点。</p>
+        <p className="muted">当前账号角色无权查看租约与 Agent 活动。</p>
       </div>
     );
   }

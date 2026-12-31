@@ -4,30 +4,48 @@
  * Raw `alerts[].message`, `worker_id`, and `online.*.members` are never rendered.
  */
 
-import { useEffect, useId, useMemo, useRef } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import { POLL_INTERVAL_MS } from '@/api/config';
-import { SubTabs, subTabPanelProps } from '@/components/ui';
+import { SubTabs, TabFallback, subTabPanelProps } from '@/components/ui';
 import { formatClock } from '@/core/format';
 import type { useLiveSnapshot } from '@/core/live';
 import { useMonitorSources, type MonitorSources } from '@/features/monitor/useMonitorSources';
-import { LeaderboardTab } from '@/features/monitor/LeaderboardTab';
-import { ModelsTab } from '@/features/monitor/ModelsTab';
 import { OverviewTab, alertLabel, taskStatusCounts } from '@/features/monitor/OverviewTab';
 import { readTime } from '@/features/monitor/QueryTime';
-import { TasksTab } from '@/features/monitor/TasksTab';
 import { MONITOR_TABS, parseMonitorTab, type MonitorTab } from '@/features/monitor/types';
 import '@/styles/monitor-join.css';
 
 export { alertLabel, parseMonitorTab, taskStatusCounts, type MonitorTab };
+
+const loadTasksTab = () => import('@/features/monitor/TasksTab');
+const loadModelsTab = () => import('@/features/monitor/ModelsTab');
+const loadLeaderboardTab = () => import('@/features/monitor/LeaderboardTab');
+
+const TasksTab = lazy(() => loadTasksTab().then((module) => ({ default: module.TasksTab })));
+const ModelsTab = lazy(() => loadModelsTab().then((module) => ({ default: module.ModelsTab })));
+const LeaderboardTab = lazy(() =>
+  loadLeaderboardTab().then((module) => ({ default: module.LeaderboardTab })),
+);
+
+const MONITOR_TAB_PREFETCH: Partial<Record<MonitorTab, () => Promise<unknown>>> = {
+  tasks: loadTasksTab,
+  models: loadModelsTab,
+  leaderboard: loadLeaderboardTab,
+};
+
+function prefetchMonitorTab(tab: MonitorTab): void {
+  const load = MONITOR_TAB_PREFETCH[tab];
+  if (load) void load().catch(() => undefined);
+}
 
 export function MonitorPage() {
   const sources = useMonitorSources();
   return <MonitorView {...sources} />;
 }
 
-export function MonitorView({ activeTab, tasksQuery, summaryQuery, rankingsQuery }: MonitorSources) {
+export function MonitorView({ activeTab, overviewQuery, tasksQuery, summaryQuery, rankingsQuery }: MonitorSources) {
   const [searchParams, setSearchParams] = useSearchParams();
   const tabsId = useId();
   const visitedTabs = useRef(new Set<MonitorTab>());
@@ -37,7 +55,9 @@ export function MonitorView({ activeTab, tasksQuery, summaryQuery, rankingsQuery
       ? summaryQuery
       : activeTab === 'leaderboard'
         ? rankingsQuery
-        : tasksQuery;
+        : activeTab === 'tasks'
+          ? tasksQuery
+          : overviewQuery;
   const { data } = activeQuery;
 
   useEffect(() => {
@@ -83,6 +103,7 @@ export function MonitorView({ activeTab, tasksQuery, summaryQuery, rankingsQuery
           onChange={handleTabChange}
           label="监控视图切换"
           idPrefix={tabsId}
+          onPrefetch={prefetchMonitorTab}
         />
       </div>
 
@@ -99,11 +120,11 @@ export function MonitorView({ activeTab, tasksQuery, summaryQuery, rankingsQuery
         return (
           <div key={tab.id} {...subTabPanelProps(tabsId, tab.id)} hidden={!isActive}>
             {tab.id === 'overview' ? (
-              tasksQuery.data ? (
-                <OverviewTab snapshot={tasksQuery.data} />
-              ) : tasksQuery.error ? (
+              overviewQuery.data ? (
+                <OverviewTab snapshot={overviewQuery.data} />
+              ) : overviewQuery.error ? (
                 <div className="card empty-state" role="alert">
-                  <p>暂时无法读取集群快照：{errorMessage(tasksQuery.error)}</p>
+                  <p>暂时无法读取集群快照：{errorMessage(overviewQuery.error)}</p>
                 </div>
               ) : (
                 <div className="monitor-grid" aria-busy="true">
@@ -112,16 +133,25 @@ export function MonitorView({ activeTab, tasksQuery, summaryQuery, rankingsQuery
                   ))}
                 </div>
               )
-            ) : tab.id === 'tasks' ? (
-              <TasksTab
-                active={isActive}
-                snapshot={tasksQuery.data}
-                snapshotLoading={!tasksQuery.data && !tasksQuery.error}
-              />
-            ) : tab.id === 'models' ? (
-              <ModelsTab active={isActive} snapshot={summaryQuery.data} />
             ) : (
-              <LeaderboardTab active={isActive} snapshot={rankingsQuery.data} failed={Boolean(rankingsQuery.error)} retry={rankingsQuery.refresh} />
+              <Suspense fallback={<TabFallback label="正在加载监控页签…" />}>
+                {tab.id === 'tasks' ? (
+                  <TasksTab
+                    active={isActive}
+                    snapshot={tasksQuery.data}
+                    snapshotLoading={!tasksQuery.data && !tasksQuery.error}
+                  />
+                ) : tab.id === 'models' ? (
+                  <ModelsTab active={isActive} snapshot={summaryQuery.data} />
+                ) : (
+                  <LeaderboardTab
+                    active={isActive}
+                    snapshot={rankingsQuery.data}
+                    failed={Boolean(rankingsQuery.error)}
+                    retry={rankingsQuery.refresh}
+                  />
+                )}
+              </Suspense>
             )}
           </div>
         );

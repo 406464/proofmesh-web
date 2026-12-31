@@ -6,7 +6,7 @@
  *      public or overview monitor views).
  */
 
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasVerifierPool, POLL_INTERVAL_MS } from '@/api/config';
@@ -44,6 +44,68 @@ const DEFAULT_TIER_LABELS: Record<string, string> = {
 function queueNodeUrl(row: QueueItem) {
   return `/workbench/${encodeURIComponent(row.task_id)}?tab=tree&node=${encodeURIComponent(row.node_id)}`;
 }
+const EMPTY_QUEUE_ROWS: QueueItem[] = [];
+
+const TierCatalogGrid = memo(function TierCatalogGrid({
+  keys,
+  tierMap,
+}: {
+  keys: string[];
+  tierMap: Map<string, { models: string[]; label?: string; description?: string }>;
+}) {
+  return (
+    <div className="tier-grid">
+      {keys.map((tier) => {
+        const info = tierMap.get(tier)!;
+        return (
+          <article key={tier} className="tier-card">
+            <div className="tier-card-head">
+              <span className="tier-letter">
+                <Badge tone={tierTone(tier)}>{tier}</Badge>
+                <span>{info.label ?? DEFAULT_TIER_LABELS[tier] ?? tier}</span>
+              </span>
+              <span className="card-meta">{formatInteger(info.models.length)} 个示例</span>
+            </div>
+            {info.description ? <p className="tier-desc">{info.description}</p> : null}
+            {info.models.length ? (
+              <ul className="tier-models">
+                {info.models.map((model) => (
+                  <li key={model}>{model}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">暂无示例模型</p>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+});
+
+const DispatchQueueTable = memo(function DispatchQueueTable({
+  rows,
+  columns,
+  loading,
+  onRowClick,
+}: {
+  rows: QueueItem[];
+  columns: Array<DataColumn<QueueItem>>;
+  loading: boolean;
+  onRowClick: (row: QueueItem) => void;
+}) {
+  return (
+    <DataTable
+      rows={rows}
+      columns={columns}
+      rowKey={(row) => `${row.task_id}:${row.node_id}`}
+      label="调度队列列表"
+      loading={loading}
+      onRowClick={onRowClick}
+      empty="当前条件下未返回候选节点"
+    />
+  );
+});
 
 function QueueDependencyStatus({ row }: { row: QueueItem }) {
   const state = row.solvability;
@@ -98,12 +160,22 @@ function QueueDependencyStatus({ row }: { row: QueueItem }) {
 }
 
 export const ModelsTab = memo(function ModelsTab({ snapshot, active }: { snapshot: LiveSnapshot | null; active: boolean }) {
-  const { bootstrap, bootstrapReady, authEpoch, connected } = useSessionAccess();
+  const { bootstrap, bootstrapReady, authEpoch, connected, client } = useSessionAccess();
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('proofmesh-model-tiers');
+    channel.onmessage = () => {
+      client.clearReadCache();
+      setRevision((value) => value + 1);
+    };
+    return () => channel.close();
+  }, [client]);
   const identity = `${authEpoch}:${connected}`;
   return (
     <div className="tab-section">
-      <ModelTiersSection key={`tier:${identity}`} snapshot={snapshot} active={active} />
-      <DispatchQueueSection key={`queue:${identity}`} active={active} />
+      <ModelTiersSection key={`tier:${identity}`} snapshot={snapshot} active={active} revision={revision} />
+      <DispatchQueueSection key={`queue:${identity}`} active={active} revision={revision} />
       {bootstrapReady && hasVerifierPool(bootstrap) && <VerifierHealthSection snapshot={snapshot} active={active} />}
     </div>
   );
@@ -111,24 +183,26 @@ export const ModelsTab = memo(function ModelsTab({ snapshot, active }: { snapsho
 
 /* ----------------------------- 1. model tiers ----------------------------- */
 
-function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null; active: boolean }) {
+function ModelTiersSection({ snapshot, active, revision }: { snapshot: LiveSnapshot | null; active: boolean; revision: number }) {
   const { client, authEpoch, bootstrapReady } = useSessionAccess();
   const [modelInput, setModelInput] = useState('');
-  const [lookupResult, setLookupResult] = useState<ModelCatalog['classification'] | null>(null);
-  const [lookupError, setLookupError] = useState('');
-  const [lookupBusy, setLookupBusy] = useState(false);
-  const lookupRequest = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    setLookupBusy(false);
-    return () => {
-      lookupRequest.current?.abort();
-      lookupRequest.current = null;
-    };
-  }, [active, authEpoch]);
+  const [lookupId, setLookupId] = useState<string | null>(null);
+  const lookup = useMonitorQuery({
+    enabled: active && bootstrapReady,
+    interval: 0,
+    key: lookupId ? `lookup:${authEpoch}:${revision}:${lookupId}` : null,
+    fetcher: async (signal) => {
+      const { classification } = await reads.modelTiers(client, lookupId ?? undefined, signal);
+      if (!classification?.tier || !classification.model_id) throw new Error('Host 未返回此模型的分级。');
+      return classification;
+    },
+  });
+  const lookupBusy = lookup.loading;
+  const lookupResult = !lookupBusy && !lookup.error ? lookup.data : null;
+  const lookupError = lookupId === '' ? '请输入要查询的 model_id' : lookup.error ? errorMessage(lookup.error) : '';
 
   const catalogQuery = useMonitorQuery<ModelCatalog>({
-    key: `monitor-model-tiers:${authEpoch}`,
+    key: `monitor-model-tiers:${authEpoch}:${revision}`,
     enabled: active && bootstrapReady,
     interval: 4 * POLL_INTERVAL_MS, // Configuration changes less often than the queue.
     fetcher: (signal) => reads.modelTiers(client, undefined, signal),
@@ -173,47 +247,16 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
   }, [catalogQuery.data, snapshot?.model_tiers_summary]);
 
   const resetLookup = (next: string) => {
-    lookupRequest.current?.abort();
-    lookupRequest.current = null;
-    setLookupBusy(false);
     setModelInput(next);
-    setLookupResult(null);
-    setLookupError('');
+    setLookupId(null);
   };
 
-  const handleLookup = async (event: FormEvent<HTMLFormElement>) => {
+  const handleLookup = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!active || !bootstrapReady || lookupRequest.current) return;
+    if (!active || !bootstrapReady || lookupBusy) return;
     const trimmed = modelInput.trim();
-    if (!trimmed) {
-      setLookupResult(null);
-      setLookupError('请输入要查询的 model_id');
-      return;
-    }
-    setLookupResult(null);
-    setLookupError('');
-    setLookupBusy(true);
-    const controller = new AbortController();
-    lookupRequest.current = controller;
-    try {
-      const result = await reads.modelTiers(client, trimmed, controller.signal);
-      if (controller.signal.aborted) return;
-      if (!result.classification?.tier || !result.classification.model_id) {
-        setLookupError('Host 未返回此模型的分级。');
-      } else {
-        const classified: NonNullable<ModelCatalog['classification']> & { matched_by?: string } = result.classification;
-        setLookupResult({ ...classified, source: classified.source ?? classified.matched_by });
-      }
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      setLookupResult(null);
-      setLookupError(errorMessage(error));
-    } finally {
-      if (lookupRequest.current === controller) {
-        lookupRequest.current = null;
-        setLookupBusy(false);
-      }
-    }
+    if (trimmed === lookupId) lookup.refresh();
+    else setLookupId(trimmed);
   };
 
   return (
@@ -225,7 +268,7 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
           {!catalogQuery.data && tiersView.keys.length > 0 && (
             <span className="card-meta">来源：集群快照</span>
           )}
-          <p className="section-intro">按模型数学能力划分档位，用于节点路由与骨架补全调度。</p>
+          <p className="section-intro">试查和队列预览使用当前身份的有效档位，可能与管理员维护的全局目录不同。</p>
         </div>
         {tiersView.sources.length ? (
           <span className="card-meta">基准：{tiersView.sources.join(' · ')}</span>
@@ -285,7 +328,12 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
             {lookupResult.tier} 档
             {tiersView.labels[lookupResult.tier] ? ` · ${tiersView.labels[lookupResult.tier]}` : ''}
           </Badge>
-          {lookupResult.source ? <span className="muted">匹配来源：{lookupResult.source}</span> : null}
+          {lookupResult.canonical_model && lookupResult.canonical_model !== lookupResult.model_id ? (
+            <span className="muted">规范 ID：{lookupResult.canonical_model}</span>
+          ) : null}
+          {lookupResult.matched_by || lookupResult.source ? (
+            <span className="muted">匹配来源：{lookupResult.matched_by ?? lookupResult.source}</span>
+          ) : null}
         </div>
       ) : null}
 
@@ -304,32 +352,7 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
           ))}
         </div>
       ) : tiersView.keys.length ? (
-        <div className="tier-grid">
-          {tiersView.keys.map((tier) => {
-            const info = tiersView.tierMap.get(tier)!;
-            return (
-              <article key={tier} className="tier-card">
-                <div className="tier-card-head">
-                  <span className="tier-letter">
-                    <Badge tone={tierTone(tier)}>{tier}</Badge>
-                    <span>{info.label ?? DEFAULT_TIER_LABELS[tier] ?? tier}</span>
-                  </span>
-                  <span className="card-meta">{formatInteger(info.models.length)} 个示例</span>
-                </div>
-                {info.description ? <p className="tier-desc">{info.description}</p> : null}
-                {info.models.length ? (
-                  <ul className="tier-models">
-                    {info.models.map((model) => (
-                      <li key={model}>{model}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="muted">暂无示例模型</p>
-                )}
-              </article>
-            );
-          })}
-        </div>
+        <TierCatalogGrid keys={tiersView.keys} tierMap={tiersView.tierMap} />
       ) : catalogQuery.error ? null : (
         <p className="muted" style={{ marginTop: 16 }}>
           暂无模型分级数据
@@ -341,7 +364,7 @@ function ModelTiersSection({ snapshot, active }: { snapshot: LiveSnapshot | null
 
 /* ---------------------------- 2. dispatch queue --------------------------- */
 
-const DispatchQueueSection = memo(function DispatchQueueSection({ active }: { active: boolean }) {
+const DispatchQueueSection = memo(function DispatchQueueSection({ active, revision }: { active: boolean; revision: number }) {
   const { client, canOpenWorkbench, authEpoch, bootstrapReady } = useSessionAccess();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -360,7 +383,7 @@ const DispatchQueueSection = memo(function DispatchQueueSection({ active }: { ac
   const canQuery = bootstrapReady && canOpenWorkbench;
 
   const queueQuery = useMonitorQuery<DispatchQueue>({
-    key: `monitor-dispatch:${authEpoch}:${appliedModel}:${readyOnly ? '1' : '0'}`,
+    key: `monitor-dispatch:${authEpoch}:${revision}:${appliedModel}:${readyOnly ? '1' : '0'}`,
     enabled: active && canQuery,
     fetcher: (signal) =>
       reads.dispatchQueue(
@@ -435,6 +458,14 @@ const DispatchQueueSection = memo(function DispatchQueueSection({ active }: { ac
       },
     ],
     [],
+  );
+
+  const queueRows = queueQuery.data?.queue ?? EMPTY_QUEUE_ROWS;
+  const handleQueueRowClick = useCallback(
+    (row: QueueItem) => {
+      navigate(queueNodeUrl(row));
+    },
+    [navigate],
   );
 
   const onApply = (event: FormEvent<HTMLFormElement>) => {
@@ -542,15 +573,12 @@ const DispatchQueueSection = memo(function DispatchQueueSection({ active }: { ac
                 </>
               ) : null}
 
-              <DataTable
-                filterKey={`${readyOnly}:${appliedModel}`}
-                rows={queueQuery.data?.queue ?? []}
+              <DispatchQueueTable
+                key={JSON.stringify([appliedModel, readyOnly])}
+                rows={queueRows}
                 columns={columns}
-                rowKey={(row) => `${row.task_id}:${row.node_id}`}
-                label="调度队列列表"
-                loading={!queueQuery.data && !queueQuery.error}
-                onRowClick={(row) => navigate(queueNodeUrl(row))}
-                empty="当前条件下未返回候选节点"
+                loading={queueQuery.loading && !queueQuery.data}
+                onRowClick={handleQueueRowClick}
               />
             </div>
           )}
@@ -594,6 +622,15 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
     () => orderWorkersByDefault(poolQuery.data?.workers ?? []),
     [poolQuery.data],
   );
+  const workerCounts = useMemo(() => {
+    let online = 0;
+    let trusted = 0;
+    for (const row of workerRows) {
+      if (isWorkerOnline(row)) online += 1;
+      if (!isWorkerQuarantined(row) && Boolean(row.trusted)) trusted += 1;
+    }
+    return { online, trusted };
+  }, [workerRows]);
 
   const columns = useMemo<Array<DataColumn<PoolWorker>>>(
     () => [
@@ -795,7 +832,7 @@ function VerifierHealthSection({ snapshot, active }: { snapshot: LiveSnapshot | 
                 </div>
               </dl>
               <QueueCapacity groups={groups} />
-              <p className="hint">本次返回 {formatInteger(workerRows.length)} 行节点明细。槽位占用按运行数和并发上限显示。</p>
+              <p className="hint">本次返回 {formatInteger(workerRows.length)} 行节点明细，其中在线 {formatInteger(workerCounts.online)}，登记可信 {formatInteger(workerCounts.trusted)}。槽位占用按运行数和并发上限显示。</p>
             </>
           ) : null}
 

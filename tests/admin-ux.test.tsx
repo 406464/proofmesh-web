@@ -5,6 +5,7 @@ import { POLL_INTERVAL_MS } from '../src/api/config';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
 import { SessionProvider } from '../src/core/session';
 import { AdminPage } from '../src/pages/AdminPage';
+import verifierHost from './fixtures/verifier-host-4.7.json';
 import { mockHost, type Route } from './helpers';
 
 const worker = {
@@ -48,6 +49,21 @@ afterEach(() => {
 });
 
 describe('Admin verifier sources', () => {
+  it.each([
+    [{}, '正式上报 3（待确认） · 草稿可用 3'],
+    [{ available_trusted_slots: 0, trusted_dispatch: false }, '正式上报 0（当前不可接） · 草稿可用 3'],
+    [{ trusted_dispatch: true, capacity_expires_at: 1 }, '正式上报 3（当前不可接） · 草稿上报 3（当前不可接）'],
+  ] as const)('treats capacity_reason=ok as ready without overriding dispatch restrictions: %j', async (patch, expected) => {
+    const { overview, verifiers } = verifierHost;
+    mount('verifiers', {
+      '/api/admin/overview': { body: overview },
+      '/api/verifiers': { body: { ...verifiers, workers: [{ ...verifiers.workers[0], ...patch }] } },
+    });
+    const row = (await screen.findByText(expected)).closest('tr')!;
+    expect(row).toHaveTextContent('example-worker');
+    expect(row).not.toHaveTextContent('资源受限：ok');
+  });
+
   it('offers the pool without admin-control and never calls the disabled overview', async () => {
     const { count, writes } = mount('overview', {
       '/api/web/bootstrap': { body: { github_enabled: true, github_bound: true, github_username: 'operator',

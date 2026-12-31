@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reads } from '../src/api/endpoints';
 import type { TreeOverview, TreeRow } from '../src/api/taskTree';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
-import { SessionProvider, writeStoredToken } from '../src/core/session';
+import { SessionProvider, useSession, writeStoredToken } from '../src/core/session';
 import { WorkbenchPage } from '../src/pages/WorkbenchPage';
 import { mockHost, type Route } from './helpers';
 
@@ -38,7 +38,7 @@ const detail = {
 const editorRow = { node_id: 'leaf', status: 'OPEN', version: 1 };
 const draft = '?tab=draft&node=leaf';
 
-function mount(search: string, extra: Record<string, Route> = {}, capabilities = {}) {
+function mount(search: string, extra: Record<string, Route> = {}, capabilities = {}, controls?: React.ReactNode) {
   writeStoredToken('mock-planner');
   const { calls } = mockHost({
     '/api/web/bootstrap': { body: {
@@ -58,10 +58,11 @@ function mount(search: string, extra: Record<string, Route> = {}, capabilities =
   });
   const router = createMemoryRouter([{
     path: '/workbench/:taskId?',
-    element: <SessionProvider><ToastProvider><ConfirmProvider><WorkbenchPage /></ConfirmProvider></ToastProvider></SessionProvider>,
+    element: <SessionProvider>{controls}<ToastProvider><ConfirmProvider><WorkbenchPage /></ConfirmProvider></ToastProvider></SessionProvider>,
   }], { initialEntries: ['/workbench/' + id + search] });
   render(<RouterProvider router={router} />);
   return {
+    router,
     get: () => calls.filter(c => c.method === 'GET' && c.path.startsWith('/api/tasks')).map(c => c.path),
     writes: () => calls.filter(c => c.method === 'POST'),
   };
@@ -74,6 +75,158 @@ afterEach(() => {
 });
 
 describe('workbench read projections', () => {
+  it.each([
+    ['legacy summary', summary, 403],
+    ['paged overview', tree, 404],
+    ['editor only', index, 403],
+  ] as const)('keeps only local text and the leave guard when the %s rejects a refresh', async (_, endpoint, status) => {
+    let denied = false;
+    const data = endpoint === summary ? { ...header, nodes: [detail] } :
+      endpoint === tree ? header : { task_id: id, nodes: [editorRow] };
+    const { writes } = mount(draft, {
+      [endpoint]: () => denied ? { status, body: { error: 'access denied' } } : { body: data },
+      [base + '/notes?limit=50']: { body: { notes: [
+        { note_id: 1, kind: 'proof_idea', content: 'private timeline text' },
+      ] } },
+    }, { task_tree_pages: endpoint !== summary });
+    await screen.findByText(/ActualFrozenStatement/);
+    const change = (label: RegExp, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    change(/草稿 Lean 代码/, 'by exact keep_local');
+    change(/辅助引理/, 'lemma keep_local : True := trivial');
+    change(/额外导入/, 'Local.Import');
+    fireEvent.click(screen.getByRole('tab', { name: /笔记与公告/ }));
+    await screen.findByText('private timeline text');
+    change(/关联节点/, 'leaf');
+    change(/内容 \*/, 'my unpublished note');
+    denied = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    const recovery = await screen.findByRole('region', { name: '本地未保存内容' });
+    for (const text of ['by exact keep_local', 'lemma keep_local : True := trivial', 'Local.Import', 'my unpublished note']) {
+      expect(within(recovery).getByText(text)).toBeVisible();
+    }
+    expect(within(recovery).getAllByRole('button', { name: /复制/ })).toHaveLength(4);
+    expect(document.body).not.toHaveTextContent(/ActualFrozenStatement|private timeline text|认领此节点|提交草稿验证|发布笔记/);
+    expect(screen.queryByLabelText(/草稿 Lean 代码/)).toBeNull();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /← 返回目录/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('未发布的笔记、Lean 草稿');
+    fireEvent.click(within(dialog).getByText('留在任务'));
+    denied = false;
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByLabelText(/内容 \*/)).toHaveValue('my unpublished note');
+    expect(screen.getByLabelText(/关联节点/)).toHaveValue('leaf');
+    fireEvent.click(screen.getByRole('tab', { name: '草稿验证' }));
+    await screen.findByText(/ActualFrozenStatement/);
+    expect(screen.getByLabelText(/草稿 Lean 代码/)).toHaveValue('by exact keep_local');
+    expect(screen.getByLabelText(/辅助引理/)).toHaveValue('lemma keep_local : True := trivial');
+    expect(screen.getByLabelText(/额外导入/)).toHaveValue('Local.Import');
+    expect(writes()).toEqual([]);
+  });
+
+  it('withdraws summary notes and posting on a timeline denial, retaining the local note until a successful read', async () => {
+    let status = 200;
+    const { writes } = mount('?tab=notes', {
+      [tree]: { body: { ...header, recent_notes: [{ note_id: 1, kind: 'proof_idea', content: 'older timeline' }] } },
+      [base + '/notes?limit=50']: () => status === 200
+        ? { body: { notes: [{ note_id: 2, kind: 'proof_idea', content: 'fresh timeline' }] } }
+        : { status, body: { error: 'timeline failed' } },
+    });
+    await screen.findByText('fresh timeline');
+    fireEvent.change(screen.getByLabelText(/内容 \*/), { target: { value: 'unpublished text' } });
+    status = 403;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await screen.findByText(/读取笔记失败/);
+    for (const code of [503, 200]) {
+      expect(document.body).not.toHaveTextContent(/fresh timeline|older timeline|发布笔记/);
+      expect(screen.getByText('unpublished text')).toBeVisible();
+      expect(screen.getByRole('button', { name: '复制未发布的笔记' })).toBeEnabled();
+      expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+      status = code;
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+    }
+    expect(await screen.findByText('fresh timeline')).toBeVisible();
+    expect(screen.getByLabelText(/内容 \*/)).toHaveValue('unpublished text');
+    expect(writes()).toEqual([]);
+  });
+
+  it('saves only the modified policy fields for copying without applying them to a changed remote policy', async () => {
+    let denied = false;
+    let tags = ['old-remote-tag'];
+    const { writes } = mount('?tab=proposals', {
+      [tree]: () => denied ? { status: 404, body: {} } : { body: { ...header, tags, pending_proposals: [] } },
+    });
+    fireEvent.change(await screen.findByLabelText(/任务标签/), { target: { value: 'my-local-tag' } });
+    denied = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    const backup = await screen.findByRole('region', { name: '未保存的策略或审批说明' });
+    expect(backup).toHaveTextContent('my-local-tag');
+    expect(backup).not.toHaveTextContent(/old-remote-tag|Planner/);
+    expect(within(backup).getByRole('button', { name: /复制/ })).toBeEnabled();
+    expect(screen.queryByLabelText(/任务标签/)).toBeNull();
+    denied = false;
+    tags = ['replacement'];
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByLabelText(/任务标签/)).toHaveValue('replacement');
+    expect(screen.getByText(/my-local-tag/)).toBeVisible();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '丢弃副本' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '取消' }));
+    expect(screen.getByText(/my-local-tag/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '丢弃副本' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认丢弃' }));
+    await waitFor(() => expect(screen.queryByText(/my-local-tag/)).toBeNull());
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+    expect(writes()).toEqual([]);
+  });
+
+  it('removes the recovery copy after an explicit exit, including on a later return', async () => {
+    let denied = false;
+    const { router } = mount(draft, {
+      [tree]: () => denied ? { status: 403, body: { error: 'access denied' } } : { body: header },
+    });
+    const editor = await screen.findByLabelText(/草稿 Lean 代码/);
+    fireEvent.change(editor, { target: { value: 'discarded proof' } });
+    denied = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await screen.findByText('discarded proof');
+    fireEvent.click(screen.getByRole('button', { name: /← 返回目录/ }));
+    fireEvent.click(await screen.findByText('丢弃并离开'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/workbench'));
+    denied = false;
+    await act(async () => { await router.navigate(-1); });
+    expect(await screen.findByLabelText(/草稿 Lean 代码/)).toHaveValue('');
+    expect(document.body).not.toHaveTextContent('discarded proof');
+  });
+
+  it('clears recovery data when another credential replaces the current one', async () => {
+    let member = 'Planner';
+    let denied = false;
+    let switchToken!: (token: string) => boolean;
+    function ChangeToken() {
+      switchToken = useSession().setToken;
+      return null;
+    }
+    mount(draft, {
+      '/api/health': () => ({ body: { ok: true, role: 'planner', roles: ['planner'], member_id: member } }),
+      [tree]: () => denied ? { status: 404, body: { error: 'access denied' } } : { body: header },
+    }, {}, <ChangeToken />);
+    fireEvent.change(await screen.findByLabelText(/草稿 Lean 代码/), { target: { value: 'first member proof' } });
+    denied = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新任务' }));
+    await screen.findByText('first member proof');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    act(() => { expect(switchToken('mock-other')).toBe(false); });
+    expect(screen.getByText('first member proof')).toBeVisible();
+    member = 'Other';
+    denied = false;
+    act(() => { expect(switchToken('mock-other')).toBe(true); });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(document.body).not.toHaveTextContent('first member proof');
+    expect(await screen.findByLabelText(/草稿 Lean 代码/)).toHaveValue('');
+  });
+
   it('starts the editor in parallel with the overview and fetches only one selected statement', async () => {
     let release!: (value: TreeOverview) => void;
     const delayed = new Promise<TreeOverview>(resolve => { release = resolve; });

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionProvider } from '../src/core/session';
-import { installCommand, joinPath, type Platform } from '../src/features/join/install';
+import { installCommand, joinPath, type Platform } from '../src/core/install';
 import { JoinPage } from '../src/pages/JoinPage';
 import { mockHost, type Route } from './helpers';
 
@@ -40,11 +40,11 @@ afterEach(() => {
 
 describe('installation consent and role persistence', () => {
   it.each([
-    ['windows', '& ([scriptblock]::Create((irm https://team.example/install.ps1))) -NoAutoUpgrade researcher planner verifier'],
-    ['linux', 'curl -fsSL https://team.example/install.sh | sh -s -- researcher planner verifier --no-auto-upgrade'],
-    ['macos', 'curl -fsSL https://team.example/install.sh | sh -s -- researcher planner verifier --no-auto-upgrade'],
+    ['windows', '& ([scriptblock]::Create((irm https://team.example/install.ps1))) -NoAutoUpgrade prover planner verifier'],
+    ['linux', 'curl -fsSL https://team.example/install.sh | sh -s -- prover planner verifier --no-auto-upgrade'],
+    ['macos', 'curl -fsSL https://team.example/install.sh | sh -s -- prover planner verifier --no-auto-upgrade'],
   ] as const)('keeps preview, actual clipboard and assistant instructions identical on %s', async (platform, expected) => {
-    join(joinPath(['verifier', 'researcher', 'planner'], platform));
+    join(joinPath(['verifier', 'prover', 'planner'], platform));
     await screen.findByRole('switch');
     expect(command()).toBe(expected);
     expect(prompt()).toContain(`使用安装命令 ${expected}。`);
@@ -98,11 +98,11 @@ describe('installation consent and role persistence', () => {
     join('/join?role=researcher&role=bad%3Bsh&code=pmi_secret&platform=android#invite');
     await screen.findByText(/请选择运行助手或节点的电脑系统/);
     expect(command()).toBeUndefined();
-    expect(await copy('复制电脑接入链接')).toBe(`${location.origin}/join?role=researcher#quick-start`);
+    expect(await copy('复制电脑接入链接')).toBe(`${location.origin}/join?role=prover#quick-start`);
     fireEvent.click(screen.getByRole('tab', { name: 'macOS' }));
     fireEvent.click(byRole(/^Verifier/));
     fireEvent.click(screen.getByRole('switch'));
-    expect(await copy('复制电脑接入链接')).toBe(`${location.origin}/join?role=researcher&role=verifier&platform=macos#quick-start`);
+    expect(await copy('复制电脑接入链接')).toBe(`${location.origin}/join?role=prover&role=verifier&platform=macos#quick-start`);
     expect(prompt()).not.toMatch(/pmi_secret|bad;sh/);
   });
 
@@ -120,7 +120,7 @@ describe('installation consent and role persistence', () => {
     expect(command()).toMatch(/ -NoAutoUpgrade verifier$/);
   });
 
-  it('checks the actual assistant, without writes, and routes research independently of proof work', async () => {
+  it('maps legacy researcher links to Prover and checks the assistant without writes', async () => {
     const calls = join('/join?role=researcher&platform=linux');
     await screen.findByRole('button', { name: '复制只读检查说明' });
     const check = await copy('复制只读检查说明');
@@ -128,7 +128,8 @@ describe('installation consent and role persistence', () => {
     expect(check).toContain('tools/list');
     expect(check).toContain('不领取');
     expect(screen.getByRole('link', { name: '研究项目' })).toHaveAttribute('href', '/projects');
-    expect(screen.queryByRole('link', { name: '证明工作台' })).toBeNull();
+    expect(screen.getByRole('link', { name: '证明工作台' })).toHaveAttribute('href', '/workbench');
+    expect(command()).toMatch(/ -- prover$/);
     expect(screen.getByText(/工具列表为空/)).toBeInTheDocument();
     expect(screen.getByText(/设备码过期/)).toBeInTheDocument();
     expect(calls).toEqual([{ method: 'GET', path: '/api/web/bootstrap' }]);

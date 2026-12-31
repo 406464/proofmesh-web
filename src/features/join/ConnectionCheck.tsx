@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
 import { CopyButton } from '@/components/ui';
+import { projectApi } from '@/api/config';
 import { useSession } from '@/core/session';
-import type { InstallRole } from './install';
+import type { InstallRole } from '@/core/install';
 
 interface ConnectionCheckProps {
   roles: InstallRole[];
@@ -10,13 +11,13 @@ interface ConnectionCheckProps {
 }
 
 export function ConnectionCheck({ roles, assistant, verifier }: ConnectionCheckProps) {
-  const { verifierOnly, connected, rolesReady, isPlanner, isProver, isVerifier } = useSession();
+  const { bootstrap, verifierOnly, connected, rolesReady, isPlanner, isProver, isVerifier } = useSession();
   const check = [
     '只读检查当前助手的 ProofMesh MCP 配置。请核对站点，分别运行 initialize 和 tools/list，',
     `确认 ${roles.filter((role) => role !== 'verifier').join('、')} 对应工具可用。`,
     '只报告结果和缺失的权限，不读取或输出令牌，不领取、提交或修改任何任务。',
   ].join('');
-  const available = { prover: isProver, researcher: isProver, planner: isPlanner, verifier: isVerifier };
+  const available = { prover: isProver, planner: isPlanner, verifier: isVerifier };
   return (
     <section className="join-check" aria-label="本机接入检查">
       <h3 className="step-title"><span className="step-num">4</span>如何确认接入成功？</h3>
@@ -41,7 +42,7 @@ export function ConnectionCheck({ roles, assistant, verifier }: ConnectionCheckP
             {verifierOnly ? '当前网页账号仅可核验，请切换到有相应权限的账号。' : (
               <>
                 {(roles.includes('prover') || roles.includes('planner')) && <Link to="/workbench">证明工作台</Link>}
-                {roles.includes('researcher') && <Link to="/projects">研究项目</Link>}
+                {roles.includes('prover') && projectApi(bootstrap) !== 'disabled' && <Link to="/projects">研究项目</Link>}
                 <span><Link to="/monitor">集群监控</Link> 仅显示整体活动</span>
               </>
             )}

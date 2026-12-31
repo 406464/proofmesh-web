@@ -4,10 +4,10 @@
  * v2 avocado minimalist aesthetic with shared UI primitives.
  */
 
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useBeforeUnload, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { hasMcpCapability, hasVerifierPool } from '@/api/config';
+import { hasMcpCapability, hasPlannerFlow, hasVerifierPool } from '@/api/config';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult, NOTE_PAGE_SIZE, reads } from '@/api/endpoints';
 import type { ProposalRow, TaskDetail, TaskListItem, TaskNote } from '@/api/types';
@@ -18,6 +18,8 @@ import { MemberAuthGate } from '@/components/MemberAuthGate';
 import { Badge, CopyButton, Modal, SubTabs, TabFallback, subTabPanelProps, type SubTab } from '@/components/ui';
 import { formatClock, formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
+import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
+import { createLocalEdits, LocalEditsContext, LocalEditsPreview, StrategyBackup, UnavailableNotes } from '@/features/workbench/DraftRevisions';
 import { canPrefetchCode, routeChunk } from '@/core/routeChunk';
 import { useSessionAccess } from '@/core/session';
 import { CreateTaskModal } from '@/features/workbench/CreateTaskModal';
@@ -30,11 +32,13 @@ import { parseWorkbenchTab, type WorkbenchTabId } from '@/features/workbench/tab
 import { useWorkbenchReads } from '@/features/workbench/useWorkbenchReads';
 import {
   canManageTask,
+  capSelectOptions,
   taskNodeCounts,
   taskProgress,
   taskStatusMeta,
   stripUntrustedDelimiter,
   unwrapNotesEnvelope,
+  useCappedSelectFilter,
 } from '@/features/workbench/utils';
 import '@/styles/workbench.css';
 
@@ -94,7 +98,15 @@ export function WorkbenchPage() {
     session.bootstrapReady && session.canOpenWorkbench && session.rolesReady && !verifierOnly;
   const canVerifyDraft = showDraft && hasMcp && session.connected && session.rolesReady && !verifierOnly;
 
-  const [createOpen, setCreateOpen] = useState(false);
+  // A health poll may suspend creation for the same member. Keep their
+  // unsent draft mounted, but never transfer it to a different session.
+  const createIdentity = JSON.stringify([session.authEpoch, session.memberId]);
+  const [createOwner, setCreateOwner] = useState<string | null>(null);
+  const [catalogRevision, bumpCatalogRevision] = useReducer((revision: number) => revision + 1, 0);
+  useEffect(() => {
+    setCreateOwner(owner => owner === createIdentity ? owner : null);
+  }, [createIdentity]);
+  const [guideKey, setGuideKey] = useState<string | null>(null);
   const editorKey = JSON.stringify([taskId, session.memberId, session.authEpoch]);
   const [visitedTabs, setVisitedTabs] = useState<Set<WorkbenchTabId>>(() => new Set());
   const selectTab = useCallback((tab: WorkbenchTabId, replace = false) => {
@@ -109,15 +121,31 @@ export function WorkbenchPage() {
   const activeTab = hiddenTab ? 'tree' : selectedTab;
   useEffect(() => {
     setVisitedTabs(new Set());
+    setGuideKey((key) => key === editorKey ? key : null);
   }, [editorKey]);
 
   const needsNodes = activeTab === 'notes' || activeTab === 'proposals' || activeTab === 'draft';
   const {
-    tasksQuery, choicesQuery, taskQuery, waitingForNodes, nodeListError, showDirectory, openSwitcher,
-    treeRevision, refreshOverview, observeNodeDetail, editorUpdatedAt, editorLoading,
+    tasksQuery, switcherQuery, switcherChoices, taskQuery, waitingForNodes, nodeListError,
+    editorLoading, editorUpdatedAt, pagedCatalog, disablePagedCatalog, showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
   } = useWorkbenchReads(taskId, canLoadWorkbench, needsNodes);
   const tasks: TaskListItem[] = tasksQuery.data ?? [];
-  const choices = choicesQuery.data ?? [];
+  const {
+    isLarge: isLargeSwitcher,
+    filter: switcherFilter,
+    setFilter: setSwitcherFilter,
+    effectiveQuery: effectiveSwitcherQuery,
+  } = useCappedSelectFilter(switcherChoices.length);
+  const cappedSwitcher = useMemo(
+    () =>
+      capSelectOptions(switcherChoices, {
+        query: effectiveSwitcherQuery,
+        selectedKey: taskId,
+        keyOf: (item) => item.task_id,
+        textOf: (item) => `${item.module_name} ${item.task_id}`,
+      }),
+    [switcherChoices, effectiveSwitcherQuery, taskId],
+  );
   const task = taskQuery.data?.task_id === taskId ? taskQuery.data : null;
   useRememberTask(canLoadWorkbench && task && !taskQuery.error ? taskId : undefined);
   useEffect(() => {
@@ -150,10 +178,12 @@ export function WorkbenchPage() {
   }, [taskId, task?.module_name]);
 
   // Keep the last loaded counts when switching tabs, but only fetch the visible list.
-  const listKey = canLoadWorkbench && task ? editorKey : null;
+  const editorDenied = nodeListError instanceof ApiError && (nodeListError.unauthorized || nodeListError.status === 404);
+  const listKey = canLoadWorkbench && task && !editorDenied ? editorKey : null;
   // Keep only completed pages here. Retrying or refreshing replaces the current page.
-  const [history, setHistory] = useState<{ since: number; rows: TaskNote[] } | null>(null);
-  useEffect(() => { setHistory(null); }, [editorKey, activeTab]);
+  const [storedHistory, setHistory] = useState<{ key: string; since: number; rows: TaskNote[] } | null>(null);
+  const history = storedHistory?.key === listKey && activeTab === 'notes' ? storedHistory : null;
+  useEffect(() => { setHistory(null); }, [listKey, activeTab]);
   const notesQuery = useQuery({
     key: listKey && `wb-notes:${listKey}:${history?.since ?? 'latest'}`,
     enabled: activeTab === 'notes',
@@ -161,6 +191,17 @@ export function WorkbenchPage() {
     fetcher: async (signal) => unwrapNotesEnvelope(await reads.taskNotes(session.client, taskId!, signal, history?.since)),
   });
   const notesPage = notesQuery.data;
+  const [withdrawnNotes, setWithdrawnNotes] = useState<string | null>(null);
+  const notesDenied = notesQuery.error instanceof ApiError && (notesQuery.error.unauthorized || notesQuery.error.status === 404);
+  const notesUnavailable = notesDenied || (withdrawnNotes === editorKey && !notesPage);
+  useLayoutEffect(() => {
+    if (notesDenied) {
+      setWithdrawnNotes(editorKey);
+      setHistory(null);
+    } else if (notesPage || withdrawnNotes !== listKey) {
+      setWithdrawnNotes(null);
+    }
+  }, [notesDenied, editorKey, listKey, notesPage, withdrawnNotes]);
   const historyRows = useMemo(() => {
     if (!history || !notesPage) return history?.rows;
     // The Host generates a fresh delimiter per response. Unwrap once before appending.
@@ -172,11 +213,11 @@ export function WorkbenchPage() {
     }
     return [...byId.values()];
   }, [history, notesPage]);
-  const notesCount = notesPage ? (historyRows ?? notesPage.notes).length : historyRows?.length || undefined;
+  const notesCount = notesUnavailable ? undefined : notesPage ? (historyRows ?? notesPage.notes).length : historyRows?.length || undefined;
   const lastNoteId = Number(historyRows?.at(-1)?.note_id);
   const loadMoreHistory = history && historyRows && notesPage && notesPage.notes.length === NOTE_PAGE_SIZE
     && Number.isSafeInteger(lastNoteId) && lastNoteId > history.since
-    ? () => setHistory({ since: lastNoteId, rows: historyRows })
+    ? () => setHistory({ key: editorKey, since: lastNoteId, rows: historyRows })
     : undefined;
 
   // Some Hosts omit the pending queue from the task overview.
@@ -265,7 +306,7 @@ export function WorkbenchPage() {
 
   const refreshAll = () => {
     taskQuery.refresh();
-    if (showDirectory) choicesQuery.refresh();
+    if (showDirectory) switcherQuery.refresh();
     if (activeTab === 'notes') notesQuery.refresh();
     if (activeTab === 'proposals') proposalsQuery.refresh();
   };
@@ -332,12 +373,16 @@ export function WorkbenchPage() {
     <div className="workbench stack">
       {!taskId ? (
         <TaskDirectory
+          key={'directory:' + createIdentity}
           tasks={tasks}
           loading={tasksQuery.loading || (!tasksQuery.error && !tasksQuery.data)}
           error={tasksQuery.error}
           canCreate={canCreateTask}
+          pagedCatalog={pagedCatalog}
+          catalogRevision={catalogRevision}
+          onCatalogUnsupported={disablePagedCatalog}
           onRefresh={tasksQuery.refresh}
-          onOpenCreate={() => setCreateOpen(true)}
+          onOpenCreate={() => setCreateOwner(createIdentity)}
         />
       ) : (
         <div className="stack">
@@ -349,31 +394,44 @@ export function WorkbenchPage() {
               </button>
               {!showDirectory ? (
                 <button type="button" className="button button-small button-quiet" onClick={openSwitcher}>快速切换任务</button>
-              ) : choicesQuery.error && !choices.length ? (
-                <button type="button" className="button button-small" onClick={choicesQuery.refresh}>重试读取目录</button>
-              ) : choicesQuery.loading && !choices.length ? (
+              ) : switcherQuery.error && !switcherChoices.length ? (
+                <button type="button" className="button button-small" onClick={switcherQuery.refresh}>重试读取目录</button>
+              ) : switcherQuery.loading && !switcherChoices.length ? (
                 <span className="hint" role="status">正在读取目录…</span>
-              ) : choices.length > 0 ? (
-                <label className="wb-switcher">
-                  <span className="sr-only">快速切换任务</span>
-                  <select
-                    className="select select-small"
-                    aria-label="快速切换任务"
-                    value={choices.some((item) => item.task_id === taskId) ? taskId : ''}
-                    onChange={(event) => {
-                      if (event.target.value) openTask(event.target.value);
-                    }}
-                  >
-                    {!choices.some((item) => item.task_id === taskId) ? (
-                      <option value="">{taskId}</option>
-                    ) : null}
-                    {choices.map((item) => (
-                      <option key={item.task_id} value={item.task_id}>
-                        {item.module_name} · {item.task_id}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              ) : switcherChoices.length > 0 ? (
+                <div className="cluster" style={{ gap: 6 }}>
+                  {isLargeSwitcher ? (
+                    <input
+                      type="search"
+                      className="input select-small"
+                      aria-label="筛选切换任务"
+                      placeholder={`筛选任务（共 ${formatInteger(switcherChoices.length)} 个）…`}
+                      value={switcherFilter}
+                      onChange={(event) => setSwitcherFilter(event.target.value)}
+                      style={{ width: 200 }}
+                    />
+                  ) : null}
+                  <label className="wb-switcher">
+                    <span className="sr-only">快速切换任务</span>
+                    <select
+                      className="select select-small"
+                      aria-label="快速切换任务"
+                      value={cappedSwitcher.visible.some((item) => item.task_id === taskId) ? taskId : ''}
+                      onChange={(event) => {
+                        if (event.target.value) openTask(event.target.value);
+                      }}
+                    >
+                      {!cappedSwitcher.visible.some((item) => item.task_id === taskId) ? (
+                        <option value="">{taskId}</option>
+                      ) : null}
+                      {cappedSwitcher.visible.map((item) => (
+                        <option key={item.task_id} value={item.task_id}>
+                          {item.module_name} · {item.task_id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               ) : null}
             </div>
 
@@ -390,7 +448,7 @@ export function WorkbenchPage() {
                 <button
                   type="button"
                   className="button button-small button-primary"
-                  onClick={() => setCreateOpen(true)}
+                  onClick={() => setCreateOwner(createIdentity)}
                 >
                   创建任务
                 </button>
@@ -398,6 +456,9 @@ export function WorkbenchPage() {
             </div>
           </div>
 
+          {guideKey === editorKey && canCreateTask && hasPlannerFlow(session.bootstrap) && (
+            <FirstSplitGuide taskId={taskId} onDismiss={() => setGuideKey(null)} />
+          )}
           {taskQuery.error && task ? (
             <p className="notice" role="alert">
               任务刷新失败，仍显示最近成功的数据：{errorMessage(taskQuery.error)}
@@ -433,116 +494,138 @@ export function WorkbenchPage() {
                   onPrefetch={prefetchWorkbenchTab}
                 />
               </div>
-
-              <div {...subTabPanelProps('wb-task', activeTab)}>
-                <WorkbenchPanel key={editorKey} waiting={waitingForNodes} error={nodeListError} retry={taskQuery.refresh}>
-                  {({ setNoteDirty, setDraftDirty, setStrategyDirty, strategyDirty }) => (
-                    <>
-                      {((activeTab === 'notes' && !waitingForNodes) || visitedTabs.has('notes')) && (
-                        <div hidden={activeTab !== 'notes' || waitingForNodes}>
-                          <ErrorBoundary label="任务笔记">
-                            <NotesTab
-                              task={task}
-                              setNoteDirty={setNoteDirty}
-                              query={notesQuery}
-                              onJumpNode={jumpToNode}
-                              onNotePosted={() => {
-                                // The user may already have returned to latest while the POST was in flight.
-                                setHistory(null);
-                                refreshAll();
-                              }}
-                              historyRows={historyRows}
-                              onToggleHistory={() => setHistory(history ? null : { since: 0, rows: [] })}
-                              onLoadMoreHistory={loadMoreHistory}
-                            />
-                          </ErrorBoundary>
-                        </div>
-                      )}
-                      {showDraft && ((activeTab === 'draft' && !waitingForNodes) || visitedTabs.has('draft')) && (
-                        <div hidden={activeTab !== 'draft' || waitingForNodes}>
-                          <ErrorBoundary label="草稿验证">
-                            <DraftVerifyTab
-                              active={activeTab === 'draft' && !waitingForNodes}
-                              setDraftDirty={setDraftDirty}
-                              onObserveNodeDetail={observeNodeDetail}
-                              editorUpdatedAt={editorUpdatedAt}
-                              editorReadFailed={!!(nodeListError || (!task.tree && taskQuery.error))}
-                              clockOffsetMs={clockOffsetMs}
-                              task={task}
-                              initialNodeId={selectedNodeId}
-                              onNodeChange={selectNode}
-                              onVerified={taskQuery.refresh}
-                            />
-                          </ErrorBoundary>
-                        </div>
-                      )}
-                      {((activeTab === 'proposals' && !waitingForNodes) || strategyDirty) && (
-                        <div hidden={activeTab !== 'proposals' || waitingForNodes}>
-                          <ErrorBoundary label="提案与策略">
-                            <ProposalsPolicyTab
-                              task={task}
-                              setStrategyDirty={setStrategyDirty}
-                              active={activeTab === 'proposals' && !waitingForNodes}
-                              taskReadError={taskQuery.error ?? nodeListError}
-                              taskRefreshing={taskQuery.loading || editorLoading}
-                              taskUpdatedAt={task.tree && !task.tree.pending_proposals ? editorUpdatedAt : taskQuery.updatedAt}
-                              proposals={pendingProposals}
-                              query={proposalsQuery}
-                              hasProposalsChannel={hasProposalsChannel}
-                              canManage={canManage}
-                              onJumpNode={jumpToNode}
-                              onPolicySaveStarted={onPolicySaveStarted}
-                              onMutated={(applyPolicy, saveToken) => {
-                                if (!applyPolicy) return refreshAll();
-                                if (!saveToken || saveToken !== latestPolicySaveRef.current || saveToken.taskId !== taskId) return;
-                                // Retire the pre-save read before its continuation can overwrite the committed policy.
-                                flushSync(() => {
-                                  taskQuery.mutate((current) => applyPolicy(current ?? task));
-                                  refreshAll();
-                                });
-                              }}
-                            />
-                          </ErrorBoundary>
-                        </div>
-                      )}
-                      <ErrorBoundary key={activeTab} label="任务工作台内容">
-                        {activeTab === 'tree' && (
-                          <ProofTreeTab
-                            key={session.authEpoch}
-                            taskUpdatedAt={task.tree ? treeRevision : taskQuery.updatedAt}
-                            refreshOverview={refreshOverview}
-                            task={task.tree ?? task}
-                            selectedNodeId={selectedNodeId}
-                            onSelectNode={selectNode}
-                            canManage={canManage}
-                            canVerifyDraft={canVerifyDraft}
-                            isPlannerNonOwner={isPlannerNonOwner}
-                            onOpenDraft={openDraftForNode}
-                            onObserveNodeDetail={observeNodeDetail}
-                            onMutated={refreshAll}
-                          />
-                        )}
-                        {activeTab === 'merged' && <MergedProofTab task={task} />}
-                        {activeTab === 'verifications' && <VerificationsCreditsTab task={task} onJumpNode={jumpToNode} />}
-                      </ErrorBoundary>
-                    </>
-                  )}
-                </WorkbenchPanel>
-              </div>
             </>
           )}
+          <WorkbenchPanel key={editorKey} unavailable={!task || waitingForNodes}
+            waiting={Boolean(task && waitingForNodes)} error={task ? nodeListError : null} retry={taskQuery.refresh}>
+            {({ setNoteDirty, setDraftDirty, setStrategyDirty, strategyDirty }) => task && (
+              <div {...subTabPanelProps('wb-task', activeTab)}>
+                {((activeTab === 'notes' && !waitingForNodes) || visitedTabs.has('notes')) && (
+                  <div hidden={activeTab !== 'notes' || waitingForNodes}>
+                    <ErrorBoundary label="任务笔记">
+                      {notesUnavailable ? (
+                        <UnavailableNotes
+                          message={notesQuery.error ? errorMessage(notesQuery.error) : '正在重新核对访问权限。'}
+                          retry={notesQuery.refresh}
+                        />
+                      ) : (
+                        <NotesTab
+                          task={task}
+                          setNoteDirty={setNoteDirty}
+                          query={notesQuery}
+                          onJumpNode={jumpToNode}
+                          onNotePosted={() => {
+                            // The user may already have returned to latest while the POST was in flight.
+                            setHistory(null);
+                            refreshAll();
+                          }}
+                          historyRows={historyRows}
+                          onToggleHistory={() => setHistory(history ? null : { key: editorKey, since: 0, rows: [] })}
+                          onLoadMoreHistory={loadMoreHistory}
+                        />
+                      )}
+                    </ErrorBoundary>
+                  </div>
+                )}
+                {showDraft && ((activeTab === 'draft' && !waitingForNodes) || visitedTabs.has('draft')) && (
+                  <div hidden={activeTab !== 'draft' || waitingForNodes}>
+                    <ErrorBoundary label="草稿验证">
+                      <DraftVerifyTab
+                        active={activeTab === 'draft' && !waitingForNodes}
+                        setDraftDirty={setDraftDirty}
+                        onObserveNodeDetail={observeNodeDetail}
+                        editorUpdatedAt={editorUpdatedAt}
+                        editorReadFailed={!!(nodeListError || (!task.tree && taskQuery.error))}
+                        clockOffsetMs={clockOffsetMs}
+                        task={task}
+                        initialNodeId={selectedNodeId}
+                        onNodeChange={selectNode}
+                        onVerified={taskQuery.refresh}
+                      />
+                    </ErrorBoundary>
+                  </div>
+                )}
+                {((activeTab === 'proposals' && !waitingForNodes) || strategyDirty) && (
+                  <div hidden={activeTab !== 'proposals' || waitingForNodes}>
+                    <ErrorBoundary label="提案与策略">
+                      <ProposalsPolicyTab
+                        task={task}
+                        setStrategyDirty={setStrategyDirty}
+                        active={activeTab === 'proposals' && !waitingForNodes}
+                        taskReadError={taskQuery.error ?? nodeListError}
+                        taskRefreshing={taskQuery.loading || editorLoading}
+                        taskUpdatedAt={task.tree && !task.tree.pending_proposals ? editorUpdatedAt : taskQuery.updatedAt}
+                        proposals={pendingProposals}
+                        query={proposalsQuery}
+                        hasProposalsChannel={hasProposalsChannel}
+                        canManage={canManage}
+                        onJumpNode={jumpToNode}
+                        onPolicySaveStarted={onPolicySaveStarted}
+                        onMutated={(applyPolicy, saveToken) => {
+                          if (!applyPolicy) return refreshAll();
+                          if (!saveToken || saveToken !== latestPolicySaveRef.current || saveToken.taskId !== taskId) return;
+                          // Retire the pre-save read before its continuation can overwrite the committed policy.
+                          flushSync(() => {
+                            taskQuery.mutate((current) => applyPolicy(current ?? task));
+                            refreshAll();
+                          });
+                        }}
+                      />
+                    </ErrorBoundary>
+                  </div>
+                )}
+                <ErrorBoundary key={activeTab} label="任务工作台内容">
+                  {activeTab === 'tree' && (
+                    <ProofTreeTab
+                      key={session.authEpoch}
+                      taskUpdatedAt={task.tree ? treeRevision : taskQuery.updatedAt}
+                      refreshOverview={refreshOverview}
+                      task={task.tree ?? task}
+                      selectedNodeId={selectedNodeId}
+                      onSelectNode={selectNode}
+                      canManage={canManage}
+                      canVerifyDraft={canVerifyDraft}
+                      isPlannerNonOwner={isPlannerNonOwner}
+                      onOpenDraft={openDraftForNode}
+                      onObserveNodeDetail={observeNodeDetail}
+                      onMutated={refreshAll}
+                    />
+                  )}
+                  {activeTab === 'merged' && <MergedProofTab task={task} />}
+                  {activeTab === 'verifications' && <VerificationsCreditsTab task={task} onJumpNode={jumpToNode} />}
+                </ErrorBoundary>
+              </div>
+            )}
+          </WorkbenchPanel>
         </div>
       )}
 
       <CreateTaskModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        key={createIdentity}
+        open={createOwner === createIdentity}
+        onClose={() => setCreateOwner(null)}
         onCreated={(created) => {
+          setGuideKey(JSON.stringify([created.task_id, session.memberId, session.authEpoch]));
+          bumpCatalogRevision();
           tasksQuery.refresh();
           openTask(created.task_id);
         }}
       />
     </div>
+  );
+}
+
+function FirstSplitGuide({ taskId, onDismiss }: { taskId: string; onDismiss: () => void }) {
+  const prompt = `请通过 proofmesh-planner 调用 inspect_task 读取任务 ${JSON.stringify(taskId)} 的根命题和依赖。先判断能否直接证明。需要协作时，提出首轮拆题方案，说明各引理的用途和依赖，等我确认后再调用 decompose_node。`;
+  return (
+    <section className="card stack wb-first-split" aria-label="首轮拆题引导">
+      <div className="cluster">
+        <strong>让已连接 proofmesh-planner 的 AI 助手规划首轮拆题</strong>
+        <CopyButton text={prompt} label="首轮拆题提示词" />
+        <button type="button" className="button button-small button-quiet" onClick={onDismiss}>收起引导</button>
+      </div>
+      <p className="hint">{prompt}</p>
+    </section>
   );
 }
 
@@ -555,21 +638,32 @@ interface WorkbenchEdits {
 
 // The keyed panel owns exactly one blocker for all editors, even while a
 // different tab is loading. Editors retain their actual text in memory.
-function WorkbenchPanel({ waiting, error, retry, children }: {
+function WorkbenchPanel({ unavailable, waiting, error, retry, children }: {
+  unavailable: boolean;
   waiting: boolean;
   error: Error | null;
   retry: () => void;
   children: (edits: WorkbenchEdits) => React.ReactNode;
 }) {
+  const [local] = useState(createLocalEdits);
   const [noteDirty, setNoteDirty] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [strategyDirty, setStrategyDirty] = useState(false);
+  const [strategyCopies, setStrategyCopies] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    if (!unavailable) return;
+    const text = local.strategy;
+    if (text) setStrategyCopies((copies) => copies.includes(text) ? copies : [text, ...copies]);
+    local.strategy = '';
+    setStrategyDirty(false);
+  }, [local, unavailable]);
   const edits = [
     noteDirty && '未发布的笔记',
     draftDirty && 'Lean 草稿',
-    strategyDirty && '未保存的策略或审批说明',
+    (strategyDirty || strategyCopies.length > 0) && '未保存的策略或审批说明',
   ].filter(Boolean);
   const dirty = edits.length > 0;
+  useUnsavedDraftGuard(dirty);
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
     dirty && currentLocation.pathname !== nextLocation.pathname);
 
@@ -599,9 +693,16 @@ function WorkbenchPanel({ waiting, error, retry, children }: {
         </div>
       )}
       {waiting && !error && <TabFallback label="正在加载编辑器节点列表…" />}
-      <Suspense fallback={<WorkbenchTabFallback />}>
-        {children({ setNoteDirty, setDraftDirty, setStrategyDirty, strategyDirty })}
-      </Suspense>
+      {strategyCopies.length > 0 && <StrategyBackup copies={strategyCopies} discard={() => setStrategyCopies([])} />}
+      {unavailable ? (
+        (draftDirty || noteDirty) && <LocalEditsPreview edits={local} />
+      ) : (
+        <LocalEditsContext.Provider value={local}>
+          <Suspense fallback={<WorkbenchTabFallback />}>
+            {children({ setNoteDirty, setDraftDirty, setStrategyDirty, strategyDirty })}
+          </Suspense>
+        </LocalEditsContext.Provider>
+      )}
     </>
   );
 }
@@ -615,6 +716,9 @@ function WarnBeforeUnload() {
 }
 
 function TaskHeroCard({ task }: { task: TaskDetail & { tree?: TreeOverview } }) {
+  const staged = task.tree
+    ? task.tree.counts.STAGED
+    : task.nodes?.filter(node => node.status === 'STAGED').length;
   const verifying = task.tree
     ? task.tree.counts.VERIFYING
     : typeof task.verifying_nodes === 'number'
@@ -653,6 +757,8 @@ function TaskHeroCard({ task }: { task: TaskDetail & { tree?: TreeOverview } }) 
             <div className="wb-task-metrics">
               <span>待认领 {formatInteger(counts.open)}</span>
               <span>证明中 {formatInteger(counts.leased)}</span>
+              {staged !== undefined && Number.isSafeInteger(staged) && staged > 0 &&
+                <span>等待首证 {formatInteger(staged)}</span>}
               {verifying !== undefined && Number.isSafeInteger(verifying) && verifying >= 0 &&
                 <span>核验中 {formatInteger(verifying)}</span>}
               <span>待重规划 {formatInteger(counts.needsReplan)}</span>

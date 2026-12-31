@@ -1,5 +1,5 @@
 import { isVerifierOnlyRoles } from '@/core/roles';
-import type { SessionValue } from '@/core/session';
+import type { SessionAccess, SessionValue } from '@/core/session';
 
 export function researchReaderKey(session: SessionValue): string {
   return JSON.stringify([
@@ -11,12 +11,19 @@ export function researchReaderKey(session: SessionValue): string {
 
 // Role checks only. Public project reads do not establish membership.
 // The Host rechecks project membership and dispatch policy on every write.
-export function canUseMemberControls(session: SessionValue): boolean {
-  return session.connected && session.rolesReady && typeof session.memberId === 'string' && Boolean(session.memberId.trim())
-    && !isVerifierOnlyRoles(session.roles);
+export function canUseMemberControls(
+  session: Pick<SessionAccess, 'connected' | 'memberId'> & {
+    rolesReady?: boolean;
+    verifierOnly?: boolean;
+    roles?: readonly string[];
+  },
+): boolean {
+  const verifierOnly = session.verifierOnly ?? (Array.isArray(session.roles) && isVerifierOnlyRoles(session.roles));
+  return session.connected && session.rolesReady !== false && typeof session.memberId === 'string'
+    && Boolean(session.memberId.trim()) && !verifierOnly;
 }
 
-export function canPlanProject(session: SessionValue): boolean {
+export function canPlanProject(session: SessionAccess): boolean {
   return canUseMemberControls(session) && session.isPlanner;
 }
 
@@ -24,7 +31,7 @@ export function canCreateProject(session: SessionValue): boolean {
   return canPlanProject(session) && (session.isAdmin || session.health?.planner_can_create_tasks !== false);
 }
 
-export function canReviewDelivery(session: SessionValue, authorId: string): boolean {
+export function canReviewDelivery(session: SessionAccess, authorId: string): boolean {
   return canPlanProject(session) && Boolean(authorId) && session.memberId !== authorId;
 }
 

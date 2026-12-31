@@ -27,6 +27,33 @@ export interface LeanCodeProps {
 /** CopyButton prefixes its label with “复制”, so pass only the object noun. */
 const copyNoun = (label: string) => (label.startsWith('复制') ? label.slice(2) || label : label);
 
+const INITIAL_RENDERED_LINES = 600;
+const LOAD_MORE_LINES = 1200;
+const MAX_DIRECT_EXPAND_LINES = 10_000;
+
+function sliceVisibleLines(
+  code: string,
+  maxLines: number,
+): { slice: string; totalLines: number; renderedLines: number } {
+  let totalLines = 1;
+  let cutIndex = -1;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code.charCodeAt(i);
+    if (ch === 13 || ch === 10) {
+      const lineBreakStart = i;
+      if (ch === 13 && code.charCodeAt(i + 1) === 10) i += 1;
+      if (totalLines === maxLines && cutIndex === -1) {
+        cutIndex = lineBreakStart;
+      }
+      totalLines += 1;
+    }
+  }
+  if (cutIndex === -1) {
+    return { slice: code, totalLines, renderedLines: totalLines };
+  }
+  return { slice: code.slice(0, cutIndex), totalLines, renderedLines: maxLines };
+}
+
 const GROUP_SIZE = 50;
 
 function renderSource(code: string, startLine: number) {
@@ -73,14 +100,26 @@ export function LeanCode({
   const [wrapped, setWrapped] = useState(wrap);
   const [expandedHeight, setExpandedHeight] = useState<number | null>(null);
   const expanded = expandable && expandedHeight !== null;
-  const { content, lastLine } = useMemo(() => renderSource(code, startLine), [code, startLine]);
+  const [limitState, setLimitState] = useState<{ code: string; limit: number }>(() => ({
+    code,
+    limit: INITIAL_RENDERED_LINES,
+  }));
+  const maxLines = limitState.code === code ? limitState.limit : INITIAL_RENDERED_LINES;
+  const { slice, totalLines, renderedLines } = useMemo(
+    () => sliceVisibleLines(code, maxLines),
+    [code, maxLines],
+  );
+  const lastLine = startLine + totalLines - 1;
+  const remainingLines = Math.max(0, totalLines - renderedLines);
+  const hasMoreLines = remainingLines > 0;
+  const { content } = useMemo(() => renderSource(slice, startLine), [slice, startLine]);
   // A stable portal target lets the dialog borrow the original <pre>. Only
   // the surrounding scroll region changes, even for a multi-thousand-line file.
   const [pre] = useState(() => expandable && typeof document !== 'undefined' ? document.createElement('pre') : null);
   const scroll = useRef({ top: 0, left: 0 });
   const attach = useCallback((region: HTMLDivElement | null) => {
     if (!pre || !region) return;
-    region.append(pre);
+    region.prepend(pre);
     if (scroll.current.top) region.scrollTop = scroll.current.top;
     if (scroll.current.left) region.scrollLeft = scroll.current.left;
     return () => {
@@ -95,6 +134,46 @@ export function LeanCode({
   const reader = (
     <div ref={attach} className="lean-code-body" style={bodyStyle} role="region" aria-label={regionLabel} tabIndex={0}>
       {pre ? null : <pre>{content}</pre>}
+      {hasMoreLines ? (
+        <div
+          className="cluster"
+          role="status"
+          style={{
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '8px 12px',
+            borderTop: '1px solid var(--border, rgba(128, 128, 128, 0.2))',
+          }}
+        >
+          <span className="hint">
+            已渲染前 {renderedLines.toLocaleString('zh-CN')} / {totalLines.toLocaleString('zh-CN')} 行（复制与下载仍包含完整源码）
+          </span>
+          <div className="cluster" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="lean-code-toggle"
+              onClick={() =>
+                setLimitState({
+                  code,
+                  limit: Math.min(totalLines, maxLines + LOAD_MORE_LINES),
+                })
+              }
+            >
+              继续加载 {Math.min(LOAD_MORE_LINES, remainingLines).toLocaleString('zh-CN')} 行
+            </button>
+            {totalLines <= MAX_DIRECT_EXPAND_LINES && remainingLines > LOAD_MORE_LINES ? (
+              <button
+                type="button"
+                className="lean-code-toggle"
+                onClick={() => setLimitState({ code, limit: totalLines })}
+              >
+                显示全部
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
   const wrapToggle = (

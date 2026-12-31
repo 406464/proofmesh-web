@@ -2,13 +2,13 @@ import { useState } from 'react';
 import { hasMcpCapability } from '@/api/config';
 import { reads } from '@/api/endpoints';
 import { useQuery } from '@/core/hooks';
-import { useSession } from '@/core/session';
-import { installation } from './install';
+import { useSessionAccess } from '@/core/session';
+import { installation } from '@/core/install';
 
 /** A legacy Host may publish its installer only through the runtime manifest.
  * Reuse bootstrap where possible and never probe the retired bundle endpoint. */
 export function useInstallation() {
-  const { bootstrap, bootstrapReady, authEpoch, client, refreshBootstrap, verifierOnly } = useSession();
+  const { bootstrap, bootstrapReady, authEpoch, client, refreshBootstrap, verifierOnly } = useSessionAccess();
   const [retrying, setRetrying] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const initial = installation(bootstrap, bootstrapReady);

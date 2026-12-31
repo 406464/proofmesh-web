@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import type { HostHealth } from '@/api/types';
 import { Badge } from '@/components/ui';
+import { PlannerAccess } from '@/components/PlannerAccess';
 import { roleTone } from './format';
 
 export interface TokenIdentityCardProps {
@@ -65,8 +66,9 @@ export function TokenIdentityCard({ health, roles, memberId, usingPat, githubLog
       <p className="account-access-note" id="local-token-impact">
         退出登录仅清除本机保存的令牌，服务端的令牌、Agent 授权和租约仍保留。
         {githubLogin ? `此浏览器另有 GitHub 会话（${githubLogin}），当前使用令牌身份。` : null}
-        {!memberId ? '管理个人令牌和并行节点需要具名成员身份。' : null}
+        {!memberId ? '管理个人令牌和Agent 授权需要具名成员身份。' : null}
       </p>
+      <PlannerAccess />
     </section>
   );
 }

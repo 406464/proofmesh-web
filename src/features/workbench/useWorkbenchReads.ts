@@ -1,16 +1,18 @@
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { ApiError } from '@/api/client';
 import { reads } from '@/api/endpoints';
 import type { EditorIndex } from '@/api/taskTree';
-import type { NodeDetail, TaskDetail } from '@/api/types';
+import type { NodeDetail, TaskDetail, TaskSwitcherChoice } from '@/api/types';
 import { useQuery } from '@/core/hooks';
 import { useSessionAccess } from '@/core/session';
 import { applyObservedNodeDetail } from './utils';
-import { withObservedLock, type WorkbenchTree } from './observedLocks';
+import { withObservedLock, type ObservedLock, type WorkbenchTree } from './observedLocks';
 
 /** `nodes` is reserved for the complete editor list, never the current branch page. */
 type WorkbenchTask = TaskDetail & { tree?: WorkbenchTree };
 
-function projectEditor(index: EditorIndex, taskId: string) {
+function projectEditor(index: EditorIndex, taskId: string): Pick<TaskDetail,
+  'task_id' | 'nodes' | 'pending_proposals' | 'server_time'> {
   const ids = new Set<string>();
   if (index?.task_id !== taskId || !Array.isArray(index.nodes) ||
       (index.server_time != null && !Number.isFinite(index.server_time)) ||
@@ -43,18 +45,34 @@ function projectEditor(index: EditorIndex, taskId: string) {
 }
 
 export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, needsNodes: boolean) {
-  const { bootstrap, client, authEpoch, memberId } = useSessionAccess();
+  const { bootstrap, client, authEpoch, memberId, refreshBootstrap } = useSessionAccess();
   const paged = bootstrap.task_tree_pages === true;
   const compact = paged && bootstrap.task_editor_index === true;
+  const lightSwitcher = Boolean(taskId) && paged && bootstrap.task_switcher === true;
+  const choiceScope = JSON.stringify([authEpoch, memberId]);
+  const catalogCapabilityKey = `${choiceScope}:${bootstrap.version ?? ''}`;
+  const [catalogFallbackKey, setCatalogFallbackKey] = useState<string | null>(null);
+  const pagedCatalog =
+    bootstrap.task_catalog_pages === true && catalogFallbackKey !== catalogCapabilityKey;
+  const disablePagedCatalog = useCallback(() => {
+    setCatalogFallbackKey(catalogCapabilityKey);
+    void refreshBootstrap().catch(() => undefined);
+  }, [catalogCapabilityKey, refreshBootstrap]);
   const scope = enabled && taskId ? JSON.stringify([taskId, authEpoch, memberId, paged]) : null;
   const [switcher, setSwitcher] = useState<string | null>(null);
-  const showDirectory = !paged || !taskId || switcher === scope;
-  const lightweight = !!taskId && paged && bootstrap.task_switcher === true;
-  const choiceScope = JSON.stringify([authEpoch, memberId]);
-  const switcherQuery = useQuery({
+  const [switcherRefreshAt, setSwitcherRefreshAt] = useState(0);
+  const showDirectory = !taskId ? !pagedCatalog : (!paged || switcher === scope);
+  const tasksQuery = useQuery({
     clearOnAccessError: true,
-    key: enabled && lightweight ? `wb-choices:${choiceScope}` : null,
-    enabled: showDirectory,
+    key: enabled ? `wb-tasks:${choiceScope}` : null,
+    enabled: showDirectory && (!taskId || !lightSwitcher),
+    fetcher: (signal) => reads.tasks(client, signal),
+  });
+  const needsLightSwitcher = !tasksQuery.data || switcherRefreshAt > tasksQuery.updatedAt;
+  const switcherOnlyQuery = useQuery({
+    clearOnAccessError: true,
+    key: enabled && lightSwitcher ? `wb-switcher:${choiceScope}` : null,
+    enabled: showDirectory && lightSwitcher && needsLightSwitcher,
     fetcher: async (signal) => {
       const choices = await reads.taskSwitcher(client, signal);
       if (!Array.isArray(choices) || choices.some((row) => typeof row?.task_id !== 'string' || !row.task_id ||
@@ -64,33 +82,27 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
       return choices;
     },
   });
-  const tasksQuery = useQuery({
-    clearOnAccessError: true,
-    key: enabled ? `wb-tasks:${choiceScope}` : null,
-    enabled: showDirectory && !lightweight,
-    fetcher: (signal) => reads.tasks(client, signal),
-  });
+  const refreshSwitcher = useCallback(() => {
+    if (lightSwitcher) {
+      setSwitcherRefreshAt(Math.max(performance.now(), tasksQuery.updatedAt + 1));
+      switcherOnlyQuery.refresh();
+    } else {
+      tasksQuery.refresh();
+    }
+  }, [lightSwitcher, tasksQuery.updatedAt, tasksQuery.refresh, switcherOnlyQuery.refresh]);
+  const preferLightSwitcher = Boolean(
+    lightSwitcher
+    && switcherOnlyQuery.data
+    && (!tasksQuery.data || switcherOnlyQuery.updatedAt >= tasksQuery.updatedAt),
+  );
+  const activeSwitcherState = lightSwitcher && needsLightSwitcher ? switcherOnlyQuery : tasksQuery;
+  const switcherQuery = { ...activeSwitcherState, refresh: refreshSwitcher };
+  const switcherDenied = switcherQuery.error instanceof ApiError &&
+    (switcherQuery.error.unauthorized || switcherQuery.error.status === 404);
+  const switcherChoices: TaskSwitcherChoice[] = switcherDenied ? [] : preferLightSwitcher
+    ? switcherOnlyQuery.data!
+    : (tasksQuery.data ?? switcherOnlyQuery.data ?? []);
 
-  // Fetch the index alongside the overview. The index is never promoted to
-  // an authoritative task header, even when it arrives first.
-  const index = useQuery({
-    key: scope && compact ? `wb-editor:${scope}` : null,
-    enabled: needsNodes,
-    clearOnAccessError: true,
-    fetcher: async (signal) => projectEditor(await reads.taskEditor(client, taskId!, signal), taskId!),
-  });
-  const summary = useQuery({
-    key: scope && !compact ? `wb-summary:${scope}` : null,
-    enabled: !paged || needsNodes,
-    clearOnAccessError: true,
-    fetcher: async (signal) => {
-      const current = await reads.taskSummary(client, taskId!, signal);
-      if (current?.task_id !== taskId || !Array.isArray(current.nodes)) {
-        throw new Error('任务摘要与当前任务不匹配。');
-      }
-      return current;
-    },
-  });
   const overview = useQuery({
     key: paged && scope ? `wb-overview:${scope}` : null,
     clearOnAccessError: true,
@@ -101,6 +113,30 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
         throw new Error('任务概览不完整或与当前任务不匹配。');
       }
       return data;
+    },
+  });
+  // A denied overview invalidates both editor snapshots, including any
+  // still in flight. A retry must obtain a fresh editor before enabling writes.
+  const overviewDenied = overview.error instanceof ApiError && (overview.error.unauthorized || overview.error.status === 404);
+  const editorScope = overviewDenied ? null : scope;
+  // Fetch the index alongside the overview. The index is never promoted to
+  // an authoritative task header, even when it arrives first.
+  const index = useQuery<ReturnType<typeof projectEditor> | null>({
+    key: editorScope && compact ? `wb-editor:${editorScope}` : null,
+    enabled: needsNodes,
+    clearOnAccessError: true,
+    fetcher: async (signal) => projectEditor(await reads.taskEditor(client, taskId!, signal), taskId!),
+  });
+  const summary = useQuery<TaskDetail | null>({
+    key: editorScope && !compact ? `wb-summary:${editorScope}` : null,
+    enabled: !paged || needsNodes,
+    clearOnAccessError: true,
+    fetcher: async (signal) => {
+      const current = await reads.taskSummary(client, taskId!, signal);
+      if (current?.task_id !== taskId || !Array.isArray(current.nodes)) {
+        throw new Error('任务摘要与当前任务不匹配。');
+      }
+      return current;
     },
   });
   // Re-counting the task after a local replan must not re-fetch sibling pages.
@@ -144,7 +180,7 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
 
   // A path detail can precede the first editor read. Keep its lock apart
   // from either kind of index so a delayed OPEN / LEASED cannot erase it.
-  const [observed, setObserved] = useState(() => ({ scope, locks: new Map<string, number>() }));
+  const [observed, setObserved] = useState(() => ({ scope, locks: new Map<string, ObservedLock>() }));
   if (observed.scope !== scope) setObserved({ scope, locks: new Map() });
   const data = useMemo(() => {
     if (!snapshot || observed.scope !== scope || !observed.locks.size) return snapshot;
@@ -152,38 +188,50 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
     const tree = snapshot.tree && { ...snapshot.tree, observedLocks: observed.locks };
     return { ...snapshot, tree, nodes };
   }, [snapshot, observed, scope]);
-  const editorRef = useRef(summary.data);
-  editorRef.current = summary.data;
+  const editorRef = useRef(snapshot);
+  editorRef.current = snapshot;
   const observeNodeDetail = useCallback((detail: NodeDetail) => {
     if (!scope || detail.task_id !== taskId || !Number.isSafeInteger(detail.version) ||
         !detail.status || detail.status === 'PRUNED') return;
     setObserved((before) => {
       if (before.scope !== scope) return before;
       const previous = before.locks.get(detail.node_id);
-      const locked = detail.status === 'VERIFYING';
-      if (previous != null && previous > detail.version) return before;
-      if (locked ? previous === detail.version : previous == null) return before;
+      const locked = detail.status === 'VERIFYING' || detail.status === 'STAGED';
+      if (previous && previous.version > detail.version) return before;
+      if (locked ? previous?.version === detail.version && previous.status === detail.status : !previous) return before;
       const locks = new Map(before.locks);
-      if (locked) locks.set(detail.node_id, detail.version);
-      else locks.delete(detail.node_id);
+      if (detail.status === 'VERIFYING' || detail.status === 'STAGED') {
+        locks.set(detail.node_id, { status: detail.status, version: detail.version });
+      } else {
+        locks.delete(detail.node_id);
+      }
       return { scope, locks };
     });
     const current = editorRef.current;
     if (!current || current.task_id !== detail.task_id) return;
     if (applyObservedNodeDetail(current, detail) === current) return;
+    if (compact) {
+      index.mutate((latest) => {
+        if (!latest) return null;
+        const updated = applyObservedNodeDetail({ ...current, nodes: latest.nodes }, detail);
+        return { ...latest, nodes: updated.nodes };
+      });
+      return;
+    }
     summary.mutate((latest) =>
-      latest ? applyObservedNodeDetail(latest, detail) : (latest as unknown as TaskDetail),
+      latest ? applyObservedNodeDetail(latest, detail) : null,
     );
-  }, [scope, taskId, summary.mutate]);
+  }, [scope, taskId, compact, summary.mutate, index.mutate]);
 
   const taskQuery = { ...(paged ? overview : summary), data, refresh, mutate };
   return {
-    choicesQuery: lightweight ? switcherQuery : tasksQuery,
     editorLoading,
     // Successful useQuery stamps are non-negative. During revalidation an
     // earlier lease is still displayable but cannot authorize a new action.
     editorUpdatedAt: editorQuery.error || editorLoading ? -1 : editorQuery.updatedAt,
-    tasksQuery, taskQuery, treeRevision, refreshOverview: overview.refresh, observeNodeDetail,
+    tasksQuery, switcherQuery, switcherChoices,
+    taskQuery, treeRevision, refreshOverview: overview.refresh, observeNodeDetail,
+    pagedCatalog, disablePagedCatalog,
     showDirectory, openSwitcher: () => setSwitcher(scope),
     waitingForNodes: paged && needsNodes && !editor,
     nodeListError: paged && needsNodes ? editorQuery.error : null,

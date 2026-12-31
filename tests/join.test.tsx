@@ -8,7 +8,7 @@ import {
   installCommand,
   installerChannel,
   safeInstallerOrigin,
-} from '../src/features/join/install';
+} from '../src/core/install';
 import { JoinPage } from '../src/pages/JoinPage';
 import { mockHost, type Route as MockRoute } from './helpers';
 
@@ -188,7 +188,7 @@ describe('join page — Verifier node onboarding', () => {
     const wizard = screen.getByRole('region', { name: '一键接入向导' });
     expect(await within(wizard).findByRole('checkbox', { name: /Verifier/ })).toBeDisabled();
     expect(within(wizard).getByRole('checkbox', { name: /Prover/ })).toBeEnabled();
-    expect(screen.getByRole('region', { name: '独立 Verifier 节点' })).not.toHaveTextContent('选择 4');
+    expect(screen.getByRole('region', { name: '独立 Verifier 节点' })).not.toHaveTextContent('选择 Verifier');
   });
 
   it('shows safe shared verifier guidance sourcing toolchain and memory from SITE config', async () => {
@@ -209,7 +209,7 @@ describe('join page — Verifier node onboarding', () => {
     );
     renderJoin('/join');
     const section = screen.getByRole('region', { name: '独立 Verifier 节点' });
-    await within(section).findByText(/选择 4/);
+    await within(section).findByText(/选择 Verifier/);
     expect(section).toHaveTextContent(SITE.verifierRequirements.toolchainLabel);
     expect(section).toHaveTextContent(`${SITE.verifierRequirements.minMemoryGiB} GiB`);
     expect(section).toHaveTextContent('PM_VERIFY_LEAN_MEMORY_MB');
@@ -224,7 +224,7 @@ describe('join page — Verifier node onboarding', () => {
       '不受信任的草稿',
       '不签署或提交',
       'pm-verifier-server',
-      '选择 4',
+      '选择 Verifier',
       '更新方式与技术说明',
       '--auto-upgrade',
       '-AutoUpgrade',
@@ -262,6 +262,11 @@ describe('join page — Verifier node onboarding', () => {
     expect(wizard).not.toHaveTextContent('/var/run/docker.sock');
     expect(wizard).not.toHaveTextContent('Watchtower');
     fireEvent.click(within(wizard).getByRole('tab', { name: 'Linux / WSL' }));
+    const roles = within(wizard).getAllByRole('checkbox');
+    expect(roles.map((input) => input.getAttribute('value'))).toEqual(['prover', 'planner', 'verifier']);
+    fireEvent.click(roles[0]);
+    expect(within(wizard).queryByRole('button', { name: '复制安装命令' })).toBeNull();
+    fireEvent.click(roles[0]);
     const posixBase = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover`;
     const posixAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover verifier --auto-upgrade`;
     const posixNoAuto = `curl -fsSL ${production}/client/v3/install.sh | sh -s -- prover verifier --no-auto-upgrade`;

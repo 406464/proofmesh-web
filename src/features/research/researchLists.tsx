@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useSession, type SessionValue } from '@/core/session';
 import { researchReaderKey, validProjectResourceId } from './projectAccess';
@@ -13,7 +13,8 @@ const lists = new WeakMap<SessionValue['client'], ReaderLists>();
 
 export function useResearchOrigin() {
   const { state, key } = useLocation();
-  return { researchEntry: typeof state?.researchEntry === 'string' ? state.researchEntry : key };
+  const researchEntry = typeof state?.researchEntry === 'string' ? state.researchEntry : key;
+  return useMemo(() => ({ researchEntry }), [researchEntry]);
 }
 
 function useReaderLists() {

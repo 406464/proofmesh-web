@@ -109,7 +109,7 @@ export function journey(name, run, { token = 'dev-prover', width = 1280 } = {}) 
         }
         if (method !== 'GET') {
           const body = req.postDataJSON();
-          if (method !== 'POST' || !(path === '/api/me/agents' ||
+          if (method !== 'POST' || !(path === '/api/me/agents/revoke' ||
             (path === '/mcp' && body.params?.name === 'submit_proof' && body.params.arguments?.mode === 'draft'))) {
             throw new Error('Unexpected write');
           }

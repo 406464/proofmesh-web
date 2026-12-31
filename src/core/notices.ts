@@ -40,12 +40,21 @@ export function noticeLevel(level: string | undefined): NoticeLevel {
   }
 }
 
+const seenNoticeKeysCache = new WeakMap<NoticeReadState, ReadonlySet<string>>();
+
+function seenNoticeKeys(state: NoticeReadState): ReadonlySet<string> {
+  const cached = seenNoticeKeysCache.get(state);
+  if (cached) return cached;
+  const built = new Set<string>([...state.read, ...state.dismissed]);
+  seenNoticeKeysCache.set(state, built);
+  return built;
+}
+
 export function noticeIsRead(
   notice: { id?: number | string; body: string },
   state: NoticeReadState,
 ): boolean {
-  const key = noticeKey(notice);
-  return state.read.includes(key) || state.dismissed.includes(key);
+  return seenNoticeKeys(state).has(noticeKey(notice));
 }
 
 /** Top-of-page queue: only unread notices that were not closed, highest

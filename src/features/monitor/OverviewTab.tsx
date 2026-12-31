@@ -47,7 +47,7 @@ import {
   ALERT_SEVERITY_LABEL,
   sortAlerts,
 } from '@/core/alerts';
-import { TASK_STATUS, tierTone } from './types';
+import { hasExactTaskStatusCounts, TASK_STATUS, tierTone } from './types';
 import './monitor.css';
 
 export const OverviewTab = memo(function OverviewTab({ snapshot }: { snapshot: LiveSnapshot }) {
@@ -69,6 +69,7 @@ export const OverviewTab = memo(function OverviewTab({ snapshot }: { snapshot: L
     () => statusBreakdown(outcomes, snapshot.tasks_summary),
     [outcomes, snapshot.tasks_summary],
   );
+  const active = complete ? counts.find(({ status }) => status === 'ACTIVE')?.count ?? 0 : outcomes?.tasks_active;
   const merged = complete ? counts.find(({ status }) => status === 'MERGED')?.count ?? 0 : outcomes?.tasks_merged;
   const runtime = snapshot.runtime;
   const verifiers = online?.verifiers;
@@ -111,7 +112,7 @@ export const OverviewTab = memo(function OverviewTab({ snapshot }: { snapshot: L
       <Panel title="任务" meta="当前快照">
         <dl className="stats">
           <Stat label="任务总数" value={formatInteger(outcomes?.tasks_total)} unit="项" />
-          <Stat label="进行中" value={formatInteger(outcomes?.tasks_active)} unit="项" />
+          <Stat label="进行中" value={formatInteger(active)} unit="项" />
           <Stat label={complete ? "已合并" : "累计合并"} value={formatInteger(merged)} unit="项" />
           <Stat
             label="待认领节点"
@@ -445,18 +446,11 @@ function statusBreakdown(
 ) {
   const total = outcomes?.tasks_total;
   const groups = outcomes?.task_status_counts;
-  if (groups && typeof groups === 'object' && !Array.isArray(groups)) {
-    const entries = Object.entries(groups);
-    if (
-      entries.every(([status, count]) => status.trim() && Number.isSafeInteger(count) && count >= 0)
-      && entries.reduce((sum, [, count]) => sum + count, 0) === total
-      && (outcomes.tasks_active == null || (groups.ACTIVE ?? 0) === outcomes.tasks_active)
-    ) {
-      const counts = entries.filter(([, count]) => count > 0)
-        .map(([status, count]) => ({ status, count }))
-        .sort((a, b) => b.count - a.count);
-      return { counts, complete: true };
-    }
+  if (groups && hasExactTaskStatusCounts(outcomes)) {
+    const counts = Object.entries(groups).filter(([, count]) => count > 0)
+      .map(([status, count]) => ({ status, count }))
+      .sort((a, b) => b.count - a.count);
+    return { counts, complete: true };
   }
   const complete = tasks.length === total && tasks.every((task) => task.task_id && task.status)
     && new Set(tasks.map((task) => task.task_id)).size === tasks.length;

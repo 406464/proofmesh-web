@@ -98,11 +98,12 @@ export function useDirectoryRestore(
   directory: ReturnType<typeof useDirectoryView>,
   page: number,
   waiting: boolean,
+  pageSize: number,
 ) {
   const { view, filters, replace, search, clearAnchor } = directory;
   const heading = useRef<HTMLHeadingElement>(null);
   const link = useRef<HTMLAnchorElement>(null);
-  const canonical = encodeDirectoryFilters({ ...filters, page });
+  const canonical = encodeDirectoryFilters({ ...filters, page, pageSize });
   useEffect(() => {
     if (canonical !== search) replace(canonical, view);
   }, [canonical, search, view, replace]);

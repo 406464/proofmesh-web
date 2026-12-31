@@ -1,6 +1,6 @@
 /* Sub-tab 4: Replan proposals review + Task policy viewer/editor. */
 
-import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasGoldbachAdmin, hasPlannerCapability } from '@/api/config';
 import { commands } from '@/api/endpoints';
@@ -11,8 +11,9 @@ import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
 import { summarizeText } from '@/core/format';
 import type { QueryResult } from '@/core/hooks';
 import { canApproveProposals, useSession } from '@/core/session';
+import { useLocalEdits } from './DraftRevisions';
 import { approvalBlock, reviewBlock, reviewReceipt, type ReviewTarget } from './proposalReview';
-import { canManageTask, checkLabel, difficultyLabel, parseListInput } from './utils';
+import { canManageTask, checkLabel, difficultyLabel, nodeChangeError, parseListInput } from './utils';
 
 export interface ProposalsPolicyTabProps {
   task: TaskDetail;
@@ -46,6 +47,12 @@ interface PolicyDraftSnapshot {
   draftLimit: string;
   cataloguePaused: boolean;
 }
+
+const policyLabels: Record<keyof PolicyDraftSnapshot, string> = {
+  priority: '优先级', dispatchEnabled: '派发', ownerPlanner: '负责 Planner', coPlannersRaw: '协作 Planner',
+  tagsRaw: '任务标签', explorationEnabled: '协同探索', maxActive: '同时探索上限',
+  draftLimit: '探索草稿上限', cataloguePaused: '目录级暂停',
+};
 
 function policyDraftFromTask(task: TaskDetail): PolicyDraftSnapshot {
   return {
@@ -116,6 +123,156 @@ function extractReviewDiagnostic(caught: unknown): string {
   return '';
 }
 
+const INITIAL_VISIBLE_PROPOSALS = 30;
+const LOAD_MORE_PROPOSALS = 60;
+
+const ProposalCardsList = memo(function ProposalCardsList({
+  proposals,
+  nodesById,
+  accessBlock,
+  legacyWorkbench,
+  locked,
+  rowBlock,
+  onJumpNode,
+  onOpenReview,
+  onViewDetail,
+}: {
+  proposals: ProposalRow[];
+  nodesById: ReadonlyMap<string, TaskDetail['nodes'][number]>;
+  accessBlock: string;
+  legacyWorkbench: boolean;
+  locked: boolean;
+  rowBlock: (proposal: ProposalRow) => string;
+  onJumpNode: (nodeId: string) => void;
+  onOpenReview: (proposal: ProposalRow, decision: 'approve' | 'reject') => void;
+  onViewDetail: (id: string) => void;
+}) {
+  const [limitState, setLimitState] = useState<{ rows: ProposalRow[]; limit: number }>(() => ({
+    rows: proposals,
+    limit: INITIAL_VISIBLE_PROPOSALS,
+  }));
+  const maxVisible = limitState.rows === proposals ? limitState.limit : INITIAL_VISIBLE_PROPOSALS;
+  const visibleProposals =
+    proposals.length > maxVisible ? proposals.slice(0, maxVisible) : proposals;
+  const remaining = Math.max(0, proposals.length - visibleProposals.length);
+
+  return (
+    <div className="stack">
+      {visibleProposals.map((proposal) => {
+        const targetNode = nodesById.get(proposal.target_node_id);
+        const blocked = rowBlock(proposal);
+        const cannotApprove = approvalBlock(proposal, targetNode, legacyWorkbench);
+        const isStaleVersion =
+          proposal.target_version != null &&
+          targetNode?.version != null &&
+          targetNode.version !== proposal.target_version;
+        const rationalePreview = summarizeText(proposal.rationale || '', 160, 3);
+        const detailChips = [
+          proposal.child_specs?.length ? `新子节点 ${proposal.child_specs.length} 个` : null,
+          proposal.keep_children?.length ? `保留 ${proposal.keep_children.length} 个` : null,
+          proposal.shared_child_ids?.length ? `共享复用 ${proposal.shared_child_ids.length} 个` : null,
+          proposal.glue_helpers ? '含辅助引理' : null,
+          proposal.glue_proof ? '含胶水证明' : null,
+        ].filter((item): item is string => Boolean(item));
+        const hasExpandableDetail =
+          rationalePreview.truncated || detailChips.length > 0;
+        return (
+          <article key={proposal.proposal_id} className="wb-proposal-card">
+            <div className="wb-proposal-head">
+              <div className="cluster" style={{ gap: 8 }}>
+                <span className="wb-mono wb-proposal-id">{proposal.proposal_id}</span>
+                <button
+                  type="button"
+                  className="wb-chip wb-chip-button wb-mono"
+                  onClick={() => onJumpNode(proposal.target_node_id)}
+                >
+                  目标节点 {proposal.target_node_id}
+                </button>
+                {proposal.target_version != null ? (
+                  <Badge tone={isStaleVersion ? 'pit' : 'muted'}>
+                    {isStaleVersion
+                      ? `版本已过期（提案 v${proposal.target_version} / 当前 v${targetNode?.version}）`
+                      : `目标 v${proposal.target_version}`}
+                  </Badge>
+                ) : null}
+                <Badge tone="flesh">
+                  提案人 {proposal.proposer_member}{proposal.proposer_tier ? ` · ${proposal.proposer_tier}` : null}
+                </Badge>
+                {proposal.glue_check ? (
+                  <Badge tone="skin">胶水：{checkLabel(proposal.glue_check)}</Badge>
+                ) : null}
+              </div>
+              {!accessBlock && blocked ? (
+                <span className="muted">{blocked}</span>
+              ) : !blocked ? (
+                <div className="cluster" style={{ gap: 8 }}>
+                  {cannotApprove ? <span className="muted">{cannotApprove}</span> : null}
+                  <button
+                    type="button"
+                    className="button button-small button-primary"
+                    disabled={Boolean(cannotApprove || locked)}
+                    onClick={() => onOpenReview(proposal, 'approve')}
+                  >
+                    批准提案
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-small button-danger"
+                    disabled={Boolean(locked)}
+                    onClick={() => onOpenReview(proposal, 'reject')}
+                  >
+                    驳回提案
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            {rationalePreview.summary ? (
+              <p className="wb-proposal-rationale">{rationalePreview.summary}</p>
+            ) : null}
+
+            <div className="cluster" style={{ gap: 8 }}>
+              {detailChips.map((chip) => (
+                <span key={chip} className="wb-chip">
+                  {chip}
+                </span>
+              ))}
+              {hasExpandableDetail ? (
+                <button
+                  type="button"
+                  className="button button-small button-quiet"
+                  onClick={() => onViewDetail(proposal.proposal_id)}
+                >
+                  查看提案详情
+                </button>
+              ) : null}
+            </div>
+          </article>
+        );
+      })}
+      {remaining > 0 ? (
+        <div className="cluster" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <span className="hint">
+            已显示前 {visibleProposals.length} / {proposals.length} 条待审批提案
+          </span>
+          <button
+            type="button"
+            className="button button-small button-quiet"
+            onClick={() =>
+              setLimitState({
+                rows: proposals,
+                limit: Math.min(proposals.length, maxVisible + LOAD_MORE_PROPOSALS),
+              })
+            }
+          >
+            继续加载 {Math.min(LOAD_MORE_PROPOSALS, remaining)} 条提案
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
 export function ProposalsPolicyTab({
   task,
   proposals,
@@ -157,6 +314,11 @@ export function ProposalsPolicyTab({
   const refreshing = taskRefreshing || query.loading;
   const listUpdatedAt = task.pending_proposals ? taskUpdatedAt : query.updatedAt;
   const nodesById = useMemo(() => new Map(task.nodes.map((node) => [node.node_id, node])), [task.nodes]);
+  const jumpNodeRef = useRef(onJumpNode);
+  useLayoutEffect(() => {
+    jumpNodeRef.current = onJumpNode;
+  }, [onJumpNode]);
+  const handleJumpNode = useCallback((nodeId: string) => jumpNodeRef.current(nodeId), []);
 
   /* Proposal review modal state */
   const [viewingId, setViewingId] = useState<string | null>(null);
@@ -178,11 +340,11 @@ export function ProposalsPolicyTab({
   const reviewDirty = Boolean(reviewTarget && (reviewNote || smallCase || counterexample));
   const reviewRow = proposals?.find((row) => row.proposal_id === reviewTarget?.proposal.proposal_id);
   const reviewNode = reviewRow && nodesById.get(reviewRow.target_node_id);
-  const awaitingReadback = (id: string) => readback?.id === id && listUpdatedAt <= readback.since;
-  const rowBlock = (row: ProposalRow) => accessBlock || reviewBlock(row, task.task_id, reviewer) ||
+  const rowBlock = useCallback((row: ProposalRow) => accessBlock || reviewBlock(row, task.task_id, reviewer) ||
     (readError ? '读取失败，请先刷新任务。' : '') ||
     (deniedProposal === row.proposal_id ? '此身份的审批请求已被拒绝，请切换成员。' : '') ||
-    (awaitingReadback(row.proposal_id) ? '请先刷新核对审批结果。' : '');
+    (readback?.id === row.proposal_id && listUpdatedAt <= readback.since ? '请先刷新核对审批结果。' : ''),
+    [accessBlock, task.task_id, reviewer, readError, deniedProposal, readback, listUpdatedAt]);
   const proposalChanged = useMemo(() => reviewTarget && reviewRow && reviewRow !== reviewTarget.proposal &&
     JSON.stringify(reviewRow) !== JSON.stringify(reviewTarget.proposal), [reviewRow, reviewTarget]);
   const targetBlock = !reviewTarget ? ''
@@ -197,7 +359,7 @@ export function ProposalsPolicyTab({
   const decisionBlocked = Boolean(targetBlock || refreshing || (versionBlock &&
     (reviewTarget?.decision === 'approve' || checkedVersion !== versionKey)));
 
-  const openReview = (proposal: ProposalRow, decision: 'approve' | 'reject') => {
+  const openReview = useCallback((proposal: ProposalRow, decision: 'approve' | 'reject') => {
     const node = nodesById.get(proposal.target_node_id);
     if (!active || reviewBusy || refreshing || rowBlock(proposal) ||
         (decision === 'approve' && approvalBlock(proposal, node, legacyWorkbench))) return;
@@ -209,7 +371,7 @@ export function ProposalsPolicyTab({
     setCounterexample('');
     setReviewError('');
     setReviewDiagnostic('');
-  };
+  }, [active, reviewBusy, refreshing, rowBlock, nodesById, legacyWorkbench, task.task_id, reviewer]);
 
   const closeReview = async () => {
     if (reviewBusy) {
@@ -272,7 +434,7 @@ export function ProposalsPolicyTab({
       const selfReview = caught.message.includes('self_review_forbidden');
       if (namedRequired || selfReview) setDeniedProposal(proposal.proposal_id);
       setReviewError(namedRequired ? '审批需要具名成员，请切换账号。'
-        : selfReview ? '你提交的提案需由其他有权限的成员复核。' : errorMessage(caught));
+        : selfReview ? '你提交的提案需由其他有权限的成员复核。' : nodeChangeError(errorMessage(caught)));
       setReviewDiagnostic(extractReviewDiagnostic(caught));
     } finally {
       submittingReview.current = false;
@@ -313,6 +475,28 @@ export function ProposalsPolicyTab({
   const dirty = policyDirty || reviewDirty || reviewBusy;
   useUnsavedDraftGuard(dirty);
   useLayoutEffect(() => { setStrategyDirty?.(dirty); }, [dirty, setStrategyDirty]);
+
+  // A newer policy or proposal may no longer be the same object. Preserve
+  // changed fields for copying only, never a server baseline or a decision.
+  const edits = useLocalEdits();
+  useLayoutEffect(() => {
+    const lines: string[] = [];
+    if (policyDirty) {
+      for (const key of Object.keys(currentDraft) as (keyof PolicyDraftSnapshot)[]) {
+        const value = currentDraft[key];
+        if (value !== baseline[key]) {
+          const display = typeof value === 'boolean' ? (value ? '开启' : '关闭') : value;
+          lines.push(`${policyLabels[key]}：${display || '（空）'}`);
+        }
+      }
+    }
+    if (reviewDirty) {
+      if (reviewNote) lines.push(`审批说明：${reviewNote}`);
+      if (smallCase) lines.push(`小例子：${smallCase}`);
+      if (counterexample) lines.push(`反例：${counterexample}`);
+    }
+    edits.strategy = lines.join('\n');
+  });
 
   const policySignature = JSON.stringify({
     id: task.task_id,
@@ -515,100 +699,17 @@ export function ProposalsPolicyTab({
         ) : proposals.length === 0 ? (
           <div className="empty">当前任务没有待审批的重规划提案。</div>
         ) : (
-          <div className="stack">
-            {proposals.map((proposal) => {
-              const targetNode = nodesById.get(proposal.target_node_id);
-              const blocked = rowBlock(proposal);
-              const cannotApprove = approvalBlock(proposal, targetNode, legacyWorkbench);
-              const isStaleVersion =
-                proposal.target_version != null &&
-                targetNode?.version != null &&
-                targetNode.version !== proposal.target_version;
-              const rationalePreview = summarizeText(proposal.rationale || '', 160, 3);
-              const detailChips = [
-                proposal.child_specs?.length ? `新子节点 ${proposal.child_specs.length} 个` : null,
-                proposal.keep_children?.length ? `保留 ${proposal.keep_children.length} 个` : null,
-                proposal.shared_child_ids?.length ? `共享复用 ${proposal.shared_child_ids.length} 个` : null,
-                proposal.glue_helpers ? '含辅助引理' : null,
-                proposal.glue_proof ? '含胶水证明' : null,
-              ].filter((item): item is string => Boolean(item));
-              const hasExpandableDetail =
-                rationalePreview.truncated || detailChips.length > 0;
-              return (
-              <article key={proposal.proposal_id} className="wb-proposal-card">
-                <div className="wb-proposal-head">
-                  <div className="cluster" style={{ gap: 8 }}>
-                    <span className="wb-mono wb-proposal-id">{proposal.proposal_id}</span>
-                    <button
-                      type="button"
-                      className="wb-chip wb-chip-button wb-mono"
-                      onClick={() => onJumpNode(proposal.target_node_id)}
-                    >
-                      目标节点 {proposal.target_node_id}
-                    </button>
-                    {proposal.target_version != null ? (
-                      <Badge tone={isStaleVersion ? 'pit' : 'muted'}>
-                        {isStaleVersion
-                          ? `版本已过期（提案 v${proposal.target_version} / 当前 v${targetNode?.version}）`
-                          : `目标 v${proposal.target_version}`}
-                      </Badge>
-                    ) : null}
-                    <Badge tone="flesh">
-                      提案人 {proposal.proposer_member}{proposal.proposer_tier ? ` · ${proposal.proposer_tier}` : null}
-                    </Badge>
-                    {proposal.glue_check ? (
-                      <Badge tone="skin">胶水：{checkLabel(proposal.glue_check)}</Badge>
-                    ) : null}
-                  </div>
-                  {!accessBlock && blocked ? (
-                    <span className="muted">{blocked}</span>
-                  ) : !blocked ? (
-                    <div className="cluster" style={{ gap: 8 }}>
-                      {cannotApprove ? <span className="muted">{cannotApprove}</span> : null}
-                      <button
-                        type="button"
-                        className="button button-small button-primary"
-                        disabled={Boolean(cannotApprove || refreshing || reviewTarget)}
-                        onClick={() => openReview(proposal, 'approve')}
-                      >
-                        批准提案
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-small button-danger"
-                        disabled={Boolean(refreshing || reviewTarget)}
-                        onClick={() => openReview(proposal, 'reject')}
-                      >
-                        驳回提案
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-
-                {rationalePreview.summary ? (
-                  <p className="wb-proposal-rationale">{rationalePreview.summary}</p>
-                ) : null}
-
-                <div className="cluster" style={{ gap: 8 }}>
-                  {detailChips.map((chip) => (
-                    <span key={chip} className="wb-chip">
-                      {chip}
-                    </span>
-                  ))}
-                  {hasExpandableDetail ? (
-                    <button
-                      type="button"
-                      className="button button-small button-quiet"
-                      onClick={() => setViewingId(proposal.proposal_id)}
-                    >
-                      查看提案详情
-                    </button>
-                  ) : null}
-                </div>
-              </article>
-              );
-            })}
-          </div>
+          <ProposalCardsList
+            proposals={proposals}
+            nodesById={nodesById}
+            accessBlock={accessBlock}
+            legacyWorkbench={legacyWorkbench}
+            locked={refreshing || Boolean(reviewTarget)}
+            rowBlock={rowBlock}
+            onJumpNode={handleJumpNode}
+            onOpenReview={openReview}
+            onViewDetail={setViewingId}
+          />
         )}
       </section>
 

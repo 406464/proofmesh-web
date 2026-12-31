@@ -80,6 +80,30 @@ afterEach(() => {
 });
 
 describe('monitor page', () => {
+  it('refreshes the catalog, current lookup and queue after an admin edit in another tab', async () => {
+    let refresh = () => {};
+    vi.stubGlobal('BroadcastChannel', class {
+      set onmessage(handler: () => void) { refresh = handler; }
+      close() {}
+    });
+    let tier = 'B';
+    mockHost(authenticatedHost({ body: sampleSnapshot() }, {
+      '/api/models/tiers': () => ({ body: { tiers: { [tier]: { models: [`model-${tier}`] } } } }),
+      '/api/models/tiers?model_id=probe': () => ({ body: { classification: { model_id: 'probe', tier } } }),
+      '/api/dispatch/queue?model_id=unknown': () => ({ body: { caller_tier: tier, queue: [] } }),
+    }));
+    renderMonitorIsolated('/monitor?tab=models');
+    expect(await screen.findByText('调用档位：B')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('按 model_id 试查分级'), { target: { value: 'probe' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询分级' }));
+    expect(await screen.findByText('B 档 · 标准')).toBeInTheDocument();
+    tier = 'A';
+    act(refresh);
+    expect(await screen.findByText('A 档 · 强力')).toBeInTheDocument();
+    expect(await screen.findByText('调用档位：A')).toBeInTheDocument();
+    expect(await screen.findByText('model-A')).toBeInTheDocument();
+  });
+
   it('treats an empty verifier compatibility projection as unknown, not zero online', async () => {
     const snapshot = sampleSnapshot();
     snapshot.online!.verifiers = {
@@ -179,6 +203,116 @@ describe('monitor page', () => {
     fireEvent.click(screen.getByRole('tab', { name: '模型与调度' }));
     await screen.findByRole('heading', { name: '模型分级指南' });
     expect(calls.some(({ path }) => path === '/api/verifiers')).toBe(false);
+  });
+
+  it('omits tasks_summary on the overview tab when live_task_status_counts is advertised and fetches task rows lazily on tab switch', async () => {
+    const original = sampleSnapshot();
+    const compactSnap = {
+      ...original,
+      tasks_summary: undefined,
+      outcomes: {
+        ...original.outcomes,
+        tasks_total: 3,
+        tasks_merged: 3,
+        task_status_counts: { MERGED: 2, ARCHIVED: 1 },
+      },
+    };
+    const { calls } = mockHost(
+      anonymousHost(
+        { body: original },
+        {
+          'GET /api/web/bootstrap': { body: { github_enabled: false, live_task_status_counts: true } },
+          '/api/cluster/live?public=1&omit=tasks_summary%2Cleaderboards': { body: compactSnap },
+        },
+      ),
+    );
+    renderMonitorIsolated();
+    const tasksRegion = await screen.findByRole('region', { name: '任务' });
+    expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('2');
+    expect(within(tasksRegion).getByText('已归档 1')).toBeVisible();
+    expect(within(tasksRegion).getByText('进行中').nextElementSibling).toHaveTextContent('0');
+    expect(calls.some((call) => call.path.includes('omit=tasks_summary%2Cleaderboards'))).toBe(true);
+    expect(calls.some((call) => call.path.endsWith('omit=leaderboards'))).toBe(false);
+
+    fireEvent.click(screen.getByRole('tab', { name: /任务进度/ }));
+    await waitFor(() => expect(calls.some((call) => call.path.endsWith('omit=leaderboards'))).toBe(true));
+  });
+
+  it('temporarily falls back to the tasks snapshot when a lightweight summary lacks valid task_status_counts and resumes lightweight mode upon recovery', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    try {
+      const original = sampleSnapshot();
+      let mode: 'missing' | 'mismatch' | 'recovered' = 'missing';
+      const fullTasksSnap = {
+        ...original,
+        tasks_summary: [
+          { task_id: 't1', status: 'MERGED' },
+          { task_id: 't2', status: 'ACTIVE' },
+          { task_id: 't3', status: 'ARCHIVED' },
+        ],
+        outcomes: {
+          ...original.outcomes,
+          tasks_total: 3,
+          tasks_merged: 2,
+        },
+      };
+      const { calls } = mockHost(
+        anonymousHost(
+          { body: fullTasksSnap },
+          {
+            'GET /api/web/bootstrap': { body: { github_enabled: false, live_task_status_counts: true } },
+            '/api/cluster/live?public=1&omit=tasks_summary%2Cleaderboards': () => ({
+              body: {
+                ...original,
+                tasks_summary: undefined,
+                outcomes: {
+                  ...original.outcomes,
+                  tasks_total: 3,
+                  tasks_merged: 2,
+                  task_status_counts:
+                    mode === 'missing'
+                      ? undefined
+                      : mode === 'mismatch'
+                        ? { MERGED: 1 }
+                        : { MERGED: 2, ARCHIVED: 1 },
+                },
+              },
+            }),
+            '/api/cluster/live?public=1&omit=leaderboards': { body: fullTasksSnap },
+          },
+        ),
+      );
+
+      renderMonitorIsolated();
+      const tasksRegion = await screen.findByRole('region', { name: '任务' });
+      await waitFor(() =>
+        expect(calls.filter((call) => call.path.endsWith('omit=leaderboards')).length).toBe(1),
+      );
+      expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('1');
+      expect(within(tasksRegion).getByText('已归档 1')).toBeVisible();
+
+      mode = 'mismatch';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      });
+      expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('1');
+
+      mode = 'recovered';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      });
+      await waitFor(() =>
+        expect(within(tasksRegion).getByText('已合并').nextElementSibling).toHaveTextContent('2'),
+      );
+      const tasksCallsAtRecovery = calls.filter((call) => call.path.endsWith('omit=leaderboards')).length;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      });
+      expect(calls.filter((call) => call.path.endsWith('omit=leaderboards')).length).toBe(tasksCallsAtRecovery);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([0, 13])('uses %i current merges even when an archive retains its source', async (merged) => {
@@ -1765,6 +1899,208 @@ describe('monitor leaderboard tab', () => {
     expect(card.querySelector('.pager')).toBeNull();
     fireEvent.click(onlyOnline);
     expect(memberRows(card)).toHaveLength(3);
+  });
+
+  it('loads historical all-time leaderboard on demand via scope=historical and renders fractional S1 scores', async () => {
+    const { calls } = mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 120,
+              tasks_merged: 45,
+              scoring_formula: 'Dynamic Pool & Incentive Engine (3h Price-Locked)',
+              historical_available: true,
+              historical_members_total: 2,
+              members: [
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 15.36,
+                  share_pct: 98.3,
+                  verified_leaves: 2,
+                  accepted_decompositions: 1,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+                {
+                  member: 'qiudaozhe',
+                  online: false,
+                  total_score: 0.27,
+                  share_pct: 1.7,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+              ],
+            },
+          },
+          '/api/leaderboard?scope=historical': {
+            body: {
+              scoring_source: 'legacy',
+              tasks_total: 120,
+              tasks_merged: 45,
+              scoring_formula: 'legacy impact formula',
+              members: [
+                {
+                  member: 'grace',
+                  online: true,
+                  total_score: 420,
+                  share_pct: 80,
+                  verified_leaves: 60,
+                  accepted_decompositions: 12,
+                  assisted_handoffs: 8,
+                  research_events: 2,
+                  active_minutes: 512,
+                  verify_calls: 95,
+                  research_self_reported_tokens: 1500,
+                  self_reported_tokens: 60000,
+                },
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 105,
+                  share_pct: 20,
+                  verified_leaves: 18,
+                  accepted_decompositions: 4,
+                  assisted_handoffs: 5,
+                  research_events: 1,
+                  active_minutes: 145,
+                  verify_calls: 31,
+                  research_self_reported_tokens: 400,
+                  self_reported_tokens: 15000,
+                },
+              ],
+            },
+          },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    // Fractional dynamic scores (0.27, 15.36) are rendered accurately instead of rounding to 0
+    expect(within(card).getByText('15.36')).toBeInTheDocument();
+    expect(within(card).getByText('0.27')).toBeInTheDocument();
+    expect(within(card).queryByText('grace')).toBeNull();
+    expect(within(card).getByText('Dynamic Pool & Incentive Engine (3h Price-Locked)')).toBeInTheDocument();
+    // Historical board is NOT fetched until the user switches tabs
+    expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(false);
+
+    const switcher = within(card).getByRole('group', { name: '排行榜口径' });
+    const seasonBtn = within(switcher).getByRole('button', { name: /S1 动态积分榜/ });
+    const histBtn = within(switcher).getByRole('button', { name: /历史总贡献榜/ });
+    expect(seasonBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(histBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(histBtn);
+    expect(histBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(seasonBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(await within(card).findByText('grace')).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(true);
+    expect(within(card).getByText('420')).toBeInTheDocument();
+    expect(within(card).getByText('legacy impact formula')).toBeInTheDocument();
+  });
+
+  it('keeps the board scope switcher available when scope=historical fails so users can return to S1', async () => {
+    mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 12,
+              tasks_merged: 3,
+              scoring_formula: 'S1 formula',
+              historical_available: true,
+              historical_members_total: 50,
+              members: [
+                {
+                  member: 'ada',
+                  online: true,
+                  total_score: 9.85,
+                  share_pct: 100,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+              ],
+            },
+          },
+          '/api/leaderboard?scope=historical': { status: 503, body: { error: 'historical unavailable' } },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    const switcher = within(card).getByRole('group', { name: '排行榜口径' });
+    fireEvent.click(within(switcher).getByRole('button', { name: /历史总贡献榜/ }));
+    expect(await within(card).findByText(/暂时无法读取排行榜/)).toBeInTheDocument();
+    // Switcher stays mounted outside the DataTable error state so user can switch back to S1
+    const stillVisibleSwitcher = within(card).getByRole('group', { name: '排行榜口径' });
+    fireEvent.click(within(stillVisibleSwitcher).getByRole('button', { name: /S1 动态积分榜/ }));
+    expect(await within(card).findByText('ada')).toBeInTheDocument();
+    expect(within(card).getByText('9.85')).toBeInTheDocument();
+  });
+
+  it('retains single-board experience on older points Hosts without historical_available capability flag', async () => {
+    const { calls } = mockHost(
+      authenticatedHost(
+        { body: sampleSnapshot() },
+        {
+          '/api/leaderboard': {
+            body: {
+              scoring_source: 'proofmesh-points',
+              tasks_total: 10,
+              tasks_merged: 2,
+              scoring_formula: 'S1 formula',
+              members: [
+                {
+                  member: 'ada',
+                  total_score: 0.42,
+                  share_pct: 100,
+                  verified_leaves: 1,
+                  accepted_decompositions: 0,
+                  assisted_handoffs: 0,
+                  research_events: 0,
+                  active_minutes: 0,
+                  verify_calls: 0,
+                  research_self_reported_tokens: 0,
+                  self_reported_tokens: 0,
+                },
+              ],
+            },
+          },
+        },
+      ),
+    );
+
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    expect(await screen.findByText('ada')).toBeInTheDocument();
+    const card = leaderboardCard();
+    expect(within(card).getByText('0.42')).toBeInTheDocument();
+    expect(within(card).queryByRole('group', { name: '排行榜口径' })).toBeNull();
+    expect(calls.some((call) => call.path.includes('scope=historical'))).toBe(false);
   });
 });
 
