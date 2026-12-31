@@ -4,7 +4,7 @@
  * v2 avocado minimalist aesthetic with shared UI primitives.
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { hasMcpCapability, hasPlannerFlow, hasVerifierPool } from '@/api/config';
@@ -111,6 +111,7 @@ export function WorkbenchPage() {
   // unsent draft mounted, but never transfer it to a different session.
   const createIdentity = JSON.stringify([session.authEpoch, session.memberId]);
   const [createOwner, setCreateOwner] = useState<string | null>(null);
+  const [catalogRevision, bumpCatalogRevision] = useReducer((revision: number) => revision + 1, 0);
   useEffect(() => {
     setCreateOwner(owner => owner === createIdentity ? owner : null);
   }, [createIdentity]);
@@ -141,7 +142,7 @@ export function WorkbenchPage() {
   const needsNodes = activeTab === 'notes' || activeTab === 'proposals' || activeTab === 'draft';
   const {
     tasksQuery, switcherQuery, switcherChoices, taskQuery, waitingForNodes, nodeListError,
-    showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
+    pagedCatalog, disablePagedCatalog, showDirectory, openSwitcher, treeRevision, refreshOverview, observeNodeDetail,
   } = useWorkbenchReads(taskId, canLoadWorkbench, needsNodes);
   const tasks: TaskListItem[] = tasksQuery.data ?? [];
   const {
@@ -364,6 +365,9 @@ export function WorkbenchPage() {
           loading={tasksQuery.loading}
           error={tasksQuery.error}
           canCreate={canCreateTask}
+          pagedCatalog={pagedCatalog}
+          catalogRevision={catalogRevision}
+          onCatalogUnsupported={disablePagedCatalog}
           onRefresh={tasksQuery.refresh}
           onOpenCreate={() => setCreateOwner(createIdentity)}
         />
@@ -573,6 +577,7 @@ export function WorkbenchPage() {
         onClose={() => setCreateOwner(null)}
         onCreated={(created) => {
           setGuideKey(JSON.stringify([created.task_id, session.memberId, session.authEpoch]));
+          bumpCatalogRevision();
           tasksQuery.refresh();
           openTask(created.task_id);
         }}
