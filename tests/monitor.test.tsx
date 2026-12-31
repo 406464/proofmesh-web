@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-route
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { POLL_INTERVAL_MS } from '../src/api/config';
+import type { LiveSnapshot } from '../src/api/live';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
 import { SessionProvider } from '../src/core/session';
 import { hardwareSummary } from '../src/features/monitor/types';
@@ -559,6 +560,22 @@ describe('monitor data freshness', () => {
     expect(screen.queryByText('retired-member')).toBeNull();
     expect(screen.queryByText(/贡献分读取于/)).toBeNull();
     expect(screen.getByText(/暂时无法读取排行榜/)).toBeVisible();
+  });
+
+  it('labels peak RSS as a per-task measurement and omits missing samples', async () => {
+    const snapshot: LiveSnapshot = sampleSnapshot();
+    snapshot.recent_activity = {
+      recent_verifications: [
+        { run_id: 1, peak_rss_mb: 101.83 },
+        { run_id: 2, peak_rss_mb: null },
+        { run_id: 3 },
+      ],
+    };
+    mockHost(authenticatedHost({ body: snapshot }));
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    const recent = await screen.findByRole('region', { name: '近期验证记录' });
+    expect(recent).toHaveTextContent('任务峰值内存 101.83 MiB');
+    expect(within(recent).getAllByText(/任务峰值内存/)).toHaveLength(1);
   });
 
   it('recovers a missing snapshot separately from scores and stops refreshing a hidden board', async () => {
