@@ -87,6 +87,8 @@ const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
   '/projects': loadProjectsPage,
   '/notices': loadNoticesPage,
   '/join': loadJoinPage,
+  '/account': loadAccountPage,
+  '/auth/github/account': loadAccountPage,
   '/admin': loadAdminPage,
 };
 
