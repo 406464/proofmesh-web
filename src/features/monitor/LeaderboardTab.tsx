@@ -310,6 +310,7 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
       : null);
   const activeRawMembers = activeBoardQuery.data?.members ?? [];
   const activeFormula = activeBoardQuery.data?.scoring_formula;
+  const isPointsBoard = activeBoardQuery.data?.scoring_source === 'proofmesh-points';
 
   const rankedMembers = useMemo<RankedMember[]>(
     () =>
@@ -350,8 +351,8 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
     [rankedMembers, onlineFilterActive],
   );
 
-  const memberColumns = useMemo<Array<DataColumn<RankedMember>>>(
-    () => [
+  const memberColumns = useMemo(() => {
+    const common: Array<DataColumn<RankedMember>> = [
       {
         key: 'rank',
         header: '#',
@@ -417,6 +418,29 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
         sortValue: (row) => row.accepted_decompositions,
         render: (row) => formatInteger(row.accepted_decompositions),
       },
+    ];
+    // Points fills the native handoff, active time and token fields with compatibility zeros.
+    if (isPointsBoard) {
+      return common.concat([
+        {
+          key: 'solve',
+          header: '求解分',
+          align: 'right',
+          mono: true,
+          sortValue: (row) => row.solve_score ?? -Infinity,
+          render: (row) => formatBoardScore(row.solve_score),
+        },
+        {
+          key: 'compute',
+          header: '算力分',
+          align: 'right',
+          mono: true,
+          sortValue: (row) => row.compute_score ?? -Infinity,
+          render: (row) => formatBoardScore(row.compute_score),
+        },
+      ]);
+    }
+    return common.concat([
       {
         key: 'handoffs',
         header: '协助交接',
@@ -444,9 +468,8 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
         sortValue: (row) => row.self_reported_tokens,
         render: (row) => formatCompact(row.self_reported_tokens),
       },
-    ],
-    [],
-  );
+    ]);
+  }, [isPointsBoard]);
 
   const modelRows = snapshot?.leaderboards?.models ?? EMPTY_EFFICIENCY_ROWS;
   const harnessRows = snapshot?.leaderboards?.harnesses ?? EMPTY_EFFICIENCY_ROWS;
@@ -526,7 +549,9 @@ export function LeaderboardTab({ snapshot, active, failed, retry }: {
                 ? activeScope === 'season'
                   ? 'S1 动态奖池赛季榜（自启用动态激励引擎起按 3 小时锁价实时结算）；过往累计战绩可切换至「历史总贡献榜」查看。'
                   : '历史总贡献榜（汇总全站所有历史已验证叶子、采纳拆解与协助交接的累计贡献）。'
-                : '基于已验证叶子、采纳拆解与协助交接计算的规范成员贡献。在线状态来自集群快照。'}
+                : isPointsBoard
+                  ? 'S1 动态积分榜，展示本赛季的求解分和算力分。'
+                  : '基于已验证叶子、采纳拆解与协助交接计算的规范成员贡献。在线状态来自集群快照。'}
             </p>
             {!unauthorized && (!leaderboardQuery.error || leaderboardQuery.data) ? (
               <ul className="legend leaderboard-legend" aria-label="在线状态图例">
