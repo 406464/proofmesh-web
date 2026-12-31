@@ -58,6 +58,27 @@ export interface TaskDirectoryProps {
 
 const CATALOG_SEARCH_DEBOUNCE_MS = 180;
 const CATALOG_MAX_PAGE_SIZE = 100;
+const CATALOG_MAX_QUERY_UTF8_BYTES = 512;
+const CATALOG_UTF8_ENCODER = new TextEncoder();
+
+function truncateCatalogQueryUtf8(raw: string): string {
+  if (raw.length <= 128) return raw;
+  if (CATALOG_UTF8_ENCODER.encode(raw).length <= CATALOG_MAX_QUERY_UTF8_BYTES) return raw;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of raw) {
+    const code = ch.codePointAt(0)!;
+    const chBytes = code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+    if (bytes + chBytes > CATALOG_MAX_QUERY_UTF8_BYTES) break;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return raw.slice(0, end);
+}
+
+function isLegacyCatalogUnsupported400(message: string): boolean {
+  return /\binvalid task catalogue query\b/i.test(message);
+}
 
 class CatalogUnsupportedError extends Error {
   constructor(message: string) {
@@ -161,7 +182,11 @@ export function TaskDirectory({
         }
         return payload;
       } catch (caught) {
-        if (caught instanceof ApiError && caught.status === 400) {
+        if (
+          caught instanceof ApiError
+          && caught.status === 400
+          && isLegacyCatalogUnsupported400(caught.message)
+        ) {
           throw new CatalogUnsupportedError(caught.message);
         }
         throw caught;
@@ -388,7 +413,7 @@ export function TaskDirectory({
             aria-label="搜索任务"
             value={query}
             onChange={(event) => {
-              setFilter({ q: event.target.value });
+              setFilter({ q: truncateCatalogQueryUtf8(event.target.value) });
               resetPage();
             }}
           />

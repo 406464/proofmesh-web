@@ -3616,4 +3616,61 @@ describe('WorkbenchPage · server-paged task catalog (task_catalog_pages)', () =
     expect(screen.queryByText('L-deep-tree-069')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('caps search input at 512 UTF-8 bytes and keeps paged catalog enabled after a validation 400 without fetching full /api/tasks', async () => {
+    writeStoredToken('tok-prover');
+    let legacyTaskCalls = 0;
+    const seenCatalogQueries: string[] = [];
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname === '/api/web/bootstrap') {
+        return json({
+          github_enabled: false,
+          version: '4.8.2',
+          task_tree_pages: true,
+          task_catalog_pages: true,
+          capabilities: ['tasks', 'mcp'],
+        });
+      }
+      if (url.pathname === '/api/health') {
+        return json({ ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' });
+      }
+      if (url.pathname === '/api/tasks' && url.searchParams.get('view') === 'catalog') {
+        const q = url.searchParams.get('q') ?? '';
+        seenCatalogQueries.push(q);
+        if (new TextEncoder().encode(q).length > 512) {
+          return json({ error: 'invalid task catalog query' }, 400);
+        }
+        return json({
+          items: q ? [] : [SAMPLE_TASKS[0]],
+          page: 1,
+          limit: 10,
+          total: q ? 0 : 1,
+          has_more: false,
+        });
+      }
+      if (url.pathname === '/api/tasks') {
+        legacyTaskCalls += 1;
+        return json(SAMPLE_TASKS);
+      }
+      return json({});
+    }));
+
+    renderWorkbench(`/workbench?q=${'x'.repeat(513)}`);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('暂时无法读取任务目录：invalid task catalog query');
+    expect(legacyTaskCalls).toBe(0);
+
+    const searchInput = screen.getByLabelText('搜索任务');
+    fireEvent.change(searchInput, { target: { value: '汉'.repeat(200) } });
+    expect(new TextEncoder().encode((searchInput as HTMLInputElement).value).length).toBeLessThanOrEqual(512);
+
+    fireEvent.change(searchInput, { target: { value: '' } });
+    expect(await screen.findByText(SAMPLE_TASKS[0].task_id)).toBeVisible();
+    expect(legacyTaskCalls).toBe(0);
+    expect(seenCatalogQueries).toContain('');
+  });
 });
