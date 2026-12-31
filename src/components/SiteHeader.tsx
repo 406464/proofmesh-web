@@ -1,11 +1,11 @@
 /* Site header: brand, page links, sign-in control and theme switch. */
 
-import { useState, type FormEvent } from 'react';
+import { memo, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { projectApi } from '@/api/config';
 import { paths } from '@/api/endpoints';
 import { SITE } from '@/config/site';
-import { githubBindingState, useSession } from '@/core/session';
+import { githubBindingState, useSession, useSessionAccess } from '@/core/session';
 import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { GithubMark, ProofMeshMark } from './icons';
 import { GithubAvatar } from './GithubAvatar';
@@ -36,8 +36,11 @@ export function BellIcon() {
   );
 }
 
-export function SiteHeader({ noticeCount = 0, onPrefetchRoute }: SiteHeaderProps & { noticeCount?: number }) {
-  const { isAdmin, bootstrap } = useSession();
+export const SiteHeader = memo(function SiteHeader({
+  noticeCount = 0,
+  onPrefetchRoute,
+}: SiteHeaderProps & { noticeCount?: number }) {
+  const { isAdmin, bootstrap } = useSessionAccess();
   const showProjects = projectApi(bootstrap) !== 'disabled';
   const location = useLocation();
   const navRef = useSlidingIndicator<HTMLElement>(`${location.pathname}:${showProjects}:${isAdmin ? 1 : 0}`);
@@ -137,7 +140,7 @@ export function SiteHeader({ noticeCount = 0, onPrefetchRoute }: SiteHeaderProps
       </nav>
     </header>
   );
-}
+});
 
 /** Waits for the deployment facts before rendering, so a signed-in visitor never
  *  sees the anonymous control flash first (#66).
