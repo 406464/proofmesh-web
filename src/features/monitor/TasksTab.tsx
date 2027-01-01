@@ -24,7 +24,7 @@ import {
   type MonitorTaskRow,
 } from './types';
 import { useMonitorQuery } from './useMonitorQuery';
-import { canPageTasks, STATUS_FILTERS, taskStatus, type StatusFilter, type TaskSnapshot } from './taskPage';
+import { canPageTasks, statusBucket, STATUS_FILTERS, supportsOtherStatus, taskStatus, type StatusFilter, type TaskSnapshot } from './taskPage';
 
 export const TasksTab = memo(function TasksTab({
   active,
@@ -41,9 +41,10 @@ export const TasksTab = memo(function TasksTab({
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const scope = useMemo(() => readTaskScope(params), [params]);
-  const statusFilter = taskStatus(params);
   const supportsPages = canPageTasks(bootstrap, connected);
   const paged = supportsPages && params.get('task_list') !== 'all';
+  const includeOther = !paged || supportsOtherStatus(bootstrap);
+  const statusFilter = taskStatus(params, includeOther);
   const info = paged ? snapshot?.tasks_page : undefined;
   const pageCount = info ? Math.max(1, Math.ceil(info.total / info.limit)) : 1;
   useEffect(() => {
@@ -225,6 +226,7 @@ export const TasksTab = memo(function TasksTab({
           <TaskResults
             key={`${authEpoch}:${connected}:${paged}`}
             paged={paged}
+            includeOther={includeOther}
             statusCounts={info?.status_counts}
             rows={allTasks}
             columns={columns}
@@ -267,6 +269,7 @@ const SEARCH_LABEL = '搜索任务 ID、模块名或可解性标签…';
 
 function TaskResults({
   paged,
+  includeOther,
   statusCounts,
   rows,
   columns,
@@ -281,6 +284,7 @@ function TaskResults({
   onOpen,
 }: {
   paged: boolean;
+  includeOther: boolean;
   statusCounts?: Record<string, number>;
   rows: MonitorTaskRow[];
   columns: DataColumn<MonitorTaskRow>[];
@@ -307,10 +311,14 @@ function TaskResults({
   const matches = useMemo(() => index ? rows.filter((_, i) => index[i].includes(needle)) : rows, [rows, index, needle]);
   const counts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const row of matches) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+    for (const row of matches) {
+      const bucket = statusBucket(row.status);
+      counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+    }
     return counts;
   }, [matches]);
-  const filtered = useMemo(() => status === 'ALL' ? matches : matches.filter((row) => row.status === status), [matches, status]);
+  const filtered = useMemo(() => status === 'ALL' ? matches
+    : matches.filter((row) => statusBucket(row.status) === status), [matches, status]);
   return (
     <>
       <div className="monitor-task-controls">
@@ -322,6 +330,7 @@ function TaskResults({
         )}
         <div className="filter-pills" role="group" aria-label="按状态筛选任务">
           {STATUS_FILTERS.map((filter) => {
+            if (filter.id === 'OTHER' && !includeOther) return null;
             const count = statusCounts ? statusCounts[filter.id] ?? 0
               : filter.id === 'ALL' ? matches.length : counts.get(filter.id) ?? 0;
             const empty = !loading && filter.id !== 'ALL' && count === 0 && status !== filter.id;

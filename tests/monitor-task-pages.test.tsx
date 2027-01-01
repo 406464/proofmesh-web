@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionProvider } from '../src/core/session';
+import { POLL_INTERVAL_MS } from '../src/api/config';
 import { MonitorPage } from '../src/pages/MonitorPage';
 import { mockHost, sampleSnapshot, type Route } from './helpers';
 
@@ -35,9 +36,105 @@ function open(routes: Record<string, Route>, path = '/monitor?tab=tasks') {
 }
 
 beforeEach(() => localStorage.clear());
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('anonymous live task pages', () => {
+  const boot = '/api/web/bootstrap';
+  const enabled = { body: { github_enabled: false, live_task_pages: true, live_task_other_status: true } };
+
+  it('rechecks bootstrap after a rollback and uses the confirmed legacy view', async () => {
+    let probes = 0;
+    const old = { body: sampleSnapshot() };
+    const requests = open({
+      [boot]: () => ++probes === 1 ? enabled : { body: { github_enabled: false } },
+      [page(1)]: old,
+      [full]: old,
+    });
+    expect(await screen.findByText('L-a')).toBeVisible();
+    expect(probes).toBe(2);
+    expect(requests()).toEqual([page(1), full]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not repeatedly probe or cache a legacy response under a page URL during cutover', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let probes = 0;
+    const validators: Array<string | null> = [];
+    const requests = open({
+      [boot]: () => { probes++; return enabled; },
+      [page(1)]: (init) => {
+        validators.push(new Headers(init?.headers).get('if-none-match'));
+        return validators.length <= 2
+          ? { body: sampleSnapshot(), headers: { ETag: '"full"' } } : reply(1);
+      },
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
+    await waitFor(() => expect(probes).toBe(2));
+    for (let i = 0; i < 2; i++) await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
+    expect(await screen.findByText('task-1')).toBeVisible();
+    expect(validators).toEqual([null, null, null]);
+    expect(probes).toBe(2);
+    expect(requests()).not.toContain(full);
+  });
+  it('groups historical statuses in paged and full views without changing the original rows', async () => {
+    const historic = ['GOLDBACH_PROVED', 'GOLDBACH_STANDBY'].map(status => ({ ...rows[0], task_id: status, status }));
+    const mixed = [rows[0], ...historic];
+    const current = (other: boolean) => ({ body: {
+      ...reply(1, other ? historic : mixed).body,
+      tasks_page: { page: 1, limit: 50, total: other ? 2 : 3, status_counts: { ALL: 3, ACTIVE: 1, OTHER: 2 } },
+    } });
+    const otherPath = page(1) + '&status=OTHER';
+    const requests = open({
+      [boot]: enabled,
+      [page(1)]: current(false),
+      [otherPath]: current(true),
+      [full]: { body: { ...sampleSnapshot(), tasks_summary: mixed } },
+    });
+    expect(await screen.findByText('task-1')).toBeVisible();
+    const button = screen.getByRole('button', { name: /其他状态/ });
+    expect(button).toHaveTextContent('2');
+    fireEvent.click(button);
+    await waitFor(() => expect(requests()).toEqual([page(1), otherPath]));
+    expect(await screen.findByText('GOLDBACH_STANDBY')).toBeVisible();
+    expect(screen.queryByText('task-1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /加载全部/ }));
+    expect(await screen.findByText('GOLDBACH_PROVED')).toBeVisible();
+    expect(screen.getByRole('button', { name: /其他状态/ })).toHaveTextContent('2');
+    expect(screen.queryByText('task-1')).toBeNull();
+  });
+
+  it('never sends OTHER to a paged Host without the new filter capability', async () => {
+    const requests = open({}, '/monitor?tab=tasks&status=OTHER');
+    expect(await screen.findByText('task-1')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /其他状态/ })).toBeNull();
+    expect(requests()).toEqual([page(1)]);
+  });
+
+  it('recovers if the Host keeps paging but rolls back the OTHER filter', async () => {
+    let probes = 0;
+    const path = page(1) + '&status=OTHER';
+    const requests = open({
+      [boot]: () => ++probes === 1 ? enabled : { body: { github_enabled: false, live_task_pages: true } },
+      [path]: { status: 400, body: { error: 'invalid_live_task_page' } },
+    }, '/monitor?tab=tasks&status=OTHER');
+    expect(await screen.findByText('task-1')).toBeVisible();
+    expect(requests()).toEqual([path, page(1)]);
+    expect(probes).toBe(2);
+  });
+
+  it.each([429, 503])('does not enable unbounded reads if bootstrap fails with %i', async status => {
+    let probes = 0;
+    const requests = open({
+      [boot]: () => ++probes === 1 ? enabled : { status, body: {} },
+      [page(1)]: { body: sampleSnapshot() },
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
+    await waitFor(() => expect(probes).toBe(2));
+    fireEvent.click(screen.getByRole('button', { name: '重试读取快照' }));
+    await waitFor(() => expect(requests()).toEqual([page(1), page(1)]));
+    expect(probes).toBe(2);
+  });
+
   it('requests one page at a time and keeps global and scoped counts distinct', async () => {
     const merged = page(1) + '&status=MERGED';
     const requests = open({ [merged]: reply(1, rows, 'MERGED') });
@@ -75,11 +172,13 @@ describe('anonymous live task pages', () => {
   });
 
   it.each([reply(1), { status: 503, body: {} }])('never falls back to full reads after a wrong or failed page %#', async bad => {
-    const requests = open({ [page(2)]: bad });
+    let probes = 0;
+    const requests = open({ [page(2)]: bad, [boot]: () => { probes++; return enabled; } });
     fireEvent.click(await screen.findByRole('button', { name: '下一页' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
     expect(screen.queryByText('task-1')).toBeNull();
     expect(requests()).toEqual([page(1), page(2)]);
+    expect(probes).toBe(1);
   });
 
   it('recovers when the requested last page disappears', async () => {

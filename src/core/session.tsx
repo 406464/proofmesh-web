@@ -63,6 +63,8 @@ export interface SessionAccess {
   canOpenWorkbench: boolean;
   /** Re-resolves deployment capabilities in place without resetting bootstrapReady. */
   refreshBootstrap: () => Promise<void>;
+  /** Recheck just the live view flags. A failed probe must not enable full reads. */
+  recheckLiveCapabilities: () => Promise<void>;
 }
 
 export interface SessionValue extends SessionAccess {
@@ -622,15 +624,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const canCreateTask =
     hasPlannerCapability(bootstrap) && (isAdmin || (isPlanner && currentHealth?.planner_can_create_tasks !== false));
   const healthFailed = Boolean(currentHealthError);
+  const recheckLiveCapabilities = useCallback(async () => {
+    // Boot-time defaults are not evidence of a rollback. Require a valid
+    // response and never replace a newer bootstrap or change the identity.
+    const result: unknown = await reads.bootstrap({
+      get: (path, options) => client.get(path, { ...options, noCache: true, localAuthError: true }),
+    });
+    if (!isBootstrapPayload(result) || result.maintenance) return;
+    const flags = {
+      live_task_pages: 'live_task_pages' in result ? result.live_task_pages : false,
+      live_task_other_status: 'live_task_other_status' in result ? result.live_task_other_status : false,
+    };
+    if (typeof flags.live_task_pages !== 'boolean' || typeof flags.live_task_other_status !== 'boolean') return;
+    setBootstrap((current) => current === bootstrap ? { ...current, ...flags } : current);
+  }, [bootstrap, client]);
   const access = useMemo<SessionAccess>(() => ({
     bootstrap, bootstrapReady, connected, authEpoch, client, rolesReady,
     memberId, isAdmin, isPlanner, isProver, verifierOnly, hostCredential, canCreateTask, healthFailed,
     canOpenWorkbench: connected || Boolean(bootstrap.tokenless_workbench),
-    refreshBootstrap,
+    refreshBootstrap, recheckLiveCapabilities,
   }), [
     bootstrap, bootstrapReady, connected, authEpoch, client, rolesReady,
     memberId, isAdmin, isPlanner, isProver, verifierOnly, hostCredential, canCreateTask, healthFailed,
-    refreshBootstrap,
+    refreshBootstrap, recheckLiveCapabilities,
   ]);
 
   const value = useMemo<SessionValue>(() => {

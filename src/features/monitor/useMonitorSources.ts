@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import type { LiveSnapshot } from '@/api/live';
@@ -6,7 +7,7 @@ import { useLiveSnapshot } from '@/core/live';
 import { useSessionAccess } from '@/core/session';
 import { readTaskScope, scoped } from '@/core/taskCatalogue';
 import { hasExactTaskStatusCounts, parseMonitorTab } from './types';
-import { canPageTasks, checkedTaskPage, taskPageRequest, type TaskSnapshot } from './taskPage';
+import { canPageTasks, checkedTaskPage, needsTaskCapabilityCheck, supportsOtherStatus, taskPageRequest, type TaskSnapshot } from './taskPage';
 
 // The committed route starts the active read in parallel with the UI chunk.
 // These hooks stay mounted across tabs, so the last snapshot is available
@@ -14,7 +15,7 @@ import { canPageTasks, checkedTaskPage, taskPageRequest, type TaskSnapshot } fro
 export function useMonitorSources() {
   const [params] = useSearchParams();
   const activeTab = parseMonitorTab(params.get('tab'));
-  const { bootstrap, bootstrapReady, client, connected, authEpoch } = useSessionAccess();
+  const { bootstrap, bootstrapReady, client, connected, authEpoch, recheckLiveCapabilities } = useSessionAccess();
   const compactOverview = bootstrap.live_task_status_counts === true;
   const overviewReady = activeTab === 'overview' && bootstrapReady;
   const summaryQuery = useLiveSnapshot(
@@ -27,14 +28,27 @@ export function useMonitorSources() {
   const scopedTasks = scoped(scope);
   const tasksReady = activeTab === 'tasks' && bootstrapReady;
   const paged = canPageTasks(bootstrap, connected) && params.get('task_list') !== 'all';
-  const request = taskPageRequest(params);
+  const request = taskPageRequest(params, supportsOtherStatus(bootstrap));
   const pageQuery = useQuery<LiveSnapshot>({
     key: paged ? JSON.stringify([authEpoch, request.path]) : null,
     enabled: tasksReady && paged,
     interval: POLL_INTERVAL_MS,
     clearOnAccessError: true,
-    fetcher: async (signal) => checkedTaskPage(await client.get<TaskSnapshot>(request.path, { signal }), request),
+    fetcher: (signal) => client.get<TaskSnapshot>(request.path, {
+      signal, validatePage: (snapshot) => checkedTaskPage(snapshot, request),
+    }),
   });
+  // A rolling downgrade can ignore view=task_page. Probe once per mismatch
+  // episode, then let bootstrap select the legacy view or keep polling pages.
+  const probed = useRef<number | null>(null);
+  useEffect(() => {
+    if (!paged || (pageQuery.data && !pageQuery.error)) {
+      probed.current = null;
+    } else if (tasksReady && probed.current !== authEpoch && needsTaskCapabilityCheck(pageQuery.error, request.status)) {
+      probed.current = authEpoch;
+      void recheckLiveCapabilities().catch(() => undefined);
+    }
+  }, [paged, tasksReady, pageQuery.data, pageQuery.error, request.status, authEpoch, recheckLiveCapabilities]);
   const allTasksQuery = useLiveSnapshot(
     'tasks',
     (tasksReady && !paged && !scopedTasks) || (overviewReady && (!compactOverview || summaryCountsDegraded)),

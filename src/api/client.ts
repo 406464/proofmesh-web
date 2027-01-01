@@ -66,6 +66,12 @@ export interface RequestOptions {
 }
 
 type CacheEntry = { etag: string; value: unknown };
+const MAX_CACHED_PAGES = 8;
+
+type ReadOptions<T> = RequestOptions & {
+  /** Validate before admitting a page to the separate bounded ETag cache. */
+  validatePage?: (page: T) => void;
+};
 
 function staleSessionAbort(): DOMException {
   return new DOMException('Session invalidated', 'AbortError');
@@ -73,6 +79,7 @@ function staleSessionAbort(): DOMException {
 
 export class ApiClient {
   private cache = new Map<string, CacheEntry>();
+  private pages = new Map<string, CacheEntry>();
   /** Session generation: responses from an older credential session are stale. */
   private generation = 0;
 
@@ -91,16 +98,17 @@ export class ApiClient {
   /** Detach old ETags without retiring unrelated in-flight writes. */
   clearReadCache(): void {
     this.cache = new Map();
+    this.pages = new Map();
   }
 
-  async get<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  async get<T>(path: string, options: ReadOptions<T> = {}): Promise<T> {
     const { signal, timeoutMs = GET_TIMEOUT_MS, noCache, omitAuth, localAuthError } = options;
     const headers: Record<string, string> = {};
     const requestGeneration = this.generation;
     const token = omitAuth ? '' : this.readToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     // In-flight reads retain the old map when the UI changes identity.
-    const cache = this.cache;
+    const cache = options.validatePage ? this.pages : this.cache;
     const cached = noCache ? undefined : cache.get(path);
     if (cached) headers['If-None-Match'] = cached.etag;
 
@@ -125,7 +133,13 @@ export class ApiClient {
         signal: controller.signal,
       });
       if (requestGeneration !== this.generation) throw staleSessionAbort();
-      if (response.status === 304 && cached) return cached.value as T;
+      if (response.status === 304 && cached) {
+        if (options.validatePage && cache.get(path) === cached) {
+          cache.delete(path);
+          cache.set(path, cached);
+        }
+        return cached.value as T;
+      }
       const parsed = await readJson(response);
       if (requestGeneration !== this.generation) throw staleSessionAbort();
       if (response.status === 401 || response.status === 403) {
@@ -133,16 +147,24 @@ export class ApiClient {
         if (!localAuthError) this.onUnauthorized?.(response.status, path);
       }
       if (!response.ok) {
+        if (options.validatePage && response.status === 404) cache.delete(path);
         throw toError(response.status, path, parsed.ok ? parsed.value : {}, response.headers);
       }
+      // Discard the old validator on replacement, including malformed pages.
+      if (options.validatePage && cached && cache.get(path) === cached) cache.delete(path);
       if (!parsed.ok) {
         throw new ApiError(NON_JSON_MESSAGE, { status: response.status, path });
       }
       const body = parsed.value;
+      options.validatePage?.(body as T);
       if (!noCache && response.status === 200) {
         const etag = response.headers.get('ETag');
         if (etag) cache.set(path, { etag, value: body });
         else cache.delete(path);
+        if (options.validatePage && cache.size > MAX_CACHED_PAGES) {
+          const oldest = cache.keys().next();
+          if (!oldest.done) cache.delete(oldest.value);
+        }
       }
       return body as T;
     } catch (error) {
