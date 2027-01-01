@@ -335,7 +335,11 @@ export function AdminPage() {
                   onRefreshOverview={overviewQuery.refresh}
                 />
               ) : activeTab === 'models' ? (
-                <ModelTiersTab key={authEpoch} />
+                <ModelTiersTab
+                  key={authEpoch}
+                  overview={overview}
+                  onRefreshOverview={overviewQuery.refresh}
+                />
               ) : activeTab === 'feedback' && showFeedback ? (
                 <FeedbackTab key={`${authEpoch}:${memberId}`} onRefreshOverview={overviewQuery.refresh} />
               ) : activeTab === 'goldbach' && showGoldbach ? (

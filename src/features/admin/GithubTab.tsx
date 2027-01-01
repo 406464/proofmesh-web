@@ -7,7 +7,7 @@
  * - Legacy credential status (token_hint only; never exposes token secrets) & audit log.
  */
 
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useDeferredValue, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasPlannerFlowAdmin } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
@@ -83,35 +83,51 @@ export function GithubTab({ overview, overviewError, onRefreshOverview }: Github
   const audit = report?.audit ?? [];
 
   const needle = search.trim().toLowerCase();
+  const deferredSearch = useDeferredValue(search);
 
   // Smaller teams already fit in the overview. Only query the server at its cap.
   const remote = members.length >= 1000 && report?.member_search === true;
+  const localNeedle = (!remote && members.length >= 250 ? deferredSearch : search)
+    .trim()
+    .toLowerCase();
   const [page, setPage] = useState(1);
   const results = useQuery({
     key: remote ? JSON.stringify([needle, page]) : null,
     fetcher: (signal) =>
       reads.githubMembers(client, needle, (page - 1) * REMOTE_GITHUB_PAGE_SIZE, undefined, signal),
   });
-  const adminCount = results.data?.admin_count ?? countActiveAdmins(members);
+  const localAdminCount = useMemo(() => countActiveAdmins(members), [members]);
+  const adminCount = results.data?.admin_count ?? localAdminCount;
+  const searchableMembers = useMemo(
+    () =>
+      members.map((m) => ({
+        member: m,
+        searchText: `${m.member_id.toLowerCase()}\n@${m.login.toLowerCase()}\n#${m.github_id}`,
+      })),
+    [members],
+  );
   const filteredMembers = useMemo(() => {
     if (remote) return results.data?.members ?? [];
-    if (!needle) return members;
-    return members.filter(
-      (m) =>
-        m.member_id.toLowerCase().includes(needle) ||
-        ('@' + m.login.toLowerCase()).includes(needle) ||
-        ('#' + m.github_id).includes(needle),
-    );
-  }, [members, needle, remote, results.data]);
+    if (!localNeedle) return members;
+    return searchableMembers
+      .filter((item) => item.searchText.includes(localNeedle))
+      .map((item) => item.member);
+  }, [members, searchableMembers, localNeedle, remote, results.data]);
 
+  const searchableLegacy = useMemo(
+    () =>
+      legacy.map((row) => ({
+        row,
+        searchText: `${(row.member_id ?? '').toLowerCase()}\n${row.source.toLowerCase()}`,
+      })),
+    [legacy],
+  );
   const filteredLegacy = useMemo(() => {
-    if (!needle) return legacy;
-    return legacy.filter(
-      (row) =>
-        (row.member_id ?? '').toLowerCase().includes(needle) ||
-        row.source.toLowerCase().includes(needle),
-    );
-  }, [legacy, needle]);
+    if (!localNeedle) return legacy;
+    return searchableLegacy
+      .filter((item) => item.searchText.includes(localNeedle))
+      .map((item) => item.row);
+  }, [legacy, searchableLegacy, localNeedle]);
 
   const bindingsByMember = useMemo(
     () => new Map(members.map((member) => [member.member_id, member])),

@@ -4,8 +4,8 @@
  *   3. Official QQ community & static feedback / help entries
  */
 
-import { useEffect } from 'react';
-import { useSession } from '@/core/session';
+import { useEffect, useMemo } from 'react';
+import { useSessionAccess } from '@/core/session';
 import { installerChannel } from '@/core/install';
 import { CommunityHelpSection } from '@/features/join/CommunityHelpSection';
 import { QuickStartSection } from '@/features/join/QuickStartSection';
@@ -13,8 +13,11 @@ import { VerifierEnrollSection } from '@/features/join/VerifierEnrollSection';
 import '@/styles/monitor-join.css';
 
 export function JoinPage() {
-  const { bootstrap, bootstrapReady } = useSession();
-  const channel = installerChannel(bootstrap.installer_origin, bootstrap.github_device_pat, bootstrap.installer_channel);
+  const { bootstrap, bootstrapReady } = useSessionAccess();
+  const channel = useMemo(
+    () => installerChannel(bootstrap.installer_origin, bootstrap.github_device_pat, bootstrap.installer_channel),
+    [bootstrap.installer_origin, bootstrap.github_device_pat, bootstrap.installer_channel],
+  );
   const v3 = bootstrapReady;
   const canInstallVerifier = v3 && bootstrap.remote_verifier !== false && channel.scripts.startsWith('https://');
 

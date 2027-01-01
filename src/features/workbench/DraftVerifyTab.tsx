@@ -3,13 +3,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { hasMcpCapability } from '@/api/config';
-import { commands, mcpToolResult } from '@/api/endpoints';
+import { commands, mcpToolResult, reads } from '@/api/endpoints';
 import type { Json, NodeRow, TaskDetail } from '@/api/types';
 import { Badge, LeanCode, useToast } from '@/components/ui';
 import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
-import { formatMillis, summarizeText } from '@/core/format';
+import { formatInteger, formatMillis, summarizeText } from '@/core/format';
+import { useQuery } from '@/core/hooks';
 import { isVerifierOnlyRoles } from '@/core/roles';
 import { useSession } from '@/core/session';
+import { useCappedNodeFilter } from './nodeSelectFilter';
 import { nodeStatusMeta, parseListInput, STAGED_HINT } from './utils';
 
 interface DraftDiagnostic {
@@ -26,6 +28,7 @@ interface DraftVerifyResult {
   outcome?: string;
   execution_class?: string | null;
   failure_class?: string | null;
+  diagnostic?: string | null;
   diagnostics?: DraftDiagnostic[];
   backend?: string;
   duration_ms?: number;
@@ -59,6 +62,42 @@ interface DraftJob extends JobIdentity {
 
 const emptyDraft = { proofBody: '', helpers: '', importsRaw: '', revision: 0 };
 const recentJobLimit = 8;
+const MAX_DRAFT_NODE_OPTIONS = 300;
+
+function draftNodePriorityBucket(node: NodeRow, owned: boolean): number {
+  if (owned) return 0;
+  if (node.status === 'OPEN' && !node.dispatch_paused) return 1;
+  if (
+    node.status === 'LEASED' ||
+    node.status === 'VERIFYING' ||
+    node.status === 'NEEDS_REPLAN' ||
+    node.status === 'STAGED'
+  ) {
+    return 2;
+  }
+  return 3;
+}
+
+function buildDraftNodeOptionLabel(
+  node: NodeRow,
+  owned: boolean,
+): string {
+  const leaseTag = owned
+    ? ` · 本人租约 (${node.claimed_by})`
+    : node.status === 'VERIFYING'
+      ? ' · 核验中（已锁定）'
+      : node.status === 'LEASED' && node.claimed_by
+        ? ` · 已被 ${node.claimed_by} 认领`
+        : '';
+  return `${node.node_id} · ${nodeStatusMeta(node.status).label}${leaseTag}`;
+}
+
+class NodeVersionMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NodeVersionMismatchError';
+  }
+}
 
 // A lookup can fill in metadata missing on older Hosts, but cannot establish
 // which local revision was submitted, or transfer a job to another draft.
@@ -103,21 +142,23 @@ function leaseProblem(node: NodeRow | null, memberId: string | null, clockOffset
 }
 
 export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChange, onVerified }: DraftVerifyTabProps) {
-  const { client, connected, memberId, roles, rolesReady, bootstrap } = useSession();
+  const { client, connected, authEpoch, memberId, roles, rolesReady, bootstrap } = useSession();
   const toast = useToast();
   const nodes = task.nodes ?? [];
   const hasMcp = hasMcpCapability(bootstrap);
   const canVerify = connected && rolesReady && !isVerifierOnlyRoles(roles) && hasMcp;
 
+  const nodeById = useMemo(() => new Map(nodes.map((node) => [node.node_id, node])), [nodes]);
+
   const nodeId = useMemo(() => {
-    if (initialNodeId && nodes.some((node) => node.node_id === initialNodeId)) return initialNodeId;
+    if (initialNodeId && nodeById.has(initialNodeId)) return initialNodeId;
     return (
       nodes.find((node) => !leaseProblem(node, memberId, clockOffsetMs))?.node_id ??
       nodes.find((node) => node.status === 'OPEN' && !node.dispatch_paused)?.node_id ??
       nodes[0]?.node_id ??
       ''
     );
-  }, [initialNodeId, nodes, memberId, clockOffsetMs]);
+  }, [initialNodeId, nodeById, nodes, memberId, clockOffsetMs]);
 
   const [draftByNode, setDraftByNode] = useState<Record<string, typeof emptyDraft>>({});
   const { proofBody, helpers, importsRaw, revision } = draftByNode[nodeId] ?? emptyDraft;
@@ -140,14 +181,73 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   const [jobs, setJobs] = useState<DraftJob[]>([]);
   const [history, setHistory] = useState<{ key: string; id: string }>();
   const [lookupJobId, setLookupJobId] = useState('');
+  const {
+    nodeFilter,
+    setNodeFilter,
+    effectiveNeedle: effectiveNodeNeedle,
+    showFilterInput,
+  } = useCappedNodeFilter(nodes.length, MAX_DRAFT_NODE_OPTIONS);
 
   const selectedNode = useMemo(
-    () => nodes.find((node) => node.node_id === nodeId) ?? null,
-    [nodes, nodeId],
+    () => (nodeId ? (nodeById.get(nodeId) ?? null) : null),
+    [nodeById, nodeId],
   );
+  const needsNodeDetail = Boolean(
+    canVerify && selectedNode && typeof selectedNode.statement !== 'string',
+  );
+  const mismatchRefreshKeyRef = useRef<string | null>(null);
+  const onVerifiedRef = useRef(onVerified);
+  onVerifiedRef.current = onVerified;
+  const detailRequestKey = needsNodeDetail && selectedNode
+    ? JSON.stringify(['wb-draft-node', authEpoch, task.task_id, selectedNode.node_id, selectedNode.version ?? null])
+    : null;
+  const selectedDetailQuery = useQuery({
+    key: detailRequestKey,
+    enabled: needsNodeDetail,
+    clearDataOnUnauthorized: true,
+    fetcher: async (signal) => {
+      const expectedNode = selectedNode!;
+      const detail = await reads.taskNode(client, task.task_id, expectedNode.node_id, signal);
+      if (
+        !detail
+        || detail.task_id !== task.task_id
+        || detail.node_id !== expectedNode.node_id
+        || typeof detail.statement !== 'string'
+        || !Number.isInteger(detail.version)
+      ) {
+        throw new Error('节点详情不完整或与当前任务不匹配，请刷新任务后重试。');
+      }
+      if (expectedNode.version !== undefined && detail.version !== expectedNode.version) {
+        if (!signal.aborted && detailRequestKey && mismatchRefreshKeyRef.current !== detailRequestKey) {
+          mismatchRefreshKeyRef.current = detailRequestKey;
+          onVerifiedRef.current?.();
+        }
+        throw new NodeVersionMismatchError(
+          `节点 ${expectedNode.node_id} 版本已从 v${expectedNode.version} 更新为 v${detail.version}，已触发节点索引刷新，请确认最新版本后再验证草稿。`,
+        );
+      }
+      return detail;
+    },
+  });
+  const verifiedDetail =
+    needsNodeDetail
+    && selectedNode
+    && selectedDetailQuery.data
+    && selectedDetailQuery.data.task_id === task.task_id
+    && selectedDetailQuery.data.node_id === selectedNode.node_id
+    && (selectedNode.version === undefined || selectedDetailQuery.data.version === selectedNode.version)
+    && typeof selectedDetailQuery.data.statement === 'string'
+      ? selectedDetailQuery.data
+      : null;
+  const selectedStatement =
+    typeof selectedNode?.statement === 'string'
+      ? selectedNode.statement
+      : verifiedDetail?.statement ?? null;
+  const hasVersionMismatch =
+    needsNodeDetail && selectedDetailQuery.error instanceof NodeVersionMismatchError;
 
   // Re-render when this lease expires, without polling or changing the draft target.
-  const [, setExpiredAt] = useState(0);
+  const [expiredAt, setExpiredAt] = useState(0);
   const expiry = selectedNode?.status === 'LEASED' ? selectedNode.lease_expires_at : null;
   useEffect(() => {
     if (!expiry) return;
@@ -156,6 +256,90 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
     const timer = window.setTimeout(() => setExpiredAt(expiry), delay);
     return () => window.clearTimeout(timer);
   }, [expiry, clockOffsetMs]);
+
+  const draftNodeOptions = useMemo(() => {
+    void expiredAt;
+    if (nodes.length <= MAX_DRAFT_NODE_OPTIONS) {
+      return {
+        options: nodes.map((node) => {
+          const owned = !leaseProblem(node, memberId, clockOffsetMs);
+          return {
+            nodeId: node.node_id,
+            label: buildDraftNodeOptionLabel(node, owned),
+          };
+        }),
+        matchedCount: nodes.length,
+        truncated: false,
+      };
+    }
+
+    const matched: Array<{ node: NodeRow; owned: boolean; bucket: number }> = [];
+    for (const node of nodes) {
+      const statusLabel = nodeStatusMeta(node.status).label;
+      if (
+        effectiveNodeNeedle &&
+        !node.node_id.toLowerCase().includes(effectiveNodeNeedle) &&
+        !node.status.toLowerCase().includes(effectiveNodeNeedle) &&
+        !statusLabel.toLowerCase().includes(effectiveNodeNeedle) &&
+        !(node.claimed_by ?? '').toLowerCase().includes(effectiveNodeNeedle)
+      ) {
+        continue;
+      }
+      const owned = !leaseProblem(node, memberId, clockOffsetMs);
+      matched.push({
+        node,
+        owned,
+        bucket: draftNodePriorityBucket(node, owned),
+      });
+    }
+
+    const matchedCount = matched.length;
+    let slice = matched;
+    if (matched.length > MAX_DRAFT_NODE_OPTIONS) {
+      const buckets: [typeof matched, typeof matched, typeof matched, typeof matched] = [
+        [],
+        [],
+        [],
+        [],
+      ];
+      for (const item of matched) {
+        buckets[item.bucket]?.push(item);
+      }
+      slice = [...buckets[0], ...buckets[1], ...buckets[2], ...buckets[3]].slice(
+        0,
+        MAX_DRAFT_NODE_OPTIONS,
+      );
+    }
+
+    const options = slice.map(({ node, owned }) => ({
+      nodeId: node.node_id,
+      label: buildDraftNodeOptionLabel(node, owned),
+    }));
+    if (selectedNode && !options.some((opt) => opt.nodeId === selectedNode.node_id)) {
+      const owned = !leaseProblem(selectedNode, memberId, clockOffsetMs);
+      const selectedOption = {
+        nodeId: selectedNode.node_id,
+        label: buildDraftNodeOptionLabel(selectedNode, owned),
+      };
+      if (options.length >= MAX_DRAFT_NODE_OPTIONS) {
+        options.pop();
+      }
+      options.unshift(selectedOption);
+    }
+
+    return {
+      options,
+      matchedCount,
+      truncated: matchedCount > MAX_DRAFT_NODE_OPTIONS,
+    };
+  }, [
+    nodes,
+    selectedNode,
+    effectiveNodeNeedle,
+    memberId,
+    clockOffsetMs,
+    expiredAt,
+  ]);
   const unavailable = leaseProblem(selectedNode, memberId, clockOffsetMs);
   const leaseAgentId = selectedNode?.claimed_by ?? null;
   const leaseEpoch = selectedNode && 'lease_epoch' in selectedNode && typeof selectedNode.lease_epoch === 'number'
@@ -217,6 +401,10 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canVerify || busy || claiming || pendingJob) return;
+    if (hasVersionMismatch) {
+      setError('当前节点版本已过期，请先刷新节点索引确认最新命题与租约');
+      return;
+    }
     const problem = leaseProblem(selectedNode, memberId, clockOffsetMs);
     if (problem) {
       setError(problem);
@@ -346,6 +534,18 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                 <label className="field-label" htmlFor="wb-draft-node">
                   目标节点 *
                 </label>
+                {showFilterInput ? (
+                  <input
+                    type="search"
+                    className="input wb-mono-input"
+                    aria-label="筛选目标节点"
+                    disabled={busy || claiming || Boolean(pendingJob)}
+                    placeholder={`筛选目标节点 ID 或状态（共 ${formatInteger(nodes.length)} 个）…`}
+                    value={nodeFilter}
+                    onChange={(event) => setNodeFilter(event.target.value)}
+                    style={{ marginBottom: 6 }}
+                  />
+                ) : null}
                 <select
                   id="wb-draft-node"
                   disabled={busy || claiming || Boolean(pendingJob)}
@@ -353,22 +553,17 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                   value={nodeId}
                   onChange={(event) => onNodeChange?.(event.target.value)}
                 >
-                  {nodes.map((node) => {
-                    const owned = !leaseProblem(node, memberId, clockOffsetMs);
-                    const leaseTag = owned
-                      ? ` · 本人租约 (${node.claimed_by})`
-                      : node.status === 'VERIFYING'
-                        ? ' · 核验中（已锁定）'
-                        : node.status === 'LEASED' && node.claimed_by
-                          ? ` · 已被 ${node.claimed_by} 认领`
-                          : '';
-                    return (
-                      <option key={node.node_id} value={node.node_id}>
-                        {node.node_id} · {nodeStatusMeta(node.status).label}{leaseTag}
-                      </option>
-                    );
-                  })}
+                  {draftNodeOptions.options.map((opt) => (
+                    <option key={opt.nodeId} value={opt.nodeId}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
+                {draftNodeOptions.truncated ? (
+                  <span className="field-hint">
+                    当前展示 {formatInteger(draftNodeOptions.options.length)} / {formatInteger(draftNodeOptions.matchedCount)} 个节点（优先显示本人租约与待认领节点），输入关键字可检索任意节点。
+                  </span>
+                ) : null}
                 {!unavailable && leaseAgentId ? (
                   <div className="cluster" style={{ marginTop: 6 }}>
                     <Badge tone="skin">使用租约 {leaseAgentId}</Badge>
@@ -416,11 +611,42 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
             </div>
 
             {selectedNode ? (
-              <LeanCode
-                code={selectedNode.statement || ''}
-                title={`目标命题 · ${selectedNode.node_id}`}
-                maxHeight={180}
-              />
+              typeof selectedStatement === 'string' ? (
+                <LeanCode
+                  code={selectedStatement}
+                  title={`目标命题 · ${selectedNode.node_id}`}
+                  maxHeight={180}
+                />
+              ) : needsNodeDetail && selectedDetailQuery.error ? (
+                <div className="wb-callout" role="alert">
+                  <strong>
+                    {hasVersionMismatch
+                      ? '节点版本已变更，需同步最新编辑器索引'
+                      : '读取目标节点冻结命题失败'}
+                  </strong>
+                  <p className="hint">{errorMessage(selectedDetailQuery.error)}</p>
+                  <div>
+                    <button
+                      type="button"
+                      className="button button-small"
+                      onClick={() => {
+                        if (hasVersionMismatch) {
+                          onVerified?.();
+                        }
+                        selectedDetailQuery.refresh();
+                      }}
+                    >
+                      {hasVersionMismatch ? '刷新节点索引' : '重试读取命题'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <LeanCode
+                  code="-- 正在按需读取节点冻结命题…"
+                  title={`目标命题 · ${selectedNode.node_id}`}
+                  maxHeight={180}
+                />
+              )
             ) : null}
 
             <div className="field">
@@ -491,7 +717,7 @@ export function DraftVerifyTab({ task, clockOffsetMs, initialNodeId, onNodeChang
                 <button
                   type="submit"
                   className="button button-small button-primary"
-                  disabled={busy || claiming || Boolean(unavailable)}
+                  disabled={busy || claiming || Boolean(unavailable) || hasVersionMismatch}
                 >
                   {busy ? '请求中…' : '提交草稿验证'}
                 </button>
@@ -671,6 +897,27 @@ function retriesExhausted(message: string): boolean {
   return /external verifier exhausted retry attempts/i.test(message);
 }
 
+function resourceLimitVerdict(result: DraftVerifyResult) {
+  // Only match PMV's own messages on resource failures. A source diagnostic
+  // can quote these strings, and a generic limit does not identify an OOM.
+  const diagnostic = typeof result.diagnostic === 'string' ? result.diagnostic.trim() : '';
+  switch (diagnostic) {
+    case 'probe exceeded its diagnostic budget':
+      return { label: '诊断输出超限', detail: '草稿编译输出超过验证器的限制，尚无证明结论。请减少调试输出或拆分草稿后重试。' };
+    case 'preflight diagnostic budget exhausted':
+    case 'verification diagnostic budget exceeded':
+    case 'module build output limit exceeded':
+      return { label: '诊断输出超限', detail: '验证环境准备或模块构建阶段的输出已达到上限，尚无证明结论。请查看诊断信息。' };
+    case 'compiler process killed by sandbox OOM or SIGKILL (exit 137)':
+      return { label: '验证进程被终止', detail: '验证进程被强制终止，未得到证明结论。仅凭退出码 137 无法确定原因。' };
+  }
+  // The executor may append compiler output after this exact first line.
+  if (diagnostic.split(/\r?\n/, 1)[0] === 'Lean reached its configured memory limit (-M)') {
+    return { label: 'Lean 内存额度超限', detail: 'Lean 达到本次任务的内存上限，尚无证明结论。该上限不能代表机器的内存容量。' };
+  }
+  return { label: '验证资源受限', detail: '验证触发资源限制，尚无证明结论。请查看诊断信息，单凭此状态无法确定是否内存不足。' };
+}
+
 function draftVerdict(value: DraftVerifyResult | string): {
   label: string;
   tone: 'info' | 'success' | 'error';
@@ -679,17 +926,21 @@ function draftVerdict(value: DraftVerifyResult | string): {
   const result = typeof value === 'string' ? { error: value } : value;
   const execution = result.execution_class ?? result.failure_class;
   const message = result.error ?? '';
-  if (execution === 'PROOF_REJECTED') {
+  if (execution === 'PROOF_REJECTED' || execution === 'proof_rejected') {
     return { label: '证明未通过验证', tone: 'error', detail: '验证器已检查草稿并拒绝了该证明（PROOF_REJECTED）。' };
   }
   if (result.status === 'exhausted' || result.outcome === 'exhausted' || retriesExhausted(message)) {
     return { label: '外部验证重试耗尽', tone: 'info', detail: '已达到重试上限，未得到证明结论。请检查服务后重新验证。' };
   }
+  // Host maps draft timeouts to TRANSPORT but preserves the PMV failure class.
+  if (result.failure_class === 'timeout' || execution === 'TIMEOUT') {
+    return { label: '草稿验证超时', tone: 'info', detail: '草稿验证未在时限内完成，尚无证明结论。请查看诊断信息后重试。' };
+  }
+  if (execution === 'RESOURCE_LIMIT' || execution === 'resource_limit') {
+    return { ...resourceLimitVerdict(result), tone: 'info' };
+  }
   if (execution === 'TRANSPORT' || externalServiceUnavailable(message)) {
     return { label: '等待外部验证服务', tone: 'info', detail: '验证服务尚未配置或暂时无法连接，尚无证明结论。请稍后重试。' };
-  }
-  if (execution === 'RESOURCE_LIMIT') {
-    return { label: '验证资源不足', tone: 'info', detail: '验证进程达到资源限制，未得出证明结论。请检查 Lean 内存预算。' };
   }
   if (execution === 'ENV_FAULT' || result.status === 'infra_fault' || result.outcome === 'infra_fault' || result.compiler_checked === false) {
     return { label: '验证环境异常', tone: 'info', detail: '基础设施故障（infra_fault），尚无证明结论。请检查验证环境后重试。' };

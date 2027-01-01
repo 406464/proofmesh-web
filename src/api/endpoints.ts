@@ -32,6 +32,8 @@ import type {
   ClaimProjectWorkBody,
   ClaimProjectWorkResult,
   CommandResult,
+  ContributorProfileSettings,
+  ContributorProfileUpdateBody,
   ContributorCorrectionBody,
   ContributorCorrectionResult,
   CreateMemberPatBody,
@@ -63,25 +65,29 @@ import type {
   AdminModelTiersResponse,
   AdminModelTier,
   AdminModelTierBody,
+  TierReloadSummary,
   NodeAction,
   NodeActionBodies,
   NodeActionResults,
   ProposalReviewBody,
   ProposalReviewResult,
+  PublicContributorProfile,
   PublishedNotice,
   PublishNoticeBody,
   ReviewProjectDeliveryBody,
   ReviewProjectDeliveryResult,
   RevokeAgentBody,
-  SetAgentsBody,
   SiteNoticesResponse,
   SubmitProjectDeliveryBody,
   SubmitProjectDeliveryResult,
   TaskCredits,
+  TaskCatalogPage,
+  TaskCatalogQuery,
   NodeDetail,
   TaskDetail,
   TaskListItem,
   TaskScope,
+  TaskSwitcherChoice,
   TaskNotesResponse,
   TaskPolicyBody,
   TaskPolicyResult,
@@ -151,6 +157,8 @@ export const paths = {
   githubAccount: () => '/auth/github/account',
   githubLogout: () => '/auth/github/logout',
   mePoints: () => '/api/me/points',
+  meProfile: () => '/api/me/profile',
+  contributorProfile: (memberId: string) => `/api/profiles/${enc(memberId)}`,
   meAgents: () => '/api/me/agents',
   plannerStatus: () => '/api/me/planner/status',
   applyPlanner: () => '/api/me/planner/apply',
@@ -166,6 +174,21 @@ export const paths = {
 
   /* tasks & workbench */
   tasks: (scope?: TaskScope) => withQuery('/api/tasks', { ...scope }),
+  taskCatalog: (params: TaskCatalogQuery = {}) =>
+    withQuery('/api/tasks', {
+      view: 'catalog',
+      topic: params.topic,
+      include_internal: params.include_internal,
+      include_archived: params.include_archived,
+      page: params.page,
+      limit: params.limit,
+      q: params.q?.trim() || undefined,
+      status: params.status && params.status !== 'ALL' ? params.status : undefined,
+      attention: params.attention ? 1 : undefined,
+      leased: params.leased ? 1 : undefined,
+      sort: params.sort && params.sort !== 'recent' ? params.sort : undefined,
+    }),
+  taskSwitcher: () => '/api/tasks?view=switcher',
   memberProjects: (after?: string) => withQuery('/api/v4/projects', { after }),
   memberProject: (id: string) => '/api/v4/projects/' + enc(id),
   memberProjectBench: (id: string, benchId: string) =>
@@ -202,6 +225,7 @@ export const paths = {
   taskNode: (taskId: string, nodeId: string) => `${paths.task(taskId)}/nodes/${enc(nodeId)}`,
   taskTree: (taskId: string, context?: boolean) =>
     withQuery(`${paths.task(taskId)}/tree`, { include_context: context ? 1 : undefined }),
+  taskEditor: (taskId: string) => withQuery(`${paths.task(taskId)}/tree`, { view: 'editor' }),
   taskNodes: (taskId: string, scope: TreeScope, after?: string) =>
     withQuery(`${paths.task(taskId)}/nodes`, { ...scope, limit: 50, after }),
   taskNodePath: (taskId: string, nodeId: string) => `${paths.taskNode(taskId, nodeId)}/path?limit=50`,
@@ -217,6 +241,7 @@ export const paths = {
   /* admin console */
   adminOverview: () => '/api/admin/overview',
   adminModelTiers: () => '/api/admin/model-tiers',
+  adminModelTiersReload: () => '/api/admin/model-tiers/reload',
   adminModelTier: (modelId: string, version: string) => `/api/admin/model-tiers/${enc(modelId)}?version=${enc(version)}`,
   adminNode: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}`,
   adminNodeContributor: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}/contributor`,
@@ -268,6 +293,10 @@ export const reads = {
     api.get<PlannerStatus>(paths.plannerStatus(), { signal, noCache: true }),
   myFeedback: (api: Reader, signal?: Signal) =>
     api.get<{ tickets: FeedbackTicket[] }>(paths.myFeedback(), { signal, noCache: true }),
+  myProfile: (api: Reader, signal?: Signal) =>
+    api.get<ContributorProfileSettings>(paths.meProfile(), optionalAccountRead(signal)),
+  contributorProfile: (api: Reader, memberId: string, signal?: Signal) =>
+    api.get<PublicContributorProfile>(paths.contributorProfile(memberId), { signal, noCache: true, localAuthError: true }),
   adminFeedback: (api: Reader, params: FeedbackQuery, signal?: Signal) =>
     api.get<AdminFeedbackPage>(paths.adminFeedback(params), { signal, noCache: true }),
 
@@ -331,10 +360,16 @@ export const reads = {
     } catch (error) {
       // Older Hosts reject new catalogue flags. Never retry authorization or rate-limit errors.
       if (path === paths.tasks() || !(error instanceof ApiError) || error.status !== 400 ||
-          !error.message.includes('invalid task catalogue query')) throw error;
+          !/\binvalid task catalog(?:ue)? query\b/i.test(error.message)) throw error;
       return api.get<TaskListItem[]>(paths.tasks(), { signal });
     }
   },
+  taskCatalog: (api: Reader, params: TaskCatalogQuery, signal?: Signal) =>
+    api.get<TaskCatalogPage>(paths.taskCatalog(params), { signal }),
+  taskSwitcher: (api: Reader, signal?: Signal) =>
+    api.get<TaskSwitcherChoice[]>(paths.taskSwitcher(), { signal }),
+  taskEditor: (api: Reader, taskId: string, signal?: Signal) =>
+    api.get<TaskDetail>(paths.taskEditor(taskId), { signal }),
   task: (api: Reader, taskId: string, signal?: Signal) =>
     api.get<TaskDetail>(withQuery(paths.task(taskId), { include_proofs: 1 }), { signal }),
   taskNode: (api: Reader, taskId: string, nodeId: string, signal?: Signal) =>
@@ -378,6 +413,8 @@ export const reads = {
 let mcpRequestId = 0;
 
 export const commands = {
+  saveMyProfile: (api: PutWriter, body: ContributorProfileUpdateBody) =>
+    api.put<ContributorProfileSettings>(paths.meProfile(), body),
   applyPlanner: (api: Writer) => api.post<PlannerStatus>(paths.applyPlanner(), {}),
   submitFeedback: (api: Writer, body: FeedbackSubmission) =>
     api.post<unknown>(paths.myFeedback(), body),
@@ -390,7 +427,6 @@ export const commands = {
   githubAccount: (api: Writer, signal?: Signal) =>
     api.post<GithubAccount>(paths.githubAccount(), {}, { signal }),
   logoutGithub: (api: Writer) => api.post<unknown>(paths.githubLogout(), {}),
-  setAgents: (api: Writer, body: SetAgentsBody) => api.post<AgentsReport>(paths.meAgents(), body),
   revokeAgentAccess: (api: Writer, body: RevokeAgentBody) => api.post<AgentsReport>(paths.meAgentsRevoke(), body),
   createMemberPat: (api: Writer, body: CreateMemberPatBody) =>
     api.post<CreatedMemberPat>(paths.meTokens(), body),
@@ -433,6 +469,7 @@ export const commands = {
   saveAdminModelTier: (api: PutWriter, modelId: string, version: string, body: AdminModelTierBody) =>
     api.put<AdminModelTier>(paths.adminModelTier(modelId, version), body),
   deleteAdminModelTier: (api: DeleteWriter, modelId: string, version: string) => api.delete<void>(paths.adminModelTier(modelId, version)),
+  reloadAdminModelTiers: (api: Writer) => api.post<TierReloadSummary>(paths.adminModelTiersReload(), {}),
   correctContributor: (api: Writer, nodeId: string, body: ContributorCorrectionBody) =>
     api.post<ContributorCorrectionResult>(paths.adminNodeContributor(nodeId), body),
   revokeToken: (api: Writer, tokenId: string) => api.post<TokenRecord>(paths.adminTokenRevoke(tokenId), {}),

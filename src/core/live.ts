@@ -19,6 +19,7 @@ export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScop
   const query = useQuery<LiveSnapshot>({
     key: JSON.stringify(['cluster-live', view, authEpoch, scope]),
     interval: POLL_INTERVAL_MS,
+    clearDataOnUnauthorized: true,
     enabled,
     fetcher: (signal) => reads.clusterLive(client, !connected, signal, view, scope),
   });

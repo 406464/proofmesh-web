@@ -39,10 +39,12 @@ export function TasksTab({
   active,
   snapshot,
   snapshotLoading,
+  snapshotError,
 }: {
   active: boolean;
   snapshot: LiveSnapshot | null;
   snapshotLoading: boolean;
+  snapshotError?: Error | null;
 }) {
   const { client, connected, authEpoch, bootstrap } = useSession();
   const navigate = useNavigate();
@@ -60,7 +62,8 @@ export function TasksTab({
     snapshotTasks !== null && (snapshotTasks.length > 0 || snapshot?.tasks_summary_filtered === true
       || (snapshot?.outcomes?.tasks_total ?? 0) === 0);
 
-  const shouldFallback = !snapshotLoading && !hasSnapshotTasks;
+  const blocked = snapshotError instanceof ApiError && (snapshotError.unauthorized || snapshotError.status === 429);
+  const shouldFallback = !snapshotLoading && !hasSnapshotTasks && !blocked;
 
   const fallbackQuery = useMonitorQuery<TaskListItem[]>({
     key: `monitor-tasks-fallback:${authEpoch}:${connected ? 'auth' : 'anon'}:${JSON.stringify(scope)}`,
@@ -69,9 +72,10 @@ export function TasksTab({
   });
 
   const allTasks = useMemo<MonitorTaskRow[]>(() => {
-    const rows = hasSnapshotTasks && snapshotTasks ? snapshotTasks : fallbackQuery.data?.map(normalizeApiTask);
+    const rows = hasSnapshotTasks && snapshotTasks ? snapshotTasks
+      : shouldFallback ? fallbackQuery.data?.map(normalizeApiTask) : undefined;
     return rows?.filter((task) => matchesTaskScope(task, scope)) ?? [];
-  }, [hasSnapshotTasks, snapshotTasks, fallbackQuery.data, scope]);
+  }, [hasSnapshotTasks, snapshotTasks, shouldFallback, fallbackQuery.data, scope]);
 
   const filterCounts = useMemo(() => {
     const counts: Record<StatusFilter, number> = {
@@ -198,7 +202,9 @@ export function TasksTab({
         </div>
 
         <TaskScopeBar monitor />
-        {fallbackUnauthorized ? (
+        {blocked && !hasSnapshotTasks ? (
+          <div className="empty-state" role="alert">{errorMessage(snapshotError)}</div>
+        ) : fallbackUnauthorized ? (
           <div className="auth-callout" role="status">
             <p>
               {githubUnbound
