@@ -77,9 +77,51 @@ export interface ModelCatalog {
   classification?: { model_id: string; canonical_model?: string; tier: string; source?: string; matched_by?: string };
 }
 
-export interface AdminModelTier { version: string; model_id: string; tier: string; aliases: string[] }
-export interface AdminModelTiersResponse { models: AdminModelTier[] }
-export interface AdminModelTierBody { tier: string; aliases: string[] }
+export type ModelTierSource =
+  | 'catalog'
+  | 'routing_default'
+  | 'override'
+  | 'routing_override'
+  | 'pattern'
+  | 'reserved'
+  | 'unknown'
+  | (string & {});
+
+export interface AdminModelTier {
+  version: string;
+  model_id: string;
+  tier: string;
+  aliases: string[];
+  source?: ModelTierSource;
+}
+
+export interface AdminModelTierAuditEntry {
+  id?: number | string;
+  actor: string;
+  changed_at: string | number;
+  action: 'put' | 'delete' | (string & {});
+  model_id: string;
+  tier?: string | null;
+  aliases: string[];
+}
+
+export interface AdminModelTiersResponse {
+  models: AdminModelTier[];
+  audit?: AdminModelTierAuditEntry[];
+}
+
+export interface AdminModelTierBody {
+  tier: string;
+  aliases: string[];
+}
+
+export interface TierReloadSummary {
+  version: number;
+  digest: string;
+  global_rule_count: number;
+  member_rule_count: number;
+  member_count: number;
+}
 
 /** Deployment facts, from `GET /api/web/bootstrap` or derived by `resolveBootstrap()`. */
 export interface BootstrapResponse {
@@ -965,6 +1007,8 @@ export interface AdminConfig {
   metacognition?: boolean;
   reload_supported?: boolean;
   reload_status?: 'applied' | 'pending' | 'rejected' | 'unsupported' | string;
+  tier_reload_supported?: boolean;
+  tier_reload_status?: 'ready' | 'unconfigured' | string;
   persistent?: boolean;
   goldbach_focus: GoldbachFocusState;
   controls: SettingControl[];
@@ -1208,6 +1252,7 @@ export interface ContributorCorrectionResult extends NodeAttribution {
 /** `GET /api/admin/overview` */
 export interface AdminOverview {
   config: AdminConfig;
+  tier_reload?: TierReloadSummary | null;
   live: {
     runtime: LiveRuntime;
     online: AdminLiveOnline;

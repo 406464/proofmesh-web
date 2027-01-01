@@ -63,6 +63,7 @@ import type {
   AdminModelTiersResponse,
   AdminModelTier,
   AdminModelTierBody,
+  TierReloadSummary,
   NodeAction,
   NodeActionBodies,
   NodeActionResults,
@@ -230,6 +231,7 @@ export const paths = {
   /* admin console */
   adminOverview: () => '/api/admin/overview',
   adminModelTiers: () => '/api/admin/model-tiers',
+  adminModelTiersReload: () => '/api/admin/model-tiers/reload',
   adminModelTier: (modelId: string, version: string) => `/api/admin/model-tiers/${enc(modelId)}?version=${enc(version)}`,
   adminNode: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}`,
   adminNodeContributor: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}/contributor`,
@@ -441,6 +443,7 @@ export const commands = {
   saveAdminModelTier: (api: PutWriter, modelId: string, version: string, body: AdminModelTierBody) =>
     api.put<AdminModelTier>(paths.adminModelTier(modelId, version), body),
   deleteAdminModelTier: (api: DeleteWriter, modelId: string, version: string) => api.delete<void>(paths.adminModelTier(modelId, version)),
+  reloadAdminModelTiers: (api: Writer) => api.post<TierReloadSummary>(paths.adminModelTiersReload(), {}),
   correctContributor: (api: Writer, nodeId: string, body: ContributorCorrectionBody) =>
     api.post<ContributorCorrectionResult>(paths.adminNodeContributor(nodeId), body),
   revokeToken: (api: Writer, tokenId: string) => api.post<TokenRecord>(paths.adminTokenRevoke(tokenId), {}),
