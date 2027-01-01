@@ -83,6 +83,20 @@ describe('Planner administration', () => {
     }]);
   });
 
+  it('only guards a grant-only draft while the grant field is visible', async () => {
+    mount();
+    fireEvent.click(await screen.findByText(ticket.title));
+    const status = screen.getByLabelText('处理结果');
+    fireEvent.change(status, { target: { value: 'approved' } });
+    fireEvent.change(screen.getByLabelText(/批复每小时上限/), { target: { value: '0' } });
+    expect(hasUnsavedDrafts()).toBe(true);
+    fireEvent.change(status, { target: { value: 'rejected' } });
+    expect(hasUnsavedDrafts()).toBe(false);
+    fireEvent.change(status, { target: { value: 'approved' } });
+    expect(screen.getByLabelText(/批复每小时上限/)).toHaveValue(0);
+    expect(hasUnsavedDrafts()).toBe(true);
+  });
+
   it('blocks invalid grants even on direct submission but accepts an explicit zero', async () => {
     const calls = mount({ [`POST ${resolve}`]: { body: {} } });
     fireEvent.click(await screen.findByText(ticket.title));

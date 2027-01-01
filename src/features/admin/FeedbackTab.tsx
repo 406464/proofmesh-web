@@ -181,7 +181,7 @@ const Ticket = memo(function Ticket({ ticket, locked, write }: ActionProps & { t
   const canGrant = status === 'approved' && ticket.category === 'quota_increase';
   const pending = ticket.status === 'pending';
   const invalidGrant = canGrant && grant !== '' && !validPlannerQuota(grant);
-  useUnsavedDraftGuard(pending && Boolean(reply || grant));
+  useUnsavedDraftGuard(pending && Boolean(reply || (canGrant && grant)));
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!pending || invalidGrant || !reply.trim()) return;
