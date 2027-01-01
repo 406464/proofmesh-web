@@ -2005,6 +2005,8 @@ describe('monitor leaderboard tab', () => {
                   member: 'ada',
                   online: true,
                   total_score: 15.36,
+                  solve_score: 12.5,
+                  compute_score: 2.86,
                   share_pct: 98.3,
                   verified_leaves: 2,
                   accepted_decompositions: 1,
@@ -2019,6 +2021,8 @@ describe('monitor leaderboard tab', () => {
                   member: 'qiudaozhe',
                   online: false,
                   total_score: 0.27,
+                  solve_score: 0.1,
+                  compute_score: 0.17,
                   share_pct: 1.7,
                   verified_leaves: 1,
                   accepted_decompositions: 0,
@@ -2080,6 +2084,13 @@ describe('monitor leaderboard tab', () => {
     // Fractional dynamic scores (0.27, 15.36) are rendered accurately instead of rounding to 0
     expect(within(card).getByText('15.36')).toBeInTheDocument();
     expect(within(card).getByText('0.27')).toBeInTheDocument();
+    expect(within(card).queryByText('协助交接')).toBeNull();
+    expect(within(card).queryByText('活跃分钟')).toBeNull();
+    expect(within(card).queryByText('自报 Token')).toBeNull();
+    expect(within(card).getByRole('cell', { name: '12.5' })).not.toHaveClass('hide-mobile');
+    expect(within(card).getByRole('cell', { name: '2.86' })).not.toHaveClass('hide-mobile');
+    fireEvent.click(within(card).getByRole('button', { name: '算力分' }));
+    expect(memberRows(card).map((row) => row.member)).toEqual(['qiudaozhe', 'ada']);
     expect(within(card).queryByText('grace')).toBeNull();
     expect(within(card).getByText('Dynamic Pool & Incentive Engine (3h Price-Locked)')).toBeInTheDocument();
     // Historical board is NOT fetched until the user switches tabs
@@ -2098,6 +2109,15 @@ describe('monitor leaderboard tab', () => {
     expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(true);
     expect(within(card).getByText('420')).toBeInTheDocument();
     expect(within(card).getByText('legacy impact formula')).toBeInTheDocument();
+    expect(within(card).queryByText('求解分')).toBeNull();
+    expect(within(card).queryByText('算力分')).toBeNull();
+    expect(within(card).getByText('协助交接')).toBeInTheDocument();
+    expect(within(card).getByText('活跃分钟')).toBeInTheDocument();
+    expect(within(card).getByText('自报 Token')).toBeInTheDocument();
+    expect(within(card).getByText('512')).toBeInTheDocument();
+    fireEvent.click(seasonBtn);
+    expect(within(card).getByText('求解分')).toBeInTheDocument();
+    expect(within(card).queryByText('活跃分钟')).toBeNull();
   });
 
   it('keeps the board scope switcher available when scope=historical fails so users can return to S1', async () => {
@@ -2164,6 +2184,7 @@ describe('monitor leaderboard tab', () => {
                 {
                   member: 'ada',
                   total_score: 0.42,
+                  solve_score: 0,
                   share_pct: 100,
                   verified_leaves: 1,
                   accepted_decompositions: 0,
@@ -2185,6 +2206,12 @@ describe('monitor leaderboard tab', () => {
     expect(await screen.findByText('ada')).toBeInTheDocument();
     const card = leaderboardCard();
     expect(within(card).getByText('0.42')).toBeInTheDocument();
+    expect(within(card).getByText(/展示本赛季的求解分和算力分/)).toBeInTheDocument();
+    expect(within(card).getByText('求解分')).toBeInTheDocument();
+    expect(within(card).getByText('算力分')).toBeInTheDocument();
+    const row = within(card).getByRole('row', { name: /ada/ });
+    expect(within(row).getAllByRole('cell').slice(-2).map((cell) => cell.textContent)).toEqual(['0', '未上报']);
+    expect(within(card).queryByText('协助交接')).toBeNull();
     expect(within(card).queryByRole('group', { name: '排行榜口径' })).toBeNull();
     expect(calls.some((call) => call.path.includes('scope=historical'))).toBe(false);
   });
