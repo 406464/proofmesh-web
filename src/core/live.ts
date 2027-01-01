@@ -19,8 +19,9 @@ export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScop
   // A freshly entered token must be checked by /health first. A concurrent
   // 401 on a non-probe route would dismiss its form before the error arrives.
   const ready = !connected || rolesReady || bootstrap.github_bound === true;
+  const key = JSON.stringify(['cluster-live', view, authEpoch, scope]);
   const query = useQuery<LiveSnapshot>({
-    key: JSON.stringify(['cluster-live', view, authEpoch, scope]),
+    key,
     interval: POLL_INTERVAL_MS,
     clearOnAccessError: true,
     enabled: enabled && ready,
@@ -28,13 +29,15 @@ export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScop
   });
 
   const { refresh } = query;
-  const connectedRef = useRef(connected);
+  const activeKey = enabled && ready ? key : null;
+  const previous = useRef({ connected, activeKey });
   useEffect(() => {
-    if (connectedRef.current === connected) return;
-    connectedRef.current = connected;
-    // Re-enabling the query after a token probe already starts a fresh read.
-    if (ready) refresh();
-  }, [connected, ready, refresh]);
+    const last = previous.current;
+    previous.current = { connected, activeKey };
+    // Enabling or changing the query already starts a read. Only refresh an
+    // existing active query when bootstrap resolves identity in place.
+    if (activeKey && activeKey === last.activeKey && connected !== last.connected) refresh();
+  }, [connected, activeKey, refresh]);
 
   return query;
 }

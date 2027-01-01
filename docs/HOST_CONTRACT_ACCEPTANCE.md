@@ -30,7 +30,9 @@
 
 ### 按页面读取快照和证明
 
-首页在原有公开或登录查询上附加 `view=online`，仅使用在线人数与统计窗口。监控总览和任务页省略 `leaderboards`，模型页省略 `tasks_summary,leaderboards`，排行榜页省略 `tasks_summary`。旧 Host 忽略这些参数时，完整快照仍可渲染。标签切换后按返回字段组合区分查询，页面隐藏时继续暂停轮询。
+首页在原有公开或登录查询上附加 `view=online`，仅使用在线人数与统计窗口。监控总览在支持状态计数时与模型页一样省略 `tasks_summary,leaderboards`，否则与旧任务页一样省略 `leaderboards`。排行榜页省略 `tasks_summary`。旧 Host 忽略这些参数时，完整快照仍可渲染。标签切换后按返回字段组合区分查询，页面隐藏时继续暂停轮询。
+
+匿名任务进度页仅在 Bootstrap 明确返回 `live_task_pages: true` 后启用 `view=task_page&page=1&limit=50`。Host 按专题、目录范围和状态过滤后返回一页。`tasks_page.total` 是筛选结果条数，`tasks_page.status_counts` 是当前目录范围内各状态的数量，`outcomes.tasks_total` 仍表示全站任务数。切换专题或状态回到第一页。加载失败或页码不符时可重试，不自动拉取完整目录。跨页搜索和全量排序可点“加载全部以搜索和排序”，登录态和旧 Host 继续读取原有快照。
 
 工作台首先请求 `/api/tasks/{task}?include_proofs=0`。打开合并证明页后再加载源码。若独立的合并证明接口返回 404 或 405，按原身份读取完整任务详情。401 和 403 不触发回退。任务列表、调度队列和排行榜继续使用按 URL 区分的 ETag 缓存。
 
