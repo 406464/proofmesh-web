@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
+import { hasUnsavedDrafts } from '../src/core/chunkRecovery';
 import { SessionProvider } from '../src/core/session';
 import { AdminPage } from '../src/pages/AdminPage';
 import { mockHost, type Route } from './helpers';
@@ -67,16 +68,37 @@ describe('Planner administration', () => {
       [`POST ${resolve}`]: () => { handled = true; return { body: {} }; },
     });
     fireEvent.click(await screen.findByText(ticket.title));
+    expect(hasUnsavedDrafts()).toBe(false);
     fireEvent.change(screen.getByLabelText('回复成员'), { target: { value: ' 已核准 ' } });
+    expect(hasUnsavedDrafts()).toBe(true);
     fireEvent.change(screen.getByLabelText('处理结果'), { target: { value: 'approved' } });
     fireEvent.change(screen.getByLabelText(/批复每小时上限/), { target: { value: '6' } });
     fireEvent.click(screen.getByRole('button', { name: '通过并更新配额' }));
     expect(await screen.findByText('已批上限为每小时 6 题')).toBeInTheDocument();
     expect(screen.queryByLabelText('回复成员')).not.toBeInTheDocument();
+    expect(hasUnsavedDrafts()).toBe(false);
     await waitFor(() => expect(calls.filter((call) => call.path === '/api/admin/overview')).toHaveLength(2));
     expect(calls.filter((call) => call.method === 'POST')).toEqual([{
       method: 'POST', path: resolve, body: { admin_reply: '已核准', status: 'approved', grant_hourly_limit: 6, expected_profile_version: 0 },
     }]);
+  });
+
+  it('blocks invalid grants even on direct submission but accepts an explicit zero', async () => {
+    const calls = mount({ [`POST ${resolve}`]: { body: {} } });
+    fireEvent.click(await screen.findByText(ticket.title));
+    fireEvent.change(screen.getByLabelText('回复成员'), { target: { value: '暂停建题' } });
+    fireEvent.change(screen.getByLabelText('处理结果'), { target: { value: 'approved' } });
+    const amount = screen.getByLabelText(/批复每小时上限/);
+    for (const value of ['-1', '1.5', '1000001', '1e2']) {
+      fireEvent.change(amount, { target: { value } });
+      fireEvent.submit(amount.closest('form')!);
+      expect(calls.some((call) => call.path === resolve)).toBe(false);
+      expect(screen.getByRole('alert')).toHaveTextContent(/整数/);
+    }
+    fireEvent.change(amount, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: '通过并更新配额' }));
+    await screen.findByText('工单已处理');
+    expect(calls.find((call) => call.path === resolve)?.body).toMatchObject({ grant_hourly_limit: 0 });
   });
 
   it('does not send a hidden grant after a change to rejected, retaining the reply on failure', async () => {
@@ -116,9 +138,11 @@ describe('Planner administration', () => {
     const article = within(await screen.findByRole('article', { name: 'alice' }));
     fireEvent.click(article.getByText('驳回并回收权限'));
     fireEvent.change(article.getByLabelText(/审核说明/), { target: { value: '旧申请的意见' } });
+    expect(hasUnsavedDrafts()).toBe(true);
     fireEvent.click(article.getByRole('button', { name: '确认回收权限' }));
     await screen.findByText(/记录已变更/);
     await waitFor(() => expect(screen.getByLabelText(/审核说明/)).toHaveValue(''));
+    expect(hasUnsavedDrafts()).toBe(false);
     expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
     expect(calls.find((call) => call.path === audit)?.body).toMatchObject({ expected_profile_version: 4 });
   });

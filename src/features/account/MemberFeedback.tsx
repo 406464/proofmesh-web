@@ -3,7 +3,8 @@ import { errorMessage } from '@/api/client';
 import { commands, reads } from '@/api/endpoints';
 import type { FeedbackCategory, FeedbackTicket } from '@/api/types';
 import { Badge } from '@/components/ui';
-import { feedbackCategories, feedbackStatuses } from '@/core/feedback';
+import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
+import { feedbackCategories, feedbackStatuses, MAX_PLANNER_QUOTA, validPlannerQuota } from '@/core/feedback';
 import { formatDateTime } from '@/core/format';
 import { isAbortError, useQuery } from '@/core/hooks';
 import { useSessionAccess } from '@/core/session';
@@ -27,6 +28,8 @@ export function MemberFeedback({ category: initial }: { category: string | null 
     fetcher: (signal) => reads.myFeedback(client, signal),
   });
   const quota = category === 'quota_increase';
+  const invalidLimit = quota && limit !== '' && !validPlannerQuota(limit, 1);
+  useUnsavedDraftGuard(Boolean(title || body || limit));
 
   useEffect(() => {
     setCategory(normalizeCategory(initial));
@@ -35,7 +38,7 @@ export function MemberFeedback({ category: initial }: { category: string | null 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !title.trim() || !body.trim()) return;
+    if (busy || invalidLimit || !title.trim() || !body.trim()) return;
     setBusy(true);
     setError('');
     setSent(false);
@@ -67,10 +70,11 @@ export function MemberFeedback({ category: initial }: { category: string | null 
             </select>
           </label>
           {quota && <label>期望每小时配额（可选）
-            <input className="input" type="number" min={1} max={1000000} step={1} value={limit} disabled={busy}
+            <input className="input" type="number" min={1} max={MAX_PLANNER_QUOTA} step={1} value={limit} disabled={busy}
               onChange={(e) => setLimit(e.target.value)} />
           </label>}
         </div>
+        {invalidLimit && <p role="alert">期望每小时配额请输入 1 到 {MAX_PLANNER_QUOTA} 之间的整数。</p>}
         <label>标题
           <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={160} disabled={busy} />
         </label>
@@ -79,7 +83,7 @@ export function MemberFeedback({ category: initial }: { category: string | null 
             required disabled={busy} placeholder="请说明用途或遇到的问题，请勿填写密码、令牌或设备码。" />
         </label>
         <div>
-          <button className="button button-primary" disabled={busy || !title.trim() || !body.trim()} type="submit">
+          <button className="button button-primary" disabled={busy || invalidLimit || !title.trim() || !body.trim()} type="submit">
             {busy ? '提交中…' : '提交反馈'}
           </button>
         </div>

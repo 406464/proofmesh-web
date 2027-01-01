@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
+import { hasUnsavedDrafts } from '../src/core/chunkRecovery';
 import { writeStoredToken } from '../src/core/session';
 import { mockHost, type Route } from './helpers';
 
@@ -76,6 +77,39 @@ describe('Planner member flow', () => {
     expect(await screen.findByRole('combobox', { name: '反馈类型' })).toHaveValue('planner_appeal');
   });
 
+  it('uses the current clock on the first cooldown frame after an idle refresh', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      let deadline: number | null = null;
+      open('/join', {
+        '/api/me/planner/status': () => ({ body: { ...profile, cooldown_until: deadline } }),
+      });
+      await screen.findByRole('button', { name: /一键开通 Planner/ });
+      clock.mockReturnValue(now + 300_000);
+      deadline = Date.now() / 1000 + 30;
+      fireEvent.click(screen.getByRole('button', { name: '刷新配额' }));
+      expect(await screen.findByText(/冷却剩余/)).toHaveTextContent('冷却剩余 30 秒');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('rejects invalid requested quotas even on direct form submission and keeps the draft', async () => {
+    const calls = open('/account?tab=feedback&category=quota_increase');
+    const panel = within(await screen.findByRole('region', { name: '我的反馈' }));
+    const amount = panel.getByRole('spinbutton');
+    fireEvent.change(panel.getByLabelText('标题'), { target: { value: '提额' } });
+    fireEvent.change(panel.getByLabelText('详细说明'), { target: { value: '请核实' } });
+    for (const value of ['0', '1.5', '1000001', '1e2']) {
+      fireEvent.change(amount, { target: { value } });
+      fireEvent.submit(amount.closest('form')!);
+      expect(calls.some((c) => c.method === 'POST' && c.path === '/api/me/feedback')).toBe(false);
+      expect(panel.getByRole('alert')).toHaveTextContent(/整数/);
+    }
+    expect(hasUnsavedDrafts()).toBe(true);
+  });
+
   it('submits a quota ticket and shows the actual operator reply and grant', async () => {
     let submitted = false;
     const ticket = {
@@ -89,11 +123,14 @@ describe('Planner member flow', () => {
     });
     fireEvent.click(await screen.findByRole('link', { name: '申请提额' }));
     const panel = within(await screen.findByRole('region', { name: '我的反馈' }));
+    expect(hasUnsavedDrafts()).toBe(false);
     fireEvent.change(panel.getByRole('spinbutton'), { target: { value: '4' } });
+    expect(hasUnsavedDrafts()).toBe(true);
     fireEvent.change(panel.getByLabelText('标题'), { target: { value: ' 周会课题 ' } });
     fireEvent.change(panel.getByLabelText('详细说明'), { target: { value: '请允许新增课题' } });
     fireEvent.click(panel.getByRole('button', { name: '提交反馈' }));
     expect(await panel.findByText('已通过')).toBeInTheDocument();
+    expect(hasUnsavedDrafts()).toBe(false);
     expect(panel.getByText(/已核实需求/)).toBeInTheDocument();
     expect(panel.getByText('已批复每小时 3 题')).toBeInTheDocument();
     expect(calls.find((c) => c.method === 'POST' && c.path === '/api/me/feedback')?.body).toEqual({
@@ -114,6 +151,7 @@ describe('Planner member flow', () => {
     fireEvent.click(panel.getByRole('button', { name: '提交反馈' }));
     await panel.findByRole('alert');
     expect(panel.getByLabelText('详细说明')).toHaveValue('其他问题');
+    expect(hasUnsavedDrafts()).toBe(true);
     expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/me/feedback')).toHaveLength(1);
   });
 
