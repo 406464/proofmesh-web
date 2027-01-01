@@ -131,8 +131,9 @@
 }
 
 .profile-range-btn {
-  height: 28px;
-  padding: 0 12px;
+  height: auto;
+  min-height: 36px;
+  padding: 0 14px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -379,9 +380,9 @@
 }
 
 .profile-toggle input {
-  margin: 4px 0 0;
-  width: 15px;
-  height: 15px;
+  margin: 3px 0 0;
+  width: 16px;
+  height: 16px;
   accent-color: var(--accent);
   flex-shrink: 0;
 }
@@ -410,8 +411,8 @@
 }
 
 .profile-featured-option input {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   margin: 0;
   accent-color: var(--accent);
 }
@@ -438,5 +439,9 @@
 @media (max-width: 560px) {
   .profile-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .profile-range-btn {
+    min-height: var(--touch-min);
   }
 }

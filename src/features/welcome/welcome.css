@@ -158,6 +158,10 @@
   padding: 20px 28px;
 }
 
+.welcome-topbar .brand {
+  min-width: var(--touch-min);
+}
+
 .welcome-topbar-actions {
   display: flex;
   align-items: center;
@@ -167,7 +171,7 @@
 .welcome-back {
   display: inline-flex;
   align-items: center;
-  min-height: 34px;
+  min-height: 36px;
   padding: 6px 12px;
   border: 1px solid transparent;
   border-radius: 999px;
@@ -615,7 +619,8 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 5px 10px;
+  min-height: 36px;
+  padding: 5px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
@@ -801,8 +806,13 @@
   }
 
   .welcome-back {
+    min-height: var(--touch-min);
     padding-inline: 8px;
     font-size: var(--fs-xs);
+  }
+
+  .welcome-docs a {
+    min-height: var(--touch-min);
   }
 
   .welcome-main {
