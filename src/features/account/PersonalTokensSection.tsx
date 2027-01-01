@@ -5,12 +5,13 @@
  * are never persisted to browser storage or table rows.
  */
 
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage, type ApiClient } from '@/api/client';
 import { hasPersonalTokensCapability } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
-import type { CreateMemberPatBody, CreatedMemberPat, MemberPatRecord } from '@/api/types';
-import { Badge, CopyButton, DataTable, useConfirm, useToast, type DataColumn } from '@/components/ui';
+import type { AgentsReport, CreateMemberPatBody, CreatedMemberPat, MemberPatRecord } from '@/api/types';
+import { Badge, CopyButton, useConfirm, useToast } from '@/components/ui';
+import { WorkList } from './WorkList';
 import { formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSession } from '@/core/session';
@@ -83,14 +84,20 @@ export interface PersonalTokensSectionProps {
   availableRoles: string[];
   /** Scroll/focus this section when opened directly via `/account/tokens`. */
   autoFocusSection?: boolean;
-  onRevoked: () => void;
+  activity?: AgentsReport | null;
+  onRevoke?: () => void;
+  onRevoked?: () => void;
+  onRefresh?: () => void;
 }
 
 export function PersonalTokensSection({
   identityKey,
   availableRoles,
   autoFocusSection = false,
+  activity,
+  onRevoke,
   onRevoked,
+  onRefresh,
 }: PersonalTokensSectionProps) {
   const { client, bootstrap, token } = useSession();
   const usingPat = token.startsWith('pmt_');
@@ -127,21 +134,16 @@ export function PersonalTokensSection({
 
   useEffect(() => {
     if (!autoFocusSection || !sectionRef.current) return;
+    sectionRef.current.focus({ preventScroll: true });
     if (typeof sectionRef.current.scrollIntoView === 'function') {
       sectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, [autoFocusSection]);
 
   const tokens = tokensQuery.data ?? [];
-  const orderedTokens = useMemo(
-    () =>
-      tokens
-        .map((token, index) => ({ token, index }))
-        .sort((a, b) => Number(b.token.active) - Number(a.token.active) || a.index - b.index)
-        .map(({ token }) => token),
-    [tokens],
-  );
-  const activeCount = useMemo(() => tokens.filter((item) => item.active).length, [tokens]);
+  const active = useMemo(() => tokens.filter((item) => item.active), [tokens]);
+  const history = useMemo(() => tokens.filter((item) => !item.active), [tokens]);
+  const activeCount = active.length;
   const listAvailable = tokensQuery.data !== null && !tokensQuery.error;
   const canMint = listAvailable && !usingPat && !mintForbidden && normalizedRoles.length > 0;
 
@@ -176,7 +178,8 @@ export function PersonalTokensSection({
         setRevokingId(pat.token_id);
         const updated = await commands.revokeMemberPat(client, pat.token_id);
         if (!mounted.current) return;
-        onRevoked();
+        onRevoke?.();
+        onRevoked?.();
         tokensQuery.refresh();
         if (updated.token_id !== pat.token_id || updated.active !== false) {
           toast.show('尚未确认吊销结果，请核对最新令牌状态。', { tone: 'error' });
@@ -186,10 +189,12 @@ export function PersonalTokensSection({
         tokensQuery.mutate(
           (current) => (current ?? []).map((item) => (item.token_id === updated.token_id ? updated : item)),
         );
+        sectionRef.current?.focus({ preventScroll: true });
         toast.show(`已吊销令牌 ${pat.token_hint}，正在核对身份和租约`, { tone: 'success' });
       } catch (error) {
         if (!mounted.current) return;
-        onRevoked();
+        onRevoke?.();
+        onRevoked?.();
         tokensQuery.refresh();
         toast.show(sanitizeSecretError(errorMessage(error), token), { tone: 'error' });
       } finally {
@@ -197,104 +202,49 @@ export function PersonalTokensSection({
         setRevokingId(null);
       }
     },
-    [client, confirm, toast, tokensQuery.data, tokensQuery.mutate, tokensQuery.refresh, onRevoked, token, usingPat],
+    [client, confirm, toast, tokensQuery.data, tokensQuery.mutate, tokensQuery.refresh, onRevoke, onRevoked, token, usingPat],
   );
 
-  const columns = useMemo<Array<DataColumn<MemberPatRecord>>>(
-    () => [
-      {
-        key: 'token_hint',
-        header: '前缀 / 标识',
-        sortValue: (row) => row.token_hint,
-        render: (row) => (
-          <div className="account-device-name">
-            <span className="mono">{row.token_hint}</span>
-            <span className="account-device-id">{row.token_id}</span>
-            <span className="account-mobile-detail">
-              {row.label ? `${row.label} · ` : ''}{(row.roles.length ? row.roles : [row.role]).join('、')}
-            </span>
-            <span className="account-mobile-detail">最近使用：{row.last_used_at ? formatTimestamp(row.last_used_at) : '尚未使用'}</span>
-            <details className="account-mobile-detail">
-              <summary>时间详情</summary>
-              <div>创建于 {formatTimestamp(row.created_at)}</div>
-              <div>{row.expires_at ? `到期于 ${formatTimestamp(row.expires_at)}` : '永不过期'}</div>
-            </details>
-          </div>
-        ),
-      },
-      {
-        key: 'label',
-        header: '备注',
-        hideOnMobile: true,
-        sortValue: (row) => row.label,
-        render: (row) => (row.label ? row.label : <span className="muted">—</span>),
-      },
-      {
-        key: 'roles',
-        header: '角色',
-        hideOnMobile: true,
-        render: (row) => (
-          <div className="account-status-badges">
-            {(row.roles.length > 0 ? row.roles : [row.role]).map((role) => (
-              <Badge key={role} tone={roleTone(role)}>
-                {role}
-              </Badge>
-            ))}
-          </div>
-        ),
-      },
-      {
-        key: 'status',
-        header: '状态',
-        sortValue: (row) => (row.active ? 2 : row.revoked_at ? 0 : 1),
-        render: (row) => {
-          const meta = patStatusMeta(row);
-          return <Badge tone={meta.tone}>{meta.label}</Badge>;
-        },
-      },
-      {
-        key: 'expires_at',
-        header: '有效期至',
-        hideOnMobile: true,
-        sortValue: (row) => row.expires_at ?? Number.MAX_SAFE_INTEGER,
-        render: (row) => (row.expires_at ? formatTimestamp(row.expires_at) : '永不过期'),
-      },
-      {
-        key: 'last_used_at',
-        header: '最近使用',
-        hideOnMobile: true,
-        sortValue: (row) => row.last_used_at ?? 0,
-        render: (row) => (row.last_used_at ? formatTimestamp(row.last_used_at) : '尚未使用'),
-      },
-      {
-        key: 'created_at',
-        header: '创建时间',
-        hideOnMobile: true,
-        sortValue: (row) => row.created_at ?? 0,
-        render: (row) => formatTimestamp(row.created_at),
-      },
-      {
-        key: 'actions',
-        header: '操作',
-        align: 'right',
-        render: (row) => {
-          if (!row.active) return <span className="muted">—</span>;
-          const busy = revokingId === row.token_id;
-          return (
-            <button
-              type="button"
-              className="button button-small button-quiet account-danger-outline"
-              disabled={creating || revokingId !== null}
-              onClick={() => void handleRevoke(row)}
-            >
-              {busy ? '吊销中…' : '吊销'}
-            </button>
-          );
-        },
-      },
-    ],
-    [creating, revokingId, handleRevoke],
-  );
+  function refreshList() {
+    tokensQuery.refresh();
+    onRefresh?.();
+  }
+
+  function tokenRow(pat: MemberPatRecord) {
+    const state = patStatusMeta(pat);
+    const ping = pat.active && activity?.pat_pings?.[pat.token_id];
+    const claims = activity?.work?.filter((item) => item.claim_token_id === pat.token_id);
+    const current = claims?.filter((item) => item.phase !== 'verified').length;
+    return (
+      <details className="account-activity" key={pat.token_id}>
+        <summary>
+          <strong>{pat.label || '未命名令牌'}</strong>{' '}
+          <span className="mono">{pat.token_hint}</span>{' '}
+          {uniqueSortedRoles(pat.roles.length ? pat.roles : [pat.role]).map((role) => (
+            <Badge key={role} tone={roleTone(role)}>{role}</Badge>
+          ))}{' '}
+          {!pat.active && <Badge tone={state.tone}>{state.label}</Badge>}
+          {current ? <Badge tone="skin">关联节点 {current}</Badge> : null}
+          <span className="hint account-last-use">
+            {pat.last_used_at ? `最近使用 ${formatTimestamp(pat.last_used_at)}` : '暂无使用记录'}
+          </span>
+          {ping && <span className="hint account-last-use">客户端心跳 {formatTimestamp(ping)}</span>}
+        </summary>
+        <p className="hint">
+          创建于 {formatTimestamp(pat.created_at)} · {pat.expires_at ? `到期于 ${formatTimestamp(pat.expires_at)}` : '永不过期'}
+        </p>
+        {claims?.length ? <WorkList work={claims} compact /> : (
+          <p className="hint">{claims ? '没有关联的进行中任务或近一小时通过记录。' : '暂时没有可查询的认领明细。'}</p>
+        )}
+        {pat.active && (
+          <button type="button" className="button button-small button-quiet account-danger-outline"
+            disabled={creating || revokingId !== null} onClick={() => void handleRevoke(pat)}>
+            {revokingId === pat.token_id ? '吊销中…' : '吊销'}
+          </button>
+        )}
+      </details>
+    );
+  }
 
   const endpointUnavailable = tokensQuery.error instanceof ApiError && tokensQuery.error.status === 404;
   const endpointForbidden = tokensQuery.error instanceof ApiError && tokensQuery.error.status === 403;
@@ -303,6 +253,7 @@ export function PersonalTokensSection({
     return (
       <section
         ref={sectionRef}
+        tabIndex={-1}
         id="personal-tokens"
         className="card account-section"
         aria-label="个人访问令牌"
@@ -325,6 +276,7 @@ export function PersonalTokensSection({
   return (
     <section
       ref={sectionRef}
+      tabIndex={-1}
       id="personal-tokens"
       className="card account-section"
       aria-label="个人访问令牌"
@@ -343,7 +295,7 @@ export function PersonalTokensSection({
             type="button"
             className="button button-small button-quiet"
             disabled={tokensQuery.loading}
-            onClick={tokensQuery.refresh}
+            onClick={refreshList}
           >
             {tokensQuery.loading ? '刷新中…' : '刷新列表'}
           </button>
@@ -351,8 +303,7 @@ export function PersonalTokensSection({
       </div>
 
       <p className="hint">
-        客户端和脚本通过 <code>PROOFMESH_TOKEN</code> 接入。明文只在签发时显示一次。
-        轮换时请先验证替代令牌能正常接入。若凭据泄露，可直接吊销。
+        客户端和脚本通过 <code>PROOFMESH_TOKEN</code> 接入，明文只在签发时显示一次。最近使用包含自动保活；客户端心跳仅表示该令牌有连接，具体 Agent 是否在线未知。
       </p>
       <details className="hint">
         <summary>客户端与接口接入要求</summary>
@@ -388,7 +339,6 @@ export function PersonalTokensSection({
               writing={writing}
             />
           ) : null}
-
           {createdPat ? (
             <div className="account-pat-secret-banner" role="region" aria-label="新签发的个人令牌">
               <div className="account-pat-secret-head">
@@ -426,46 +376,35 @@ export function PersonalTokensSection({
               <button
                 type="button"
                 className="button button-small button-quiet"
-                onClick={tokensQuery.refresh}
+                onClick={refreshList}
               >
                 重试
               </button>
             </div>
           ) : (
-            <PersonalTokensTable
-              rows={orderedTokens}
-              columns={columns}
-              loading={tokensQuery.loading && !tokensQuery.data}
-            />
+            <div role="region" aria-label="个人访问令牌列表">
+              {tokensQuery.loading && !tokensQuery.data ? <p>正在读取令牌…</p> : null}
+              {tokensQuery.data && !tokens.length ? <p className="hint">暂无个人访问令牌。</p> : null}
+              {active.slice(0, 3).map(tokenRow)}
+              {active.length > 3 && (
+                <details className="account-activity">
+                  <summary>其他有效令牌（{active.length - 3}）</summary>
+                  {active.slice(3).map(tokenRow)}
+                </details>
+              )}
+              {history.length > 0 && (
+                <details className="account-activity">
+                  <summary>历史令牌（{history.length}）</summary>
+                  <div className="account-pat-history">{history.map(tokenRow)}</div>
+                </details>
+              )}
+            </div>
           )}
         </>
       )}
     </section>
   );
 }
-
-const PersonalTokensTable = memo(function PersonalTokensTable({
-  rows,
-  columns,
-  loading,
-}: {
-  rows: MemberPatRecord[];
-  columns: Array<DataColumn<MemberPatRecord>>;
-  loading: boolean;
-}) {
-  return (
-    <DataTable
-      rows={rows}
-      columns={columns}
-      rowKey={(row) => row.token_id}
-      label="个人访问令牌列表"
-      loading={loading}
-      pageSize={10}
-      maxHeight="360px"
-      empty="暂无个人访问令牌。"
-    />
-  );
-});
 
 function PatIssuanceForm({
   client,

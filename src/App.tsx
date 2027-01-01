@@ -1,6 +1,7 @@
 /* Routes.
  *
  *   /                       landing page (lightweight eager entry)
+ *   /leaderboard            top-level contributor & efficiency leaderboard
  *   /monitor                cluster monitor (?tab=overview|tasks|models|leaderboard)
  *   /notices                site notice index (newest first, linked from the nav)
  *   /notices/:noticeId      site notice detail (linked from the nav index and the bar)
@@ -12,6 +13,8 @@
  *   /auth/github/account    account page (GitHub OAuth landing, `#welcome`)
  *   /account                same page under a short alias
  *   /account/tokens         personal access tokens section of account page
+ *   /profile                signed-in contributor profile editor & offline HTML export
+ *   /contributors/:memberId shareable contributor profile page
  *   /admin                  admin console (?tab=overview|access|config|verifiers|github|goldbach)
  *
  * Legacy path & hash bookmarks (/live, /status, /tasks, /#live…, /#workbench…,
@@ -50,6 +53,9 @@ import { parseWorkbenchTab } from '@/features/workbench/tabs';
 const WelcomePage = routeChunk(
   () => import('@/features/welcome/WelcomePage').then((m) => m.WelcomePage), PageFallback,
 );
+const LeaderboardPage = routeChunk(
+  () => import('@/pages/LeaderboardPage').then((m) => m.LeaderboardPage), PageFallback,
+);
 const MonitorPage = routeChunk<MonitorSources>(
   () => import('@/pages/MonitorPage').then((m) => m.MonitorView), PageFallback,
 );
@@ -74,6 +80,9 @@ const JoinPage = routeChunk(
 const AccountPage = routeChunk(
   () => import('@/pages/AccountPage').then((m) => m.AccountPage), PageFallback,
 );
+const ProfilePage = routeChunk(
+  () => import('@/pages/ProfilePage').then((m) => m.ProfilePage), PageFallback,
+);
 const AdminPage = routeChunk(
   () => import('@/pages/AdminPage').then((m) => m.AdminPage), PageFallback,
 );
@@ -84,6 +93,7 @@ function MonitorRoute() {
 }
 
 const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
+  '/leaderboard': LeaderboardPage.preload,
   '/monitor': MonitorPage.preload,
   '/workbench': WorkbenchPage.preload,
   '/projects': ProjectsPage.preload,
@@ -91,6 +101,7 @@ const ROUTE_PREFETCH: Record<string, () => Promise<unknown>> = {
   '/join': JoinPage.preload,
   '/account': AccountPage.preload,
   '/auth/github/account': AccountPage.preload,
+  '/profile': ProfilePage.preload,
   '/admin': AdminPage.preload,
 };
 
@@ -341,6 +352,7 @@ function createAppRouter() {
         />
         <Route element={<SessionLayout />}>
           <Route index element={<Home />} />
+          <Route path="leaderboard" element={<LeaderboardPage />} />
           <Route path="monitor" element={<MonitorRoute />} />
           <Route path="notices" element={<NoticesPage />} />
           <Route path="notices/:noticeId" element={<NoticePage />} />
@@ -357,6 +369,8 @@ function createAppRouter() {
           <Route path="auth/github/account" element={<AccountPage />} />
           <Route path="account" element={<AccountPage />} />
           <Route path="account/tokens" element={<AccountPage />} />
+          <Route path="profile" element={<ProfilePage />} />
+          <Route path="contributors/:memberId" element={<ProfilePage />} />
           <Route path="admin" element={<AdminPage />} />
           <Route path="live" element={<MonitorAliasRedirect />} />
           <Route path="status" element={<MonitorAliasRedirect />} />

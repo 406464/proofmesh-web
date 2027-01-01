@@ -278,7 +278,11 @@ const SnapshotActivity = memo(function SnapshotActivity({ completions, verificat
                   <div className="activity-meta">
                     {run.backend ? <span>{run.backend}</span> : null}
                     <span>{formatMillis(run.duration_ms)}</span>
-                    {typeof run.peak_rss_mb === 'number' ? <span>{formatInteger(run.peak_rss_mb)} MB</span> : null}
+                    {typeof run.peak_rss_mb === 'number' && Number.isFinite(run.peak_rss_mb) && run.peak_rss_mb >= 0 ? (
+                      <span title="本次任务的峰值常驻内存（RSS），不代表机器总内存或可用内存">
+                        任务峰值内存 {run.peak_rss_mb.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} MiB
+                      </span>
+                    ) : null}
                   </div>
                 </li>
               ))}
@@ -298,7 +302,7 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
   failed: boolean;
   retry: () => void;
 }) {
-  const { client, authEpoch, bootstrapReady, canOpenWorkbench, connected } = useSessionAccess();
+  const { client, authEpoch, bootstrapReady, canOpenWorkbench, connected, memberId } = useSessionAccess();
   const canReadBoard = bootstrapReady && canOpenWorkbench;
 
   const leaderboardQuery = useMonitorQuery<HostBoard>({
@@ -340,6 +344,7 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
       : null);
   const activeRawMembers = activeBoardQuery.data?.members ?? [];
   const activeFormula = activeBoardQuery.data?.scoring_formula;
+  const isPointsBoard = activeBoardQuery.data?.scoring_source === 'proofmesh-points';
 
   const staleBoard = Boolean(board && activeBoardQuery.error);
   const livePresence = connected && board && !failed && !staleBoard ? snapshot : null;
@@ -361,8 +366,8 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
     [rankedMembers, onlineFilterActive],
   );
 
-  const memberColumns = useMemo<Array<DataColumn<RankedMember>>>(
-    () => [
+  const memberColumns = useMemo(() => {
+    const common: Array<DataColumn<RankedMember>> = [
       {
         key: 'member',
         header: '成员',
@@ -375,11 +380,24 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
             ) : (
               <span title="在线状态未上报" aria-label={`${row.member}（在线状态未上报）`}>{row.member}</span>
             );
-          if (!row.proverState) return handle;
+          const isSelf = Boolean(memberId && row.member.toLowerCase() === memberId.toLowerCase());
+          const entryNode =
+            row.profile_public === true || isSelf ? (
+              <Link
+                className="leaderboard-member-link"
+                to={`/contributors/${encodeURIComponent(row.member)}`}
+                title={isSelf ? '查看我的个人主页' : '查看贡献者主页'}
+              >
+                {handle}
+              </Link>
+            ) : (
+              handle
+            );
+          if (!row.proverState) return entryNode;
           const meta = PROVER_STATE_META[row.proverState];
           return (
             <span className="member-status-cell">
-              {handle}
+              {entryNode}
               <Badge tone={meta.tone} title={meta.hint}>
                 {meta.label}
               </Badge>
@@ -420,6 +438,29 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
         sortValue: (row) => row.accepted_decompositions,
         render: (row) => formatInteger(row.accepted_decompositions),
       },
+    ];
+    // Points fills the native handoff, active time and token fields with compatibility zeros.
+    if (isPointsBoard) {
+      return common.concat([
+        {
+          key: 'solve',
+          header: '求解分',
+          align: 'right',
+          mono: true,
+          sortValue: (row) => row.solve_score ?? -Infinity,
+          render: (row) => formatBoardScore(row.solve_score),
+        },
+        {
+          key: 'compute',
+          header: '算力分',
+          align: 'right',
+          mono: true,
+          sortValue: (row) => row.compute_score ?? -Infinity,
+          render: (row) => formatBoardScore(row.compute_score),
+        },
+      ]);
+    }
+    return common.concat([
       {
         key: 'handoffs',
         header: '协助交接',
@@ -447,9 +488,8 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
         sortValue: (row) => row.self_reported_tokens,
         render: (row) => formatCompact(row.self_reported_tokens),
       },
-    ],
-    [],
-  );
+    ]);
+  }, [isPointsBoard, memberId]);
 
   // Rank is a property of this response. A board without ranks instead
   // identifies rows by their original position, independent of score fields.
@@ -563,7 +603,9 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
                 ? activeScope === 'season'
                   ? 'S1 动态奖池赛季榜（自启用动态激励引擎起按 3 小时锁价实时结算）；过往累计战绩可切换至「历史总贡献榜」查看。'
                   : '历史总贡献榜（汇总全站所有历史已验证叶子、采纳拆解与协助交接的累计贡献）。'
-                : '基于已验证叶子、采纳拆解与协助交接计算的规范成员贡献。在线状态来自集群快照。'}
+                : isPointsBoard
+                  ? 'S1 动态积分榜，展示本赛季的求解分和算力分。'
+                  : '基于已验证叶子、采纳拆解与协助交接计算的规范成员贡献。在线状态来自集群快照。'}
             </p>
             {board && (
               <div className="monitor-scope">

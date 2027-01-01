@@ -20,7 +20,6 @@ import { ConfirmProvider, useToast } from '@/components/ui';
 import { AccountSummaryCard } from '@/features/account/AccountSummaryCard';
 import { AccountPointsPanel } from '@/features/account/AccountPointsPanel';
 import { AgentsSection } from '@/features/account/AgentsSection';
-import { PersonalTokensSection } from '@/features/account/PersonalTokensSection';
 import { AccountErrorCard, GithubSignInCard, TokenSignInCard } from '@/features/account/SignedOutCard';
 import { TokenIdentityCard } from '@/features/account/TokenIdentityCard';
 import '@/styles/account.css';
@@ -50,7 +49,6 @@ export function AccountPage() {
   const location = useLocation();
   const [welcomeDismissed, setWelcomeDismissed] = useState(false);
   const [checkingBinding, setCheckingBinding] = useState(false);
-  const [agentsRevision, setAgentsRevision] = useState(0);
 
   const welcome = location.hash === '#welcome' && !welcomeDismissed;
   const isTokensRoute = location.pathname.replace(/\/+$/, '').endsWith('/account/tokens');
@@ -81,11 +79,6 @@ export function AccountPage() {
     refreshHealth();
     if (githubAccountEnabled) accountQuery.refresh();
   }, [refreshHealth, githubAccountEnabled, accountQuery.refresh]);
-
-  const refreshAfterRevocation = useCallback(() => {
-    refreshIdentity();
-    setAgentsRevision((value) => value + 1);
-  }, [refreshIdentity]);
 
   const handleSignOutToken = () => {
     if (!setToken('')) return;
@@ -135,16 +128,11 @@ export function AccountPage() {
     // dialogs containing personal token and Agent metadata scoped to the member.
     return (
       <ConfirmProvider key={key}>
-        <PersonalTokensSection
+        <AgentsSection
           identityKey={key}
           availableRoles={availableRoles}
           autoFocusSection={isTokensRoute}
-          onRevoked={refreshAfterRevocation}
-        />
-        <AgentsSection
-          key={agentsRevision}
-          identityKey={key}
-          onAccessRevoked={refreshIdentity}
+          onRevoke={refreshIdentity}
         />
       </ConfirmProvider>
     );
@@ -274,9 +262,16 @@ export function AccountPage() {
     <div className="account">
       <div className="page-head">
         <h1>个人中心</h1>
-        {feedbackEnabled && <Link className="button button-small" to={showFeedback ? '/account' : '/account?tab=feedback'}>
-          {showFeedback ? '收起反馈' : '我的反馈与提额'}
-        </Link>}
+        <div className="actions">
+          {memberId ? (
+            <Link className="button button-small button-quiet" to="/profile">
+              个人主页与本地导出
+            </Link>
+          ) : null}
+          {feedbackEnabled && <Link className="button button-small" to={showFeedback ? '/account' : '/account?tab=feedback'}>
+            {showFeedback ? '收起反馈' : '我的反馈与提额'}
+          </Link>}
+        </div>
       </div>
       {feedbackEnabled && showFeedback && (
         <Suspense fallback={<div className="card skeleton-card" aria-busy="true" />}>

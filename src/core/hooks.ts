@@ -26,6 +26,8 @@ export interface UseQueryOptions<T> {
   interval?: number;
   /** Drop the last payload when the Host denies access. */
   clearDataOnUnauthorized?: boolean;
+  /** Drop the last payload when the Host withdraws a resource (HTTP 404). */
+  clearDataOnNotFound?: boolean;
   enabled?: boolean;
   initialData?: T | null;
   /** An access failure must evict sensitive data even if a later retry times out. */
@@ -67,6 +69,7 @@ export function useQuery<T>({
   fetcher,
   interval,
   clearDataOnUnauthorized = false,
+  clearDataOnNotFound = false,
   enabled = true,
   initialData = null,
   clearOnAccessError = false,
@@ -176,14 +179,14 @@ export function useQuery<T>({
             cooldown.current = { key: requestKey, until: retryBlockedUntil };
             schedulePostCooldownPoll();
           }
-          const revoked = error instanceof ApiError && (
-            (clearOnAccessError && (error.unauthorized || error.status === 404)) ||
-            (clearDataOnUnauthorized && error.unauthorized)
+          const shouldClear = error instanceof ApiError && (
+            ((clearOnAccessError || clearDataOnUnauthorized) && error.unauthorized) ||
+            ((clearOnAccessError || clearDataOnNotFound) && error.status === 404)
           );
           setState((prev) =>
             prev.key === requestKey
               ? {
-                  ...(revoked ? cleanState<T>(requestKey, null) : prev),
+                  ...(shouldClear ? cleanState<T>(requestKey, null) : prev),
                   loading: false,
                   error: error instanceof Error ? error : new Error(String(error)),
                 }
@@ -226,7 +229,7 @@ export function useQuery<T>({
       document.removeEventListener('visibilitychange', onVisible);
     };
     // `key`/`enabled`/`interval` define the request lifecycle; `nonce` forces a reload.
-  }, [key, active, interval, nonce, clearOnAccessError, clearDataOnUnauthorized]);
+  }, [key, active, interval, nonce, clearOnAccessError, clearDataOnUnauthorized, clearDataOnNotFound]);
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 

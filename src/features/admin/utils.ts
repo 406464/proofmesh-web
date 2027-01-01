@@ -44,11 +44,7 @@ export const GATEWAY_STATES: Record<string, string> = {
 };
 
 export const PLANNER_DEFAULT_KEY = 'planner_hourly_task_limit_default';
-export const MAX_PLANNER_QUOTA = 1_000_000;
-
-export function validPlannerQuota(value: string | boolean): boolean {
-  return typeof value === 'string' && /^\d+$/.test(value) && Number(value) <= MAX_PLANNER_QUOTA;
-}
+export { MAX_PLANNER_QUOTA, validPlannerQuota } from '@/core/feedback';
 
 export const SETTING_LABELS: Record<string, { label: string; help: string; effect: string }> = {
   [PLANNER_DEFAULT_KEY]: {

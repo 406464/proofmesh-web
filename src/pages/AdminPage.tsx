@@ -27,6 +27,7 @@ import { isMaintenanceError } from '@/core/retry';
 import { githubBindingState, useSession } from '@/core/session';
 import { DraftCounter } from '@/features/admin/configDrafts';
 import type { ConfigTabProps } from '@/features/admin/ConfigTab';
+import type { ModelTiersTabProps } from '@/features/admin/ModelTiersTab';
 import '@/styles/admin.css';
 
 export type AdminTabId = 'overview' | 'access' | 'config' | 'verifiers' | 'github' | 'goldbach' | 'attribution' | 'models' | 'feedback';
@@ -59,7 +60,7 @@ const AttributionTab = routeChunk(
   () => import('@/features/admin/AttributionTab').then((m) => m.AttributionTab), AdminTabFallback,
 );
 
-const ModelTiersTab = routeChunk(
+const ModelTiersTab = routeChunk<ModelTiersTabProps>(
   () => import('@/features/admin/ModelTiersTab').then((m) => m.ModelTiersTab), AdminTabFallback,
 );
 const FeedbackTab = routeChunk(
@@ -379,7 +380,11 @@ export function AdminPage() {
                   onRefreshOverview={overviewQuery.refresh}
                 />
               ) : activeTab === 'models' ? (
-                <ModelTiersTab key={authEpoch} />
+                <ModelTiersTab
+                  key={authEpoch}
+                  overview={overview}
+                  onRefreshOverview={overviewQuery.refresh}
+                />
               ) : activeTab === 'feedback' && showFeedback ? (
                 <FeedbackTab key={`${authEpoch}:${memberId}`} onRefreshOverview={overviewQuery.refresh} />
               ) : activeTab === 'goldbach' && showGoldbach ? (

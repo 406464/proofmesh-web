@@ -477,6 +477,73 @@ describe('WorkbenchPage · auth gate & role boundaries', () => {
 });
 
 describe('WorkbenchPage · task directory & creation', () => {
+  it('folds internal tasks before counting, requests a topic and resets the directory scope', async () => {
+    writeStoredToken('tok-prover');
+    const topic = '/api/tasks?topic=erdos';
+    const child = { ...SAMPLE_TASKS[0], task_id: 'task_child', topic: 'erdos', parent_task_id: 'L-erdos-p1' };
+    const rows = [
+      { ...SAMPLE_TASKS[0], task_id: 'L-erdos-p1', module_name: 'Conjectures.Erdos.P1' },
+      { ...SAMPLE_TASKS[1], task_id: 'L-collatz-2' },
+      child,
+      { ...child, task_id: 'old-child', parent_task_id: null, tags: ['zuochai'] },
+      { ...child, task_id: 'hidden-history', catalogue_archived: true },
+    ];
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks': { body: rows },
+      ['GET ' + topic]: { body: rows },
+      ['GET ' + topic + '&include_internal=true']: { body: rows },
+      ['GET ' + topic + '&include_internal=true&include_archived=true']: { body: rows },
+    }));
+    renderWorkbench('/workbench?sort=leased-desc');
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('task_child')).toBeNull();
+    expect(screen.queryByText('old-child')).toBeNull();
+    expect(screen.getByRole('button', { name: '全部 2' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('L-collatz-2')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示内部拆洞子题'));
+    expect(await screen.findByText('task_child')).toBeVisible();
+    expect(screen.getByText('old-child')).toBeVisible();
+    expect(screen.queryByText('hidden-history')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示已移出目录的历史题'));
+    expect(await screen.findByText('hidden-history')).toBeVisible();
+    expect(calls.some(({ path }) => path === topic + '&include_internal=true&include_archived=true')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(await screen.findByText('L-collatz-2')).toBeVisible();
+    expect(screen.queryByText('task_child')).toBeNull();
+    expect(screen.getByLabelText('任务排序')).toHaveValue('leased-desc');
+  });
+
+  it('requests hidden history when the normal directory has no archived rows', async () => {
+    writeStoredToken('tok-prover');
+    mockHost(authRoutes('prover', {
+      'GET /api/tasks?include_archived=true': {
+        body: [{ ...SAMPLE_TASKS[0], task_id: 'archived', status: 'ARCHIVED', catalogue_archived: true }],
+      },
+    }));
+    renderWorkbench();
+    expect(await screen.findByText('L-deep-tree-069')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /已归档/ }));
+    expect(await screen.findByText('archived')).toBeVisible();
+    expect(screen.getByLabelText('显示已移出目录的历史题')).toBeChecked();
+  });
+
+  it('filters legacy catalogues locally only on the old unsupported-query response', async () => {
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks': { body: [SAMPLE_TASKS[0], { ...SAMPLE_TASKS[2], task_id: 'task_collatz' }] },
+      'GET /api/tasks?topic=collatz': { status: 400, body: { error: 'invalid task catalogue query' } },
+      'GET /api/tasks?topic=erdos': { status: 403, body: { error: 'permission denied' } },
+    }));
+    renderWorkbench('/workbench?topic=collatz');
+    expect(await screen.findByText('task_collatz')).toBeVisible();
+    expect(screen.queryByText('L-deep-tree-069')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(calls.filter(({ path }) => path === '/api/tasks')).toHaveLength(1);
+  });
+
   it('clears leased-only and combined empty filters without losing the chosen order', async () => {
     writeStoredToken('tok-prover');
     mockHost(authRoutes('prover', { 'GET /api/tasks': { body: SAMPLE_TASKS.slice(1) } }));
@@ -2696,7 +2763,18 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     [{ execution_class: 'ENV_FAULT', error: 'volunteer draft verifier is no longer configured' }, '等待外部验证服务'],
     [{ execution_class: 'ENV_FAULT', error: 'external verifier exhausted retry attempts' }, '外部验证重试耗尽'],
     [{ execution_class: 'ENV_FAULT', error: 'Lean path not configured' }, '验证环境异常'],
-    [{ execution_class: 'RESOURCE_LIMIT' }, '验证资源不足'],
+    [{ execution_class: 'RESOURCE_LIMIT' }, '验证资源受限'],
+    [{ execution_class: 'TRANSPORT', failure_class: 'timeout', outcome: 'infra_fault', compiler_checked: false }, '草稿验证超时'],
+    [{ failure_class: 'timeout' }, '草稿验证超时'],
+    [{ execution_class: 'TIMEOUT' }, '草稿验证超时'],
+    [{ execution_class: 'RESOURCE_LIMIT', failure_class: 'resource_limit', diagnostic: 'probe exceeded its diagnostic budget' }, '诊断输出超限'],
+    [{ failure_class: 'resource_limit', diagnostic: 'module build output limit exceeded' }, '诊断输出超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'verification diagnostic budget exceeded' }, '诊断输出超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'preflight diagnostic budget exhausted' }, '诊断输出超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'Lean reached its configured memory limit (-M)\ncompiler aborted' }, 'Lean 内存额度超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'compiler process killed by sandbox OOM or SIGKILL (exit 137)' }, '验证进程被终止'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'Main.lean:1:1: error: probe exceeded its diagnostic budget' }, '验证资源受限'],
+    [{ execution_class: 'PROOF_REJECTED', diagnostic: 'probe exceeded its diagnostic budget' }, '证明未通过验证'],
     [{ outcome: 'infra_fault', compiler_checked: false }, '验证环境异常'],
     [{ execution_class: 'TRANSPORT' }, '等待外部验证服务'],
   ] as const)('matches the panel and toast for draft result %j', async (fields, label) => {
@@ -2714,6 +2792,16 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getByText(`草稿验证 · ${label}`)).toBeVisible();
     expect(screen.queryByText(/草稿编译未通过|可信验证通过/)).toBeNull();
     if (label === '编译通过') expect(panel).toHaveTextContent('仍为未受信任草稿');
+    if (label === '验证资源受限' || label === '验证进程被终止' || label === '诊断输出超限') {
+      expect(panel).not.toHaveTextContent('请检查 Lean 内存预算');
+    }
+    if (label === '诊断输出超限') {
+      if ('diagnostic' in fields && fields.diagnostic === 'probe exceeded its diagnostic budget') {
+        expect(panel).toHaveTextContent('减少调试输出');
+      } else {
+        expect(panel).not.toHaveTextContent(/减少调试输出|拆分草稿/);
+      }
+    }
   });
 
   it('disables draft submit on unleased nodes, uses non-private helpers placeholder, and claims via MCP claim_node (DEC-17 A / BLIND-J1A-02)', async () => {
@@ -3296,6 +3384,74 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
 });
 
 describe('WorkbenchPage · server-paged task catalog (task_catalog_pages)', () => {
+  const pagedBootstrap = {
+    body: { github_enabled: false, task_tree_pages: true, task_catalog_pages: true, capabilities: ['tasks', 'mcp'] },
+  };
+
+  it('filters the whole catalog before paging and resets page and counts when changing scope', async () => {
+    writeStoredToken('tok-prover');
+    const id = 'L-erdos-p2';
+    const route = '/api/tasks?view=catalog&topic=erdos';
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/web/bootstrap': { body: { ...pagedBootstrap.body, task_catalog_scope: true } },
+      [route + '&page=1&limit=10']: {
+        body: { items: [{ ...SAMPLE_TASKS[0], task_id: 'L-erdos-p1' }], page: 1, limit: 10, total: 11, has_more: true },
+      },
+      [route + '&page=2&limit=10']: {
+        body: { items: [{ ...SAMPLE_TASKS[0], task_id: id }], page: 2, limit: 10, total: 11, has_more: false },
+      },
+      [route + '&include_internal=true&page=1&limit=10']: {
+        body: { items: [{ ...SAMPLE_TASKS[0], task_id: 'task_inner', topic: 'erdos', is_internal: true }],
+          page: 1, limit: 10, total: 12, has_more: true },
+      },
+      '/api/tasks?view=catalog&topic=collatz&include_internal=true&page=1&limit=10': {
+        body: { items: [], page: 1, limit: 10, total: 0, has_more: false },
+      },
+    }));
+    renderWorkbench('/workbench?topic=erdos');
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText(id)).toBeVisible();
+    fireEvent.click(screen.getByLabelText('显示内部拆洞子题'));
+    expect(await screen.findByText('task_inner')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Collatz' }));
+    expect(await screen.findByText('没有匹配当前筛选条件的任务')).toBeVisible();
+    expect(screen.queryByText('task_inner')).toBeNull();
+    expect(screen.queryByRole('button', { name: '全部 12' })).toBeNull();
+    expect(calls.some(({ path }) => path === '/api/tasks')).toBe(false);
+  });
+
+  it.each(['reject', 'ignore'])('recovers a second-page match on legacy pagers that %s the topic', async (mode) => {
+    writeStoredToken('tok-prover');
+    const firstPage = Array.from({ length: 10 }, (_, i) => ({ ...SAMPLE_TASKS[0], task_id: 'L-collatz-' + i }));
+    const target = { ...SAMPLE_TASKS[0], task_id: 'L-erdos-later' };
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/web/bootstrap': pagedBootstrap,
+      'GET /api/tasks?view=catalog&topic=erdos&page=1&limit=10': mode === 'reject'
+        ? { status: 400, body: { error: 'invalid task catalog query' } }
+        : { body: { items: firstPage, page: 1, limit: 10, total: 11, has_more: true } },
+      'GET /api/tasks?topic=erdos': { status: 400, body: { error: 'invalid task catalogue query' } },
+      'GET /api/tasks': { body: [...firstPage, target] },
+    }));
+    renderWorkbench('/workbench?topic=erdos');
+    expect(await screen.findByText(target.task_id)).toBeVisible();
+    expect(screen.queryByText(firstPage[0].task_id)).toBeNull();
+    expect(calls.filter(({ path }) => path === '/api/tasks')).toHaveLength(1);
+  });
+
+  it.each([401, 403, 429])('never replaces a scoped catalog HTTP %i with an unscoped request', async (status) => {
+    writeStoredToken('tok-prover');
+    const path = '/api/tasks?view=catalog&topic=erdos&page=1&limit=10';
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/web/bootstrap': pagedBootstrap,
+      [path]: { status, body: { error: 'invalid task catalog query' } },
+    }));
+    renderWorkbench('/workbench?topic=erdos');
+    await waitFor(() => expect(calls.some((call) => call.path === path)).toBe(true));
+    await waitFor(() => expect(screen.queryByText('刷新中…')).toBeNull());
+    expect(calls.some((call) => call.path === '/api/tasks' || call.path === '/api/tasks?topic=erdos')).toBe(false);
+  });
+
   it('fetches /api/tasks?view=catalog instead of full /api/tasks and delegates filters, paging, and status_counts', async () => {
     writeStoredToken('tok-prover');
     const { calls } = mockHost(

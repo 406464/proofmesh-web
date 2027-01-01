@@ -28,6 +28,7 @@ interface DraftVerifyResult {
   outcome?: string;
   execution_class?: string | null;
   failure_class?: string | null;
+  diagnostic?: string | null;
   diagnostics?: DraftDiagnostic[];
   backend?: string;
   duration_ms?: number;
@@ -778,6 +779,27 @@ function retriesExhausted(message: string): boolean {
   return /external verifier exhausted retry attempts/i.test(message);
 }
 
+function resourceLimitVerdict(result: DraftVerifyResult) {
+  // Only match PMV's own messages on resource failures. A source diagnostic
+  // can quote these strings, and a generic limit does not identify an OOM.
+  const diagnostic = typeof result.diagnostic === 'string' ? result.diagnostic.trim() : '';
+  switch (diagnostic) {
+    case 'probe exceeded its diagnostic budget':
+      return { label: '诊断输出超限', detail: '草稿编译输出超过验证器的限制，尚无证明结论。请减少调试输出或拆分草稿后重试。' };
+    case 'preflight diagnostic budget exhausted':
+    case 'verification diagnostic budget exceeded':
+    case 'module build output limit exceeded':
+      return { label: '诊断输出超限', detail: '验证环境准备或模块构建阶段的输出已达到上限，尚无证明结论。请查看诊断信息。' };
+    case 'compiler process killed by sandbox OOM or SIGKILL (exit 137)':
+      return { label: '验证进程被终止', detail: '验证进程被强制终止，未得到证明结论。仅凭退出码 137 无法确定原因。' };
+  }
+  // The executor may append compiler output after this exact first line.
+  if (diagnostic.split(/\r?\n/, 1)[0] === 'Lean reached its configured memory limit (-M)') {
+    return { label: 'Lean 内存额度超限', detail: 'Lean 达到本次任务的内存上限，尚无证明结论。该上限不能代表机器的内存容量。' };
+  }
+  return { label: '验证资源受限', detail: '验证触发资源限制，尚无证明结论。请查看诊断信息，单凭此状态无法确定是否内存不足。' };
+}
+
 function draftVerdict(value: DraftVerifyResult | string): {
   label: string;
   tone: 'info' | 'success' | 'error';
@@ -786,17 +808,21 @@ function draftVerdict(value: DraftVerifyResult | string): {
   const result = typeof value === 'string' ? { error: value } : value;
   const execution = result.execution_class ?? result.failure_class;
   const message = result.error ?? '';
-  if (execution === 'PROOF_REJECTED') {
+  if (execution === 'PROOF_REJECTED' || execution === 'proof_rejected') {
     return { label: '证明未通过验证', tone: 'error', detail: '验证器已检查草稿并拒绝了该证明（PROOF_REJECTED）。' };
   }
   if (result.status === 'exhausted' || result.outcome === 'exhausted' || retriesExhausted(message)) {
     return { label: '外部验证重试耗尽', tone: 'info', detail: '已达到重试上限，未得到证明结论。请检查服务后重新验证。' };
   }
+  // Host maps draft timeouts to TRANSPORT but preserves the PMV failure class.
+  if (result.failure_class === 'timeout' || execution === 'TIMEOUT') {
+    return { label: '草稿验证超时', tone: 'info', detail: '草稿验证未在时限内完成，尚无证明结论。请查看诊断信息后重试。' };
+  }
+  if (execution === 'RESOURCE_LIMIT' || execution === 'resource_limit') {
+    return { ...resourceLimitVerdict(result), tone: 'info' };
+  }
   if (execution === 'TRANSPORT' || externalServiceUnavailable(message)) {
     return { label: '等待外部验证服务', tone: 'info', detail: '验证服务尚未配置或暂时无法连接，尚无证明结论。请稍后重试。' };
-  }
-  if (execution === 'RESOURCE_LIMIT') {
-    return { label: '验证资源不足', tone: 'info', detail: '验证进程达到资源限制，未得出证明结论。请检查 Lean 内存预算。' };
   }
   if (execution === 'ENV_FAULT' || result.status === 'infra_fault' || result.outcome === 'infra_fault' || result.compiler_checked === false) {
     return { label: '验证环境异常', tone: 'info', detail: '基础设施故障（infra_fault），尚无证明结论。请检查验证环境后重试。' };

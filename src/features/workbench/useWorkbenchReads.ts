@@ -1,5 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
+import { matchesTaskScope, readTaskScope } from '@/core/taskCatalogue';
 import { reads } from '@/api/endpoints';
 import type { EditorIndex } from '@/api/taskTree';
 import type { NodeDetail, TaskDetail, TaskSwitcherChoice } from '@/api/types';
@@ -50,7 +52,7 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
   const compact = paged && bootstrap.task_editor_index === true;
   const lightSwitcher = Boolean(taskId) && paged && bootstrap.task_switcher === true;
   const choiceScope = JSON.stringify([authEpoch, memberId]);
-  const catalogCapabilityKey = `${choiceScope}:${bootstrap.version ?? ''}`;
+  const catalogCapabilityKey = JSON.stringify([authEpoch, memberId, bootstrap.version ?? '', bootstrap.task_catalog_scope]);
   const [catalogFallbackKey, setCatalogFallbackKey] = useState<string | null>(null);
   const pagedCatalog =
     bootstrap.task_catalog_pages === true && catalogFallbackKey !== catalogCapabilityKey;
@@ -62,11 +64,17 @@ export function useWorkbenchReads(taskId: string | undefined, enabled: boolean, 
   const [switcher, setSwitcher] = useState<string | null>(null);
   const [switcherRefreshAt, setSwitcherRefreshAt] = useState(0);
   const showDirectory = !taskId ? !pagedCatalog : (!paged || switcher === scope);
+  const [params] = useSearchParams();
+  const directory = taskId ? {} : readTaskScope(params);
   const tasksQuery = useQuery({
     clearOnAccessError: true,
-    key: enabled ? `wb-tasks:${choiceScope}` : null,
+    key: enabled ? JSON.stringify(['wb-tasks', authEpoch, memberId, directory]) : null,
     enabled: showDirectory && (!taskId || !lightSwitcher),
-    fetcher: (signal) => reads.tasks(client, signal),
+    clearDataOnUnauthorized: true,
+    fetcher: async (signal) => {
+      const rows = await reads.tasks(client, signal, directory);
+      return rows.filter((task) => matchesTaskScope(task, directory));
+    },
   });
   const needsLightSwitcher = !tasksQuery.data || switcherRefreshAt > tasksQuery.updatedAt;
   const switcherOnlyQuery = useQuery({

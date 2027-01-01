@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-route
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { POLL_INTERVAL_MS } from '../src/api/config';
+import type { LiveSnapshot } from '../src/api/live';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
 import { SessionProvider } from '../src/core/session';
 import { hardwareSummary } from '../src/features/monitor/types';
@@ -533,6 +534,22 @@ describe('monitor data freshness', () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it('clears revoked live tasks and does not fetch a member directory after a 403 refresh', async () => {
+    let denied = false;
+    const { calls } = mockHost(anonymousHost({ body: sampleSnapshot() }, {
+      '/api/cluster/live?public=1&omit=leaderboards&topic=erdos': () => denied
+        ? { status: 403, body: { error: 'unavailable' } }
+        : { body: { ...sampleSnapshot(), tasks_summary: [{ task_id: 'L-erdos-revoked', status: 'ACTIVE' }] } },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks&topic=erdos');
+    expect(await screen.findByText('L-erdos-revoked')).toBeVisible();
+    denied = true;
+    await poll();
+    expect(screen.queryByText('L-erdos-revoked')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('unavailable');
+    expect(calls.some(({ path }) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
   async function poll() {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
@@ -672,6 +689,28 @@ describe('monitor data freshness', () => {
     expect(screen.getByText(/暂时无法读取排行榜/)).toBeVisible();
   });
 
+  it('labels peak RSS as a per-task measurement, preserves zero, and omits missing or invalid samples', async () => {
+    const snapshot: LiveSnapshot = sampleSnapshot();
+    snapshot.recent_activity = {
+      recent_verifications: [
+        { run_id: 1, peak_rss_mb: 101.83 },
+        { run_id: 2, peak_rss_mb: 0 },
+        { run_id: 3, peak_rss_mb: null },
+        { run_id: 4 },
+        { run_id: 5, peak_rss_mb: -5 },
+        { run_id: 6, peak_rss_mb: Number.NaN },
+      ],
+    };
+    mockHost(authenticatedHost({ body: snapshot }));
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    const recent = await screen.findByRole('region', { name: '近期验证记录' });
+    const rssEntries = within(recent).getAllByText(/任务峰值内存/);
+    expect(rssEntries).toHaveLength(2);
+    expect(rssEntries[0]).toHaveTextContent('任务峰值内存 101.83 MiB');
+    expect(rssEntries[0]).toHaveAttribute('title', expect.stringContaining('峰值常驻内存'));
+    expect(rssEntries[1]).toHaveTextContent('任务峰值内存 0 MiB');
+  });
+
   it('recovers a missing snapshot separately from scores and stops refreshing a hidden board', async () => {
     const live = { status: 503, body: {} };
     let score = 152;
@@ -733,6 +772,53 @@ describe('monitor data freshness', () => {
 });
 
 describe('monitor tasks tab', () => {
+  it.each([401, 403, 429])('does not request the member directory on scoped live HTTP %i', async (status) => {
+    const { calls } = mockHost(anonymousHost({ body: sampleSnapshot() }, {
+      '/api/cluster/live?public=1&omit=leaderboards&topic=erdos': { status, body: { error: 'unavailable' } },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks&topic=erdos');
+    expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
+    expect(calls.some(({ path }) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
+  it('scopes live rows and directory fallback alike, leaving the overview unfiltered', async () => {
+    const rows = [
+      { task_id: 'L-erdos-p1', status: 'ACTIVE' },
+      { task_id: 'L-collatz-1', status: 'ACTIVE' },
+      { task_id: 'task_inner', status: 'ACTIVE', topic: 'erdos', is_internal: true },
+    ];
+    const snapshot = { ...sampleSnapshot(), tasks_summary: rows };
+    const scoped = '/api/cluster/live?public=1&omit=leaderboards&topic=erdos';
+    const { calls } = mockHost(anonymousHost({ body: snapshot }, {
+      [scoped]: { body: snapshot },
+      [scoped + '&include_internal=true']: { body: { ...sampleSnapshot(), tasks_summary: undefined } },
+      '/api/tasks?topic=erdos&include_internal=true': { body: rows },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks');
+    expect(await screen.findByText('L-collatz-1')).toBeVisible();
+    expect(screen.queryByText('task_inner')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('L-collatz-1')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示内部拆洞子题'));
+    expect(await screen.findByText('task_inner')).toBeVisible();
+    expect(screen.getByText('内部子题')).toBeVisible();
+    expect(screen.queryByText('L-collatz-1')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: '集群总览' }));
+    await waitFor(() => expect(calls.filter(({ path }) => path === '/api/cluster/live?public=1&omit=leaderboards')).toHaveLength(2));
+  });
+
+  it.each(['', '&topic=other'])('keeps filtered empty summaries without retrying an anonymous directory query %s', async (scope) => {
+    const { calls } = mockHost(anonymousHost({ body: sampleSnapshot() }, {
+      ['/api/cluster/live?public=1&omit=leaderboards' + scope]: {
+        body: { ...sampleSnapshot(), tasks_summary: [], tasks_summary_filtered: true },
+      },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks' + scope);
+    expect(await screen.findByText('暂无任务')).toBeVisible();
+    expect(calls.some(({ path }) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
   it('filters snapshot tasks, shows progress & solvability, navigates on click, and protects public privacy', async () => {
     const snap = sampleSnapshot();
     snap.tasks_summary = [
@@ -775,7 +861,9 @@ describe('monitor tasks tab', () => {
       } as never,
     ];
 
-    mockHost(anonymousHost({ body: snap }));
+    mockHost(anonymousHost({ body: snap }, {
+      '/api/cluster/live?public=1&omit=leaderboards&include_archived=true': { body: snap },
+    }));
     const { container } = renderMonitorIsolated('/monitor?tab=tasks');
 
     expect(await screen.findByText('L-alpha')).toBeInTheDocument();
@@ -798,7 +886,7 @@ describe('monitor tasks tab', () => {
     expect(screen.getByText('L-failed')).toBeInTheDocument();
 
     fireEvent.click(within(filterGroup).getByRole('button', { name: /已归档/ }));
-    expect(screen.getByText('L-old')).toBeInTheDocument();
+    expect(await screen.findByText('L-old')).toBeInTheDocument();
 
     // Reset to all and search
     fireEvent.click(within(filterGroup).getByRole('button', { name: /全部/ }));
@@ -1919,6 +2007,8 @@ describe('monitor leaderboard tab', () => {
                   member: 'ada',
                   online: true,
                   total_score: 15.36,
+                  solve_score: 12.5,
+                  compute_score: 2.86,
                   share_pct: 98.3,
                   verified_leaves: 2,
                   accepted_decompositions: 1,
@@ -1933,6 +2023,8 @@ describe('monitor leaderboard tab', () => {
                   member: 'qiudaozhe',
                   online: false,
                   total_score: 0.27,
+                  solve_score: 0.1,
+                  compute_score: 0.17,
                   share_pct: 1.7,
                   verified_leaves: 1,
                   accepted_decompositions: 0,
@@ -1994,6 +2086,13 @@ describe('monitor leaderboard tab', () => {
     // Fractional dynamic scores (0.27, 15.36) are rendered accurately instead of rounding to 0
     expect(within(card).getByText('15.36')).toBeInTheDocument();
     expect(within(card).getByText('0.27')).toBeInTheDocument();
+    expect(within(card).queryByText('协助交接')).toBeNull();
+    expect(within(card).queryByText('活跃分钟')).toBeNull();
+    expect(within(card).queryByText('自报 Token')).toBeNull();
+    expect(within(card).getByRole('cell', { name: '12.5' })).not.toHaveClass('hide-mobile');
+    expect(within(card).getByRole('cell', { name: '2.86' })).not.toHaveClass('hide-mobile');
+    fireEvent.click(within(card).getByRole('button', { name: '算力分' }));
+    expect(memberRows(card).map((row) => row.member)).toEqual(['qiudaozhe', 'ada']);
     expect(within(card).queryByText('grace')).toBeNull();
     expect(within(card).getByText('Dynamic Pool & Incentive Engine (3h Price-Locked)')).toBeInTheDocument();
     // Historical board is NOT fetched until the user switches tabs
@@ -2012,6 +2111,15 @@ describe('monitor leaderboard tab', () => {
     expect(calls.some((call) => call.path === '/api/leaderboard?scope=historical')).toBe(true);
     expect(within(card).getByText('420')).toBeInTheDocument();
     expect(within(card).getByText('legacy impact formula')).toBeInTheDocument();
+    expect(within(card).queryByText('求解分')).toBeNull();
+    expect(within(card).queryByText('算力分')).toBeNull();
+    expect(within(card).getByText('协助交接')).toBeInTheDocument();
+    expect(within(card).getByText('活跃分钟')).toBeInTheDocument();
+    expect(within(card).getByText('自报 Token')).toBeInTheDocument();
+    expect(within(card).getByText('512')).toBeInTheDocument();
+    fireEvent.click(seasonBtn);
+    expect(within(card).getByText('求解分')).toBeInTheDocument();
+    expect(within(card).queryByText('活跃分钟')).toBeNull();
   });
 
   it('keeps the board scope switcher available when scope=historical fails so users can return to S1', async () => {
@@ -2078,6 +2186,7 @@ describe('monitor leaderboard tab', () => {
                 {
                   member: 'ada',
                   total_score: 0.42,
+                  solve_score: 0,
                   share_pct: 100,
                   verified_leaves: 1,
                   accepted_decompositions: 0,
@@ -2099,6 +2208,12 @@ describe('monitor leaderboard tab', () => {
     expect(await screen.findByText('ada')).toBeInTheDocument();
     const card = leaderboardCard();
     expect(within(card).getByText('0.42')).toBeInTheDocument();
+    expect(within(card).getByText(/展示本赛季的求解分和算力分/)).toBeInTheDocument();
+    expect(within(card).getByText('求解分')).toBeInTheDocument();
+    expect(within(card).getByText('算力分')).toBeInTheDocument();
+    const row = within(card).getByRole('row', { name: /ada/ });
+    expect(within(row).getAllByRole('cell').slice(-2).map((cell) => cell.textContent)).toEqual(['0', '未上报']);
+    expect(within(card).queryByText('协助交接')).toBeNull();
     expect(within(card).queryByRole('group', { name: '排行榜口径' })).toBeNull();
     expect(calls.some((call) => call.path.includes('scope=historical'))).toBe(false);
   });

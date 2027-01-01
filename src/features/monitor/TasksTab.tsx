@@ -5,11 +5,13 @@
  */
 
 import { memo, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { reads } from '@/api/endpoints';
 import type { LiveSnapshot } from '@/api/live';
 import type { TaskListItem } from '@/api/types';
+import { TaskScopeBar } from '@/components/TaskScopeBar';
+import { isInternalTask, matchesTaskScope, readTaskScope, scoped, setTaskScope } from '@/core/taskCatalogue';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
 import { formatInteger, formatSolvabilityTag, NOT_REPORTED } from '@/core/format';
 import { useSessionAccess } from '@/core/session';
@@ -40,13 +42,18 @@ export const TasksTab = memo(function TasksTab({
   active,
   snapshot,
   snapshotLoading,
+  snapshotError,
 }: {
   active: boolean;
   snapshot: LiveSnapshot | null;
   snapshotLoading: boolean;
+  snapshotError?: Error | null;
 }) {
   const { client, connected, authEpoch, bootstrapReady } = useSessionAccess();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const scope = useMemo(() => readTaskScope(params), [params]);
+  const statusFilter = STATUS_FILTERS.find(({ id }) => id === params.get('status'))?.id ?? 'ALL';
 
   const snapshotTasks = useMemo(() => {
     if (!Array.isArray(snapshot?.tasks_summary)) return null;
@@ -54,21 +61,23 @@ export const TasksTab = memo(function TasksTab({
   }, [snapshot?.tasks_summary]);
 
   const hasSnapshotTasks =
-    snapshotTasks !== null && (snapshotTasks.length > 0 || snapshot?.outcomes?.tasks_total === 0);
+    snapshotTasks !== null && (snapshotTasks.length > 0 || snapshot?.tasks_summary_filtered === true
+      || snapshot?.outcomes?.tasks_total === 0);
 
-  const shouldFallback = !snapshotLoading && !hasSnapshotTasks;
+  const blocked = snapshotError instanceof ApiError && (snapshotError.unauthorized || snapshotError.status === 429);
+  const shouldFallback = !snapshotLoading && !hasSnapshotTasks && !blocked;
 
   const fallbackQuery = useMonitorQuery<TaskListItem[]>({
-    key: `monitor-tasks-fallback:${authEpoch}:${connected ? 'auth' : 'anon'}`,
+    key: `monitor-tasks-fallback:${authEpoch}:${connected ? 'auth' : 'anon'}:${JSON.stringify(scope)}`,
     enabled: bootstrapReady && active && shouldFallback,
-    fetcher: (signal) => reads.tasks(client, signal),
+    fetcher: (signal) => reads.tasks(client, signal, scope),
   });
 
   const allTasks = useMemo<MonitorTaskRow[]>(() => {
-    if (hasSnapshotTasks && snapshotTasks) return snapshotTasks;
-    if (shouldFallback && fallbackQuery.data) return fallbackQuery.data.map(normalizeApiTask);
-    return [];
-  }, [hasSnapshotTasks, snapshotTasks, shouldFallback, fallbackQuery.data]);
+    const rows = hasSnapshotTasks && snapshotTasks ? snapshotTasks
+      : shouldFallback ? fallbackQuery.data?.map(normalizeApiTask) : undefined;
+    return rows?.filter((task) => matchesTaskScope(task, scope)) ?? [];
+  }, [hasSnapshotTasks, snapshotTasks, shouldFallback, fallbackQuery.data, scope]);
 
   const columns = useMemo<Array<DataColumn<MonitorTaskRow>>>(() => {
     const base: Array<DataColumn<MonitorTaskRow>> = [
@@ -99,6 +108,7 @@ export const TasksTab = memo(function TasksTab({
           return (
             <div className="badge-group">
               <Badge tone={info.tone}>{info.label}</Badge>
+              {isInternalTask(row) ? <Badge tone="muted">内部子题</Badge> : null}
               {paused ? <Badge tone="muted">已停派</Badge> : null}
             </div>
           );
@@ -181,7 +191,10 @@ export const TasksTab = memo(function TasksTab({
           </div>
         )}
 
-        {fallbackUnauthorized ? (
+        <TaskScopeBar monitor />
+        {blocked && !hasSnapshotTasks ? (
+          <div className="empty-state" role="alert">{errorMessage(snapshotError)}</div>
+        ) : fallbackUnauthorized ? (
           <MonitorAccess resource="任务目录" query={fallbackQuery} />
         ) : fallbackError && !fallbackQuery.data ? (
           <div className="empty-state" role="alert">
@@ -196,8 +209,22 @@ export const TasksTab = memo(function TasksTab({
             rows={allTasks}
             columns={columns}
             connected={connected}
-            knownEmpty={total === 0}
+            knownEmpty={total === 0 || snapshot?.tasks_summary_filtered === true || scoped(scope)}
             loading={loading}
+            status={statusFilter}
+            hasScope={scoped(scope)}
+            scopeKey={JSON.stringify(scope)}
+            onStatusChange={(nextStatus) => {
+              const next = new URLSearchParams(params);
+              if (nextStatus === 'ALL') next.delete('status');
+              else next.set('status', nextStatus);
+              setParams(next, { replace: true });
+            }}
+            onClearScope={() => {
+              const next = setTaskScope(params, {});
+              next.delete('status');
+              setParams(next, { replace: true });
+            }}
             onOpen={(row) => navigate(`/workbench/${encodeURIComponent(row.task_id)}`)}
           />
         )}
@@ -208,15 +235,31 @@ export const TasksTab = memo(function TasksTab({
 
 const SEARCH_LABEL = '搜索任务 ID、模块名或可解性标签…';
 
-function TaskResults({ rows, columns, connected, knownEmpty, loading, onOpen }: {
+function TaskResults({
+  rows,
+  columns,
+  connected,
+  knownEmpty,
+  loading,
+  status,
+  hasScope,
+  scopeKey,
+  onStatusChange,
+  onClearScope,
+  onOpen,
+}: {
   rows: MonitorTaskRow[];
   columns: DataColumn<MonitorTaskRow>[];
   connected: boolean;
   knownEmpty: boolean;
   loading: boolean;
+  status: StatusFilter;
+  hasScope: boolean;
+  scopeKey: string;
+  onStatusChange: (status: StatusFilter) => void;
+  onClearScope: () => void;
   onOpen: (row: MonitorTaskRow) => void;
 }) {
-  const [status, setStatus] = useState<StatusFilter>('ALL');
   const [search, setSearch] = useState('');
   const needle = search.trim().toLowerCase();
   const searching = Boolean(needle);
@@ -239,9 +282,9 @@ function TaskResults({ rows, columns, connected, knownEmpty, loading, onOpen }: 
       <div className="monitor-task-controls">
         <input className="input" type="search" value={search} aria-label={SEARCH_LABEL} placeholder={SEARCH_LABEL}
           onChange={(event) => setSearch(event.target.value)} />
-        {(search || status !== 'ALL') && (
+        {(search || status !== 'ALL' || hasScope) && (
           <button type="button" className="button button-small button-quiet"
-            onClick={() => { setSearch(''); setStatus('ALL'); }}>清除筛选</button>
+            onClick={() => { setSearch(''); onClearScope(); }}>清除筛选</button>
         )}
         <div className="filter-pills" role="group" aria-label="按状态筛选任务">
           {STATUS_FILTERS.map((filter) => {
@@ -255,7 +298,7 @@ function TaskResults({ rows, columns, connected, knownEmpty, loading, onOpen }: 
                 data-empty={empty ? 'true' : undefined}
                 title={empty ? `本次结果没有「${filter.label}」任务` : undefined}
                 aria-pressed={status === filter.id}
-                onClick={() => setStatus(filter.id)}
+                onClick={() => onStatusChange(filter.id)}
               >
                 <span>{filter.label}</span>
                 {!loading && <span className="filter-pill-count">{formatInteger(count)}</span>}
@@ -266,7 +309,7 @@ function TaskResults({ rows, columns, connected, knownEmpty, loading, onOpen }: 
       </div>
       <DataTable
         rows={filtered}
-        filterKey={`${status}:${needle}`}
+        filterKey={`${status}:${scopeKey}:${needle}`}
         columns={columns}
         rowKey={(row) => row.task_id}
         label="任务进度列表"

@@ -17,6 +17,10 @@ const pat: MemberPatRecord = {
   expires_at: null, revoked_at: null,
 };
 
+function legacyRef(id: string) {
+  return `…${id.slice(-6)}`;
+}
+
 function slots(desired = 2): AgentsReport {
   return {
     desired_count: desired, max_instances: 4, active_leases: 1, lease_limit: 3, online_count: 2,
@@ -65,18 +69,19 @@ describe('Agent controls', () => {
           return path === 'lost reply' ? { status: 503, body: {} } : { body: report };
         },
       });
+      const agentLabel = legacyRef(target.agent_id);
       if (path === 'offline') {
         const filter = await screen.findByRole('checkbox', { name: /显示仍有授权的离线/ });
-        expect(screen.queryByText(target.agent_id)).toBeNull();
+        expect(screen.queryByText(agentLabel)).toBeNull();
         fireEvent.click(filter);
       }
-      const row = (await screen.findByText(target.agent_id)).closest('tr')!;
+      const row = (await screen.findByText(agentLabel)).closest('tr')!;
       expect(screen.queryByRole('spinbutton', { name: '并行 Prover 数量' })).toBeNull();
       const submit = () => fireEvent.click(within(row).getByRole('button', { name: '撤销授权' }));
       submit();
       const dialog = await screen.findByRole('dialog');
-      expect(dialog).toHaveTextContent(target.agent_id);
-      if (target.node_id) expect(dialog).toHaveTextContent(target.node_id);
+      expect(dialog).toHaveTextContent(agentLabel);
+      if (target.node_id) expect(dialog).toHaveTextContent(legacyRef(target.node_id));
       expect(dialog).not.toHaveTextContent(String(expected.access_id));
       fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
       expect(calls.filter((item) => item.method === 'POST' && item.path.startsWith('/api/me/agents'))).toHaveLength(0);
@@ -84,8 +89,10 @@ describe('Agent controls', () => {
       const confirm = await screen.findByRole('button', { name: '确认撤销' });
       fireEvent.click(confirm);
       fireEvent.click(confirm);
-      await waitFor(() => expect(screen.queryByText(target.agent_id)).toBeNull());
-      expect(screen.getAllByRole('button', { name: '撤销授权' })).toHaveLength(1);
+      await waitFor(() => {
+        expect(screen.queryByText(agentLabel)).toBeNull();
+        expect(screen.getAllByRole('button', { name: '撤销授权' })).toHaveLength(1);
+      });
       expect(calls.filter((item) => item.method === 'POST' && item.path.startsWith('/api/me/agents'))).toEqual([
         { method: 'POST', path: '/api/me/agents/revoke', body: expected },
       ]);
@@ -100,11 +107,10 @@ describe('Agent controls', () => {
   it('rejects a stale authorization without posting to a reconnected slot', async () => {
     const report = slots();
     const calls = openAccount({ '/api/me/agents?activity=1': () => ({ body: report }) });
-    const row = (await screen.findByText('ada:prover-1')).closest('tr')!;
-    expect(within(row).getByRole('button', { name: '复制 Agent ID ada:prover-1' })).toBeInTheDocument();
+    const row = (await screen.findByText(legacyRef('ada:prover-1'))).closest('tr')!;
     fireEvent.click(within(row).getByRole('button', { name: '撤销授权' }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent('task/leaf');
+    expect(dialog).toHaveTextContent(legacyRef('task/leaf'));
     expect(dialog).not.toHaveTextContent('access-1');
     report.agents[0].access_id = 'access-new';
     report.agents[1].access_id = null;
@@ -120,11 +126,11 @@ describe('Agent controls', () => {
     openAccount({
       '/api/me/agents?activity=1': () => denied ? { status: 403, body: {} } : { body: slots() },
     });
-    expect(await screen.findByText('ada:prover-1')).toBeVisible();
+    expect(await screen.findByText(legacyRef('ada:prover-1'))).toBeVisible();
     denied = true;
     fireEvent.click(screen.getByRole('button', { name: '刷新活动' }));
     expect(await screen.findByText(/当前账号角色无权查看租约与 Agent 活动/)).toBeVisible();
-    expect(screen.queryByText('ada:prover-1')).toBeNull();
+    expect(screen.queryByText(legacyRef('ada:prover-1'))).toBeNull();
     expect(screen.getByRole('region', { name: '成员令牌身份' })).toHaveTextContent('ada');
     expect(screen.getByRole('button', { name: '签发个人令牌' })).toBeEnabled();
   });
@@ -206,7 +212,7 @@ describe('Personal credentials', () => {
     expect(screen.queryByText('已连接成员令牌')).toBeNull();
     ready = true;
     fireEvent.click(retry);
-    expect(await screen.findByText('ada:prover-1')).toBeVisible();
+    expect(await screen.findByText(legacyRef('ada:prover-1'))).toBeVisible();
     expect(await screen.findByRole('button', { name: '签发个人令牌' })).toBeEnabled();
   });
 
