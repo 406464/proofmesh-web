@@ -83,6 +83,20 @@ describe('Planner administration', () => {
     }]);
   });
 
+  it('only guards a grant-only draft while the grant field is visible', async () => {
+    mount();
+    fireEvent.click(await screen.findByText(ticket.title));
+    const status = screen.getByLabelText('处理结果');
+    fireEvent.change(status, { target: { value: 'approved' } });
+    fireEvent.change(screen.getByLabelText(/批复每小时上限/), { target: { value: '0' } });
+    expect(hasUnsavedDrafts()).toBe(true);
+    fireEvent.change(status, { target: { value: 'rejected' } });
+    expect(hasUnsavedDrafts()).toBe(false);
+    fireEvent.change(status, { target: { value: 'approved' } });
+    expect(screen.getByLabelText(/批复每小时上限/)).toHaveValue(0);
+    expect(hasUnsavedDrafts()).toBe(true);
+  });
+
   it('blocks invalid grants even on direct submission but accepts an explicit zero', async () => {
     const calls = mount({ [`POST ${resolve}`]: { body: {} } });
     fireEvent.click(await screen.findByText(ticket.title));
@@ -177,6 +191,78 @@ describe('Planner administration', () => {
     expect(calls.find((call) => call.path === audit)?.body).toEqual({
       action: 'revoke', member_id: 'alice', expected_profile_version: 4, review_note: '重复出题', cooldown_hours: 36,
     });
+  });
+
+  it('keeps an open ticket and its draft when paging the Planner queue', async () => {
+    mount({
+      [list]: { body: { ...page, planner_total: 11 } },
+      [list.replace('planner_offset=0', 'planner_offset=10')]: { body: {
+        ...page, planner_total: 11, provisional_planners: [{ ...planner, member_id: 'bob' }],
+      } },
+    });
+    fireEvent.click((await screen.findByText(ticket.title)).closest('summary')!);
+    fireEvent.change(screen.getByLabelText('回复成员'), { target: { value: '待核对' } });
+    fireEvent.change(screen.getByLabelText('处理结果'), { target: { value: 'approved' } });
+    fireEvent.change(screen.getByLabelText(/批复每小时上限/), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await screen.findByRole('article', { name: 'bob' });
+    expect(screen.getByLabelText('回复成员')).toHaveValue('待核对');
+    expect(screen.getByLabelText(/批复每小时上限/)).toHaveValue(0);
+    expect(screen.getByLabelText('回复成员').closest('details')).toHaveAttribute('open');
+    expect(hasUnsavedDrafts()).toBe(true);
+  });
+
+  it('keeps the Planner review draft when paging tickets', async () => {
+    mount({
+      [list]: { body: { ...page, total: 11 } },
+      [list.replace('&offset=0', '&offset=10')]: { body: {
+        ...page, total: 11, tickets: [{ ...ticket, ticket_id: 'second', title: '第二页' }],
+      } },
+    });
+    fireEvent.click(await screen.findByText('驳回并回收权限'));
+    fireEvent.change(screen.getByLabelText(/审核说明/), { target: { value: '核查记录' } });
+    fireEvent.change(screen.getByLabelText(/冷却时长/), { target: { value: '24' } });
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await screen.findByText('第二页');
+    expect(screen.getByLabelText(/审核说明/)).toHaveValue('核查记录');
+    expect(screen.getByLabelText(/冷却时长/)).toHaveValue(24);
+    expect(hasUnsavedDrafts()).toBe(true);
+  });
+
+  it('locks retained editors on a page error and resets them when the version changes', async () => {
+    let retry = false;
+    const calls = mount({
+      [list]: { body: { ...page, total: 11 } },
+      [list.replace('&offset=0', '&offset=10')]: () => retry
+        ? { body: { ...page, total: 11, provisional_planners: [{ ...planner, profile_version: 5 }] } }
+        : { status: 503, body: { error: 'try later' } },
+    });
+    fireEvent.click(await screen.findByText('驳回并回收权限'));
+    fireEvent.change(screen.getByLabelText(/审核说明/), { target: { value: '旧版本' } });
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await screen.findByText(/读取失败，暂停审核/);
+    const note = screen.getByLabelText(/审核说明/);
+    expect(note).toHaveValue('旧版本');
+    expect(note).toBeDisabled();
+    fireEvent.submit(note.closest('form')!);
+    expect(calls.some((call) => call.method === 'POST')).toBe(false);
+    retry = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新列表' }));
+    await waitFor(() => expect(screen.getByLabelText(/审核说明/)).toHaveValue(''));
+    expect(hasUnsavedDrafts()).toBe(false);
+  });
+
+  it('clears the retained ticket and its draft if paging is denied', async () => {
+    mount({
+      [list]: { body: { ...page, planner_total: 11 } },
+      [list.replace('planner_offset=0', 'planner_offset=10')]: { status: 403, body: { error: 'denied' } },
+    });
+    fireEvent.click((await screen.findByText(ticket.title)).closest('summary')!);
+    fireEvent.change(screen.getByLabelText('回复成员'), { target: { value: '草稿' } });
+    expect(hasUnsavedDrafts()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(screen.queryByText(ticket.title)).not.toBeInTheDocument());
+    expect(hasUnsavedDrafts()).toBe(false);
   });
 
   it('uses server filtering and pages tickets independently of the review queue', async () => {

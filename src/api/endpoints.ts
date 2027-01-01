@@ -291,8 +291,10 @@ export const reads = {
   githubSession: (api: Reader) => api.get<GithubSession>(paths.githubSession(), { omitAuth: true }),
   plannerStatus: (api: Reader, signal?: Signal) =>
     api.get<PlannerStatus>(paths.plannerStatus(), { signal, noCache: true }),
-  myFeedback: (api: Reader, signal?: Signal) =>
-    api.get<{ tickets: FeedbackTicket[] }>(paths.myFeedback(), { signal, noCache: true }),
+  myFeedback: (api: Reader, params: { limit: number; offset: number }, signal?: Signal) =>
+    api.get<{ tickets: FeedbackTicket[]; total?: number; limit?: number; offset?: number }>(
+      withQuery(paths.myFeedback(), params), { signal, noCache: true },
+    ),
   myProfile: (api: Reader, signal?: Signal) =>
     api.get<ContributorProfileSettings>(paths.meProfile(), optionalAccountRead(signal)),
   contributorProfile: (api: Reader, memberId: string, signal?: Signal) =>
