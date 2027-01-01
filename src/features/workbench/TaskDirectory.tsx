@@ -11,6 +11,7 @@ import { Badge, Pager } from '@/components/ui';
 import { formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
 import { useSessionAccess } from '@/core/session';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { STATUS_PILLS, type StatusFilter } from './directoryFilters';
 import { useDirectoryRestore, useDirectoryView } from './directoryNavigation';
 import { taskProgress, taskStatusMeta } from './utils';
@@ -116,6 +117,7 @@ export function TaskDirectory({
   const directory = useDirectoryView();
   const { filters, view: { query, anchor }, setFilter } = directory;
   const { status, attention: attentionOnly, leased: leasedOnly, sort: order, pageSize } = filters;
+  const statusTabsRef = useSlidingIndicator<HTMLDivElement>(status);
   const taskScope = useMemo(
     () => ({
       topic: filters.topic,
@@ -393,7 +395,8 @@ export function TaskDirectory({
             </select>
           </label>
           <div className="wb-filter-groups">
-            <div className="wb-pills" role="group" aria-label="按任务状态筛选">
+            <div ref={statusTabsRef} className="wb-pills sliding-tabs" role="group" aria-label="按任务状态筛选">
+              <span className="sliding-indicator" aria-hidden="true" />
               {STATUS_PILLS.map((pill) => {
                 const count = statusCounts?.[pill.id];
                 const active = status === pill.id;

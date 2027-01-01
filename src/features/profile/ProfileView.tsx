@@ -6,6 +6,7 @@ import { GithubAvatar } from '@/components/GithubAvatar';
 import { ArrowIcon } from '@/components/icons';
 import { Badge } from '@/components/ui';
 import { formatBoardScore, formatDateTime, formatInteger, formatPercent } from '@/core/format';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import {
   PROFILE_NO_DATA,
   sliceTrendWindow,
@@ -31,6 +32,7 @@ export function ProfileView({
   onExportHtml,
 }: ProfileViewProps) {
   const [rangeDays, setRangeDays] = useState<7 | 30>(7);
+  const rangeTabsRef = useSlidingIndicator<HTMLDivElement>(rangeDays);
 
   const trend = useMemo(
     () => sliceTrendWindow(profile.daily, rangeDays, profile.updatedAt * 1000),
@@ -132,7 +134,8 @@ export function ProfileView({
         <section className="card profile-trend-card" aria-labelledby="profile-trend-heading">
           <div className="card-head profile-card-head">
             <h2 id="profile-trend-heading">贡献趋势</h2>
-            <div className="profile-range-tabs" role="group" aria-label="贡献趋势时间范围">
+            <div ref={rangeTabsRef} className="profile-range-tabs sliding-tabs" role="group" aria-label="贡献趋势时间范围">
+              <span className="sliding-indicator" aria-hidden="true" />
               <button
                 type="button"
                 className="profile-range-btn"

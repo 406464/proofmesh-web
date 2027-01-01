@@ -1775,6 +1775,40 @@ main:focus {
   color: inherit;
 }
 
+/* Selected filter / status capsules share the spring indicator with tab bars.
+ * The active state is painted by the moving indicator, so the button itself
+ * must stay transparent to avoid an instant highlight jumping ahead of it. */
+.filter-pills .sliding-indicator,
+.admin-member-pills .sliding-indicator,
+.wb-pills .sliding-indicator {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-text) 45%, transparent);
+}
+
+.filter-pills .filter-pill,
+.admin-member-pills .filter-pill,
+.wb-pills .wb-pill,
+.editor-tabs .editor-tab,
+.profile-range-tabs .profile-range-btn {
+  position: relative;
+  z-index: 1;
+}
+
+.filter-pills .filter-pill[aria-pressed='true'],
+.admin-member-pills .filter-pill[aria-pressed='true'],
+.wb-pills .wb-pill[aria-pressed='true'],
+.editor-tabs .editor-tab[aria-selected='true'],
+.profile-range-tabs .profile-range-btn[aria-pressed='true'] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.editor-tabs .sliding-indicator {
+  border-radius: calc(var(--radius-sm) - 2px);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+}
+
 .pager-status {
   color: var(--muted);
   font-size: var(--fs-sm);

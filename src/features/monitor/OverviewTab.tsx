@@ -10,6 +10,7 @@ import { memo, useEffect, useId, useMemo, useState, type ReactNode } from 'react
 import { Link } from 'react-router-dom';
 import { hasVerifierPool } from '@/api/config';
 import { useSessionAccess } from '@/core/session';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import type {
   LiveAlert,
   LiveOutcomes,
@@ -286,6 +287,7 @@ function ProverMembersSection({ members }: { members: LiveProverMember[] }) {
   }, [hasState, filter]);
 
   const activeFilter: ProverStateFilter = hasState ? filter : 'all';
+  const filterTabsRef = useSlidingIndicator<HTMLDivElement>(activeFilter);
   const visibleMembers = useMemo(
     () =>
       activeFilter === 'all'
@@ -385,7 +387,8 @@ function ProverMembersSection({ members }: { members: LiveProverMember[] }) {
           <span className="panel-meta">本次返回 <span>共 {formatInteger(members.length)} 位</span></span>
         </div>
         {hasState ? (
-          <div className="filter-pills" role="group" aria-label="按 Prover 状态筛选">
+          <div ref={filterTabsRef} className="filter-pills sliding-tabs" role="group" aria-label="按 Prover 状态筛选">
+            <span className="sliding-indicator" aria-hidden="true" />
             {(
               [
                 ['all', '全部', members.length],
