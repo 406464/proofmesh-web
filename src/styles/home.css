@@ -72,20 +72,21 @@
 }
 
 .proof-example {
-  --leaf: #d7f6a4;
-  --graph-ink: #f4f5de;
-  --graph-wire: #90ab7a;
+  --leaf: var(--accent);
+  --graph-ink: var(--text);
+  --graph-wire: var(--line-strong);
   position: relative;
   isolation: isolate;
   overflow: hidden;
   min-width: 0;
   padding: 16px 24px 20px;
   color: var(--graph-ink);
+  border: 1px solid var(--line);
   border-radius: calc(var(--radius-lg) + 4px);
   background:
-    radial-gradient(ellipse at 50% 33%, #49643e 0, transparent 74%),
-    linear-gradient(130deg, #233925, #182c20);
-  box-shadow: 0 20px 42px -30px rgba(23, 49, 26, 0.55), inset 0 0 0 1px #d0fdae35;
+    radial-gradient(ellipse at 50% 33%, var(--accent-soft), transparent 74%),
+    var(--surface-raised);
+  box-shadow: var(--shadow);
 }
 
 .proof-example::before {
@@ -93,12 +94,12 @@
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: radial-gradient(#c9ecab3b 0.8px, transparent 1px) center / 15px 15px;
+  background: radial-gradient(var(--line-strong) 0.8px, transparent 1px) center / 15px 15px;
   mask-image: linear-gradient(transparent 3%, black 26%, black 56%, transparent 79%);
 }
 
-:root[data-theme="dark"] .proof-example {
-  background: radial-gradient(ellipse at 50% 32%, #334831 0, transparent 74%), #142218;
+:root[data-theme='dark'] .proof-example {
+  border-color: var(--line-strong);
 }
 
 .proof-example-head {
@@ -115,7 +116,7 @@
 .proof-wires, .proof-run, .proof-crosshair { fill: none; stroke: var(--graph-wire); stroke-width: 1.4; }
 .proof-crosshair { opacity: .55; stroke-width: 1; }
 .proof-run { stroke: var(--leaf); stroke-width: 2; stroke-dasharray: 7 6; }
-.proof-part rect { fill: #263e2c; stroke: var(--graph-wire); transition: fill 220ms; }
+.proof-part rect { fill: var(--well); stroke: var(--graph-wire); transition: fill 220ms; }
 .proof-part circle { fill: var(--leaf); }
 .proof-part text {
   fill: var(--graph-ink);
@@ -123,8 +124,9 @@
   text-anchor: middle;
 }
 .proof-part[data-current="true"] rect { fill: var(--leaf); stroke: var(--leaf); }
-.proof-part[data-current="true"] text { fill: #162819; }
-.proof-steps { gap: 3px; border-bottom: 1px solid #d2f4ba38; }
+.proof-part[data-current="true"] text { fill: var(--on-accent); }
+.proof-part[data-current="true"] circle { fill: var(--accent-text); }
+.proof-steps { gap: 3px; border-bottom: 1px solid var(--line); }
 .proof-steps button {
   flex: 1 1 auto;
   min-height: 42px;
@@ -135,18 +137,18 @@
   background: none;
   font-size: var(--fs-sm);
   font-weight: 550;
-  color: #e1e9d8;
+  color: var(--muted);
   cursor: pointer;
 }
 .proof-steps button span { font-family: var(--font-mono); font-size: .88em; padding-right: 8px; }
-.proof-steps button[aria-pressed="true"] { color: var(--leaf); border-bottom-color: currentColor; }
-.proof-steps button:hover { background: #c9eea212; }
+.proof-steps button[aria-pressed="true"] { color: var(--accent-text); border-bottom-color: currentColor; }
+.proof-steps button:hover { background: var(--accent-soft); }
 .proof-example > p {
   min-height: 3.5em;
   margin: 14px 0 0;
   font-size: var(--fs-sm);
   line-height: 1.75;
-  color: #e3edd9;
+  color: var(--muted);
 }
 
 @media (prefers-reduced-motion: no-preference) {
