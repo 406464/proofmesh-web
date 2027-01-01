@@ -3,10 +3,11 @@ import { ApiError, errorMessage } from '@/api/client';
 import { commands, reads } from '@/api/endpoints';
 import type { FeedbackQuery, FeedbackResolution, FeedbackTicket, PendingPlanner } from '@/api/types';
 import { Badge, Pager, useToast } from '@/components/ui';
-import { feedbackCategories, feedbackStatuses } from '@/core/feedback';
+import { useUnsavedDraftGuard } from '@/core/chunkRecovery';
+import { feedbackCategories, feedbackStatuses, MAX_PLANNER_QUOTA, validPlannerQuota } from '@/core/feedback';
 import { useQuery } from '@/core/hooks';
 import { useSessionAccess } from '@/core/session';
-import { formatTimestamp, MAX_PLANNER_QUOTA } from './utils';
+import { formatTimestamp } from './utils';
 
 const PAGE = 10;
 const FEEDBACK_STATUS_ENTRIES = Object.entries(feedbackStatuses);
@@ -179,9 +180,11 @@ const Ticket = memo(function Ticket({ ticket, locked, write }: ActionProps & { t
   const [grant, setGrant] = useState('');
   const canGrant = status === 'approved' && ticket.category === 'quota_increase';
   const pending = ticket.status === 'pending';
+  const invalidGrant = canGrant && grant !== '' && !validPlannerQuota(grant);
+  useUnsavedDraftGuard(pending && Boolean(reply || grant));
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!pending || !reply.trim()) return;
+    if (!pending || invalidGrant || !reply.trim()) return;
     void write(() => commands.resolveFeedback(client, ticket.ticket_id, {
       status, admin_reply: reply.trim(),
       ...(canGrant && grant !== '' ? {
@@ -222,7 +225,8 @@ const Ticket = memo(function Ticket({ ticket, locked, write }: ActionProps & { t
                 disabled={locked} onChange={(e) => setGrant(e.target.value)} />
             </label>
           )}
-          <button className="button button-primary button-small" disabled={locked || !reply.trim()}>
+          {invalidGrant && <p role="alert">批复每小时上限请输入 0 到 {MAX_PLANNER_QUOTA} 之间的整数。</p>}
+          <button className="button button-primary button-small" disabled={locked || invalidGrant || !reply.trim()}>
             {canGrant && grant !== '' ? '通过并更新配额' : '提交处理结果'}
           </button>
         </form>
@@ -235,6 +239,7 @@ const Planner = memo(function Planner({ planner, locked, write }: ActionProps & 
   const { client } = useSessionAccess();
   const [hours, setHours] = useState('');
   const [note, setNote] = useState('');
+  useUnsavedDraftGuard(Boolean(note || hours));
   const audit = (action: 'approve' | 'revoke') => {
     void write(() => commands.auditPlanner(client, {
       member_id: planner.member_id, action, expected_profile_version: planner.profile_version,
