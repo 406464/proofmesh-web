@@ -353,7 +353,7 @@ export function AccessTab() {
                 aria-pressed={effectiveMember === item.memberId}
                 onClick={() => setSelectedMember((curr) => (curr === item.memberId ? null : item.memberId))}
               >
-                <span className="wb-mono">{item.memberId}</span>
+                <span className="mono-text">{item.memberId}</span>
                 <span className="filter-pill-count">
                   {item.active}/{item.total}
                 </span>

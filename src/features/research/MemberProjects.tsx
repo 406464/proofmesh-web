@@ -152,7 +152,7 @@ function ProjectListDirectory() {
 
   return (
     <div className="section">
-      <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-head">
         <div className="stack" data-gap="xs">
           <h1>研究项目</h1>
           <p className="hint">
@@ -164,7 +164,7 @@ function ProjectListDirectory() {
           </p>
         </div>
         {canCreate ? (
-          <div className="cluster">
+          <div className="page-head-actions">
             <button type="button" className="button button-small button-primary" onClick={() => setCreateOpen(true)}>
               新建项目
             </button>
@@ -330,9 +330,9 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
 
   return (
     <div className="section">
-      <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-head">
         <h1>{parityLab ? PARITY_LAB_NAV_LABEL : '研究项目'}</h1>
-        <div className="cluster">
+        <div className="page-head-actions">
           <Link className="button button-small" to="/workbench">工作台</Link>
           <Link className="button button-small" to="/projects">全部项目</Link>
         </div>
@@ -428,7 +428,7 @@ function ProjectResourceDetail({
   }, [parityLab, project]);
   return (
     <div className="section">
-      <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-head">
         <div className="stack" data-gap="xs">
           <h1>{parityLab ? PARITY_LAB_NAV_LABEL : '研究项目'}</h1>
           {project ? (
@@ -438,7 +438,7 @@ function ProjectResourceDetail({
             </p>
           ) : null}
         </div>
-        <div className="cluster">
+        <div className="page-head-actions">
           <Link className="button button-small" to="/projects">全部项目</Link>
           <Link className="button button-small" state={state} to={`/projects/${encodeURIComponent(projectId)}`}>
             {parityLab ? `返回 ${PARITY_LAB_NAV_LABEL}` : '返回项目'}
@@ -474,7 +474,7 @@ export function MemberProjects() {
   if (!session.bootstrapReady) {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         <p role="status">正在读取项目目录…</p>
       </div>
     );
@@ -482,7 +482,7 @@ export function MemberProjects() {
   if (projectApi(session.bootstrap) === 'disabled') {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         <p role="status">当前站点未启用研究项目。</p>
       </div>
     );
@@ -490,7 +490,7 @@ export function MemberProjects() {
   if (session.connected && !session.rolesReady) {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         {session.healthError ? <HealthRecoveryCard /> : <p role="status">正在校验身份…</p>}
       </div>
     );
@@ -498,7 +498,7 @@ export function MemberProjects() {
   if (verifierOnly) {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         <MemberAuthGate verifierOnly surfaceLabel="研究项目" />
       </div>
     );

@@ -7,6 +7,11 @@
   gap: 20px;
 }
 
+/* Match the compact gate card used by account / admin / workbench. */
+.profile-page > .empty-state {
+  max-width: 560px;
+}
+
 .profile-head-actions,
 .profile-editor-head-actions {
   display: flex;
