@@ -670,6 +670,8 @@ export interface TaskDetail extends TaskListItem {
 export interface CreditMember {
   member: string;
   online?: boolean;
+  /** True only when the member has opted into a public contributor profile (#347). */
+  profile_public?: boolean;
   solve_score?: number;
   compute_score?: number;
   total_score: number;
@@ -920,6 +922,62 @@ export interface HistoricalMemberResponse {
   scoring_source?: string;
   historical_members_total?: number;
   member_summary: HistoricalMemberSummary | null;
+}
+
+/** Public-safe contribution achievement item for contributor profiles (#347 / #348). */
+export interface ContributorProfileAchievement {
+  task_id: string;
+  node_id: string;
+  task_title?: string | null;
+  source?: PointSource | string | null;
+  score?: number | null;
+  completed_at?: UnixSeconds | null;
+}
+
+/** Editable member profile settings (`GET/PUT /api/me/profile`). */
+export interface ContributorProfileSettings {
+  member_id: string;
+  display_name?: string | null;
+  bio?: string | null;
+  public: boolean;
+  show_rank?: boolean;
+  show_trend?: boolean;
+  featured_nodes?: Array<{ task_id: string; node_id: string }>;
+  updated_at?: UnixSeconds | null;
+}
+
+export interface ContributorProfileUpdateBody {
+  display_name?: string | null;
+  bio?: string | null;
+  public: boolean;
+  show_rank?: boolean;
+  show_trend?: boolean;
+  featured_nodes?: Array<{ task_id: string; node_id: string }>;
+}
+
+/** Visitor-scoped contributor profile response (`GET /api/profiles/{member_id}`).
+ *  Server filters all fields by caller permission and never returns tokens,
+ *  devices, private tasks, or unauthorized rankings. */
+export interface PublicContributorProfile {
+  member_id: string;
+  github_login?: string | null;
+  display_name?: string | null;
+  bio?: string | null;
+  public: boolean;
+  roles?: string[];
+  online?: boolean;
+  updated_at?: UnixSeconds | null;
+  metrics?: {
+    total_score?: number | null;
+    completed_proofs?: number | null;
+    active_days?: number | null;
+    rank?: number | null;
+    share_pct?: number | null;
+    board_label?: string | null;
+  } | null;
+  daily?: Array<{ day: string; score: number }>;
+  featured?: ContributorProfileAchievement[];
+  recent_achievements?: ContributorProfileAchievement[];
 }
 
 /** `GET /api/leaderboard` */
