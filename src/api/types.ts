@@ -144,6 +144,8 @@ export interface BootstrapResponse {
   task_tree_pages?: boolean;
   /** Server-paged `/api/tasks?view=catalog` directory reads on `/workbench`. */
   task_catalog_pages?: boolean;
+  /** Server applies topic, internal and archived filters before counting and paging. */
+  task_catalog_scope?: boolean;
   /** True when `/api/cluster/live?omit=tasks_summary` embeds exact `outcomes.task_status_counts`. */
   live_task_status_counts?: boolean;
   /** Compact `/api/tasks/{id}/tree?view=editor` node selector index without Lean statements. */
@@ -158,7 +160,7 @@ export interface BootstrapResponse {
   model_catalog?: ModelCatalog | null;
 }
 
-export interface TaskCatalogQuery {
+export interface TaskCatalogQuery extends TaskScope {
   page?: number;
   limit?: number;
   q?: string;
@@ -448,8 +450,21 @@ export interface Solvability {
   failure_history?: FailureHistory | null;
 }
 
+export interface TaskScope {
+  topic?: string;
+  include_internal?: boolean;
+  include_archived?: boolean;
+}
+
+export interface TaskCatalogueFields {
+  topic?: string;
+  is_internal?: boolean;
+  parent_task_id?: string | null;
+  catalogue_archived?: boolean;
+}
+
 /** `GET /api/tasks` row (also the shape of live `tasks_summary`, computed from nodes). */
-export interface TaskListItem {
+export interface TaskListItem extends TaskCatalogueFields {
   task_id: string;
   module_name: string;
   owner_planner: string | null;

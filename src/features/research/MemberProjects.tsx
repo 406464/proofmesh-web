@@ -10,6 +10,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
+import { isProofMirror } from '@/core/taskCatalogue';
 import { projectApi } from '@/api/config';
 import { paths } from '@/api/endpoints';
 import { HealthRecoveryCard } from '@/components/HealthRecoveryCard';
@@ -143,7 +144,10 @@ function ProjectListDirectory() {
   });
   const next = query.data?.next_after;
   const canCreate = canCreateProject(session);
-  const parityLabInPage = query.data?.items.some((project) => project.project_id === PARITY_LAB_PROJECT_ID) ?? false;
+  const [showMirrors, setShowMirrors] = useState(false);
+  const hasMirrors = query.data?.items.some((project) => isProofMirror(project.project_id));
+  const experiments = query.data?.items.filter((project) => showMirrors || !isProofMirror(project.project_id)) ?? [];
+  const parityLabInPage = experiments.some((project) => project.project_id === PARITY_LAB_PROJECT_ID);
   const showParityLabEntry = !after && Boolean(query.data) && !parityLabInPage;
 
   return (
@@ -151,6 +155,10 @@ function ProjectListDirectory() {
       <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <div className="stack" data-gap="xs">
           <h1>研究项目</h1>
+          <p className="hint">
+            这里展示实验研究台的项目、工单与交付。Lean 形式化证明请前往
+            <Link to="/workbench">证明工作台按专题选题</Link>。
+          </p>
           <p className="hint">
             公开项目对匿名访客与未绑定 GitHub 账号开放只读浏览；私有项目仅其成员可见。写操作仅限项目内具名成员。
           </p>
@@ -171,9 +179,15 @@ function ProjectListDirectory() {
         <p role="status">正在读取项目目录…</p>
       ) : (
         <>
-          {query.data.items.length === 0 && (
+          {hasMirrors && (
+            <label className="cluster">
+              <input type="checkbox" checked={showMirrors} onChange={(event) => setShowMirrors(event.target.checked)} />
+              显示旧专题项目，查阅历史工单和在途交付
+            </label>
+          )}
+          {experiments.length === 0 && (
             <section className="card">
-              <h2>{after ? '本页无项目' : '当前没有可见的研究项目'}</h2>
+              <h2>{after || next || hasMirrors ? '本页无可见实验项目' : '当前没有可见的研究项目'}</h2>
               <p className="hint">
                 {session.connected
                   ? '公开项目与你所属的私有项目会在此列出。'
@@ -197,7 +211,7 @@ function ProjectListDirectory() {
                 </p>
               </article>
             ) : null}
-            {query.data.items.map((project) => (
+            {experiments.map((project) => (
               <article className="card member-project-card" key={project.project_id}>
                 <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <h2>

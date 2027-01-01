@@ -533,6 +533,22 @@ describe('monitor data freshness', () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it('clears revoked live tasks and does not fetch a member directory after a 403 refresh', async () => {
+    let denied = false;
+    const { calls } = mockHost(anonymousHost({ body: sampleSnapshot() }, {
+      '/api/cluster/live?public=1&omit=leaderboards&topic=erdos': () => denied
+        ? { status: 403, body: { error: 'unavailable' } }
+        : { body: { ...sampleSnapshot(), tasks_summary: [{ task_id: 'L-erdos-revoked', status: 'ACTIVE' }] } },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks&topic=erdos');
+    expect(await screen.findByText('L-erdos-revoked')).toBeVisible();
+    denied = true;
+    await poll();
+    expect(screen.queryByText('L-erdos-revoked')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('unavailable');
+    expect(calls.some(({ path }) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
   async function poll() {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
@@ -754,6 +770,53 @@ describe('monitor data freshness', () => {
 });
 
 describe('monitor tasks tab', () => {
+  it.each([401, 403, 429])('does not request the member directory on scoped live HTTP %i', async (status) => {
+    const { calls } = mockHost(anonymousHost({ body: sampleSnapshot() }, {
+      '/api/cluster/live?public=1&omit=leaderboards&topic=erdos': { status, body: { error: 'unavailable' } },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks&topic=erdos');
+    expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
+    expect(calls.some(({ path }) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
+  it('scopes live rows and directory fallback alike, leaving the overview unfiltered', async () => {
+    const rows = [
+      { task_id: 'L-erdos-p1', status: 'ACTIVE' },
+      { task_id: 'L-collatz-1', status: 'ACTIVE' },
+      { task_id: 'task_inner', status: 'ACTIVE', topic: 'erdos', is_internal: true },
+    ];
+    const snapshot = { ...sampleSnapshot(), tasks_summary: rows };
+    const scoped = '/api/cluster/live?public=1&omit=leaderboards&topic=erdos';
+    const { calls } = mockHost(anonymousHost({ body: snapshot }, {
+      [scoped]: { body: snapshot },
+      [scoped + '&include_internal=true']: { body: { ...sampleSnapshot(), tasks_summary: undefined } },
+      '/api/tasks?topic=erdos&include_internal=true': { body: rows },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks');
+    expect(await screen.findByText('L-collatz-1')).toBeVisible();
+    expect(screen.queryByText('task_inner')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('L-collatz-1')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示内部拆洞子题'));
+    expect(await screen.findByText('task_inner')).toBeVisible();
+    expect(screen.getByText('内部子题')).toBeVisible();
+    expect(screen.queryByText('L-collatz-1')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: '集群总览' }));
+    await waitFor(() => expect(calls.filter(({ path }) => path === '/api/cluster/live?public=1&omit=leaderboards')).toHaveLength(2));
+  });
+
+  it.each(['', '&topic=other'])('keeps filtered empty summaries without retrying an anonymous directory query %s', async (scope) => {
+    const { calls } = mockHost(anonymousHost({ body: sampleSnapshot() }, {
+      ['/api/cluster/live?public=1&omit=leaderboards' + scope]: {
+        body: { ...sampleSnapshot(), tasks_summary: [], tasks_summary_filtered: true },
+      },
+    }));
+    renderMonitorIsolated('/monitor?tab=tasks' + scope);
+    expect(await screen.findByText('暂无任务')).toBeVisible();
+    expect(calls.some(({ path }) => path.startsWith('/api/tasks'))).toBe(false);
+  });
+
   it('filters snapshot tasks, shows progress & solvability, navigates on click, and protects public privacy', async () => {
     const snap = sampleSnapshot();
     snap.tasks_summary = [
@@ -796,7 +859,9 @@ describe('monitor tasks tab', () => {
       } as never,
     ];
 
-    mockHost(anonymousHost({ body: snap }));
+    mockHost(anonymousHost({ body: snap }, {
+      '/api/cluster/live?public=1&omit=leaderboards&include_archived=true': { body: snap },
+    }));
     const { container } = renderMonitorIsolated('/monitor?tab=tasks');
 
     expect(await screen.findByText('L-alpha')).toBeInTheDocument();
@@ -819,7 +884,7 @@ describe('monitor tasks tab', () => {
     expect(screen.getByText('L-failed')).toBeInTheDocument();
 
     fireEvent.click(within(filterGroup).getByRole('button', { name: /已归档/ }));
-    expect(screen.getByText('L-old')).toBeInTheDocument();
+    expect(await screen.findByText('L-old')).toBeInTheDocument();
 
     // Reset to all and search
     fireEvent.click(within(filterGroup).getByRole('button', { name: /全部/ }));

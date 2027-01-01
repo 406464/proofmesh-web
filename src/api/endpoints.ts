@@ -6,7 +6,7 @@
  * (`rust/crates/pm-router` v4.2+); payload shapes live in ./types and ./live.
  */
 
-import type { RequestOptions } from './client';
+import { ApiError, type RequestOptions } from './client';
 import { apiBase } from './config';
 import type { LiveSnapshot } from './live';
 import type { TreeOverview, TreePage, TreePath, TreeScope } from './taskTree';
@@ -86,6 +86,7 @@ import type {
   NodeDetail,
   TaskDetail,
   TaskListItem,
+  TaskScope,
   TaskSwitcherChoice,
   TaskNotesResponse,
   TaskPolicyBody,
@@ -123,11 +124,12 @@ export const paths = {
   health: () => '/api/health',
 
   /* public & observability */
-  clusterLive: (publicView = false, view: LiveView = 'full') =>
+  clusterLive: (publicView = false, view: LiveView = 'full', scope?: TaskScope) =>
     withQuery('/api/cluster/live', {
       public: publicView ? 1 : undefined,
       view: view === 'online' ? 'online' : undefined,
       omit: view === 'full' || view === 'online' ? undefined : omittedSections[view],
+      ...scope,
     }),
   siteNotices: () => '/api/site-notices',
   agentNotices: () => '/api/notices',
@@ -171,10 +173,13 @@ export const paths = {
   meTokenRevoke: (tokenId: string) => `/api/me/tokens/${enc(tokenId)}/revoke`,
 
   /* tasks & workbench */
-  tasks: () => '/api/tasks',
+  tasks: (scope?: TaskScope) => withQuery('/api/tasks', { ...scope }),
   taskCatalog: (params: TaskCatalogQuery = {}) =>
     withQuery('/api/tasks', {
       view: 'catalog',
+      topic: params.topic,
+      include_internal: params.include_internal,
+      include_archived: params.include_archived,
       page: params.page,
       limit: params.limit,
       q: params.q?.trim() || undefined,
@@ -296,8 +301,8 @@ export const reads = {
     api.get<AdminFeedbackPage>(paths.adminFeedback(params), { signal, noCache: true }),
 
   /* public & observability */
-  clusterLive: (api: Reader, publicView: boolean, signal?: Signal, view: LiveView = 'full') =>
-    api.get<LiveSnapshot>(paths.clusterLive(publicView, view), { signal }),
+  clusterLive: (api: Reader, publicView: boolean, signal?: Signal, view: LiveView = 'full', scope?: TaskScope) =>
+    api.get<LiveSnapshot>(paths.clusterLive(publicView, view, scope), { signal }),
   siteNotices: (api: Reader, signal?: Signal) => api.get<SiteNoticesResponse>(paths.siteNotices(), { signal }),
   agentNotices: (api: Reader, signal?: Signal) => api.get<AgentNoticesResponse>(paths.agentNotices(), { signal }),
   leaderboard: (api: Reader, signal?: Signal) => api.get<Leaderboard>(paths.leaderboard(), { signal }),
@@ -348,7 +353,17 @@ export const reads = {
     api.get<unknown>(paths.pendingDeliveries(id, after), options),
 
   /* tasks & workbench */
-  tasks: (api: Reader, signal?: Signal) => api.get<TaskListItem[]>(paths.tasks(), { signal }),
+  tasks: async (api: Reader, signal?: Signal, scope?: TaskScope) => {
+    const path = paths.tasks(scope);
+    try {
+      return await api.get<TaskListItem[]>(path, { signal });
+    } catch (error) {
+      // Older Hosts reject new catalogue flags. Never retry authorization or rate-limit errors.
+      if (path === paths.tasks() || !(error instanceof ApiError) || error.status !== 400 ||
+          !/\binvalid task catalog(?:ue)? query\b/i.test(error.message)) throw error;
+      return api.get<TaskListItem[]>(paths.tasks(), { signal });
+    }
+  },
   taskCatalog: (api: Reader, params: TaskCatalogQuery, signal?: Signal) =>
     api.get<TaskCatalogPage>(paths.taskCatalog(params), { signal }),
   taskSwitcher: (api: Reader, signal?: Signal) =>

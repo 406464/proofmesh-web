@@ -8,6 +8,7 @@ import { Suspense, lazy, useEffect, useId, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { errorMessage } from '@/api/client';
 import { SubTabs, TabFallback, subTabPanelProps } from '@/components/ui';
+import { readTaskScope, scoped } from '@/core/taskCatalogue';
 import { useLiveSnapshot } from '@/core/live';
 import { useSession } from '@/core/session';
 import {
@@ -71,15 +72,19 @@ export function MonitorPage() {
   );
   const summaryCountsDegraded =
     compactOverview && Boolean(summaryQuery.data) && !hasExactTaskStatusCounts(summaryQuery.data);
-  const tasksQuery = useLiveSnapshot(
+  const scope = readTaskScope(searchParams);
+  const scopedTasks = scoped(scope);
+  const allTasksQuery = useLiveSnapshot(
     liveViews.tasks,
-    activeTab === 'tasks' || (overviewReady && (!compactOverview || summaryCountsDegraded)),
+    (activeTab === 'tasks' && !scopedTasks) || (overviewReady && (!compactOverview || summaryCountsDegraded)),
   );
+  const filteredQuery = useLiveSnapshot(liveViews.tasks, activeTab === 'tasks' && scopedTasks, scope);
+  const tasksQuery = scopedTasks ? filteredQuery : allTasksQuery;
   const rankingsQuery = useLiveSnapshot(liveViews.leaderboard, activeTab === 'leaderboard');
   const overviewQuery =
-    compactOverview && (!summaryCountsDegraded || (!tasksQuery.data && !tasksQuery.error))
+    compactOverview && (!summaryCountsDegraded || (!allTasksQuery.data && !allTasksQuery.error))
       ? summaryQuery
-      : tasksQuery;
+      : allTasksQuery;
   const activeQuery =
     activeTab === 'models'
       ? summaryQuery
@@ -101,7 +106,7 @@ export function MonitorPage() {
     setSearchParams(params, { replace });
   };
 
-  const countSnapshot = tasksQuery.data ?? summaryQuery.data ?? rankingsQuery.data;
+  const countSnapshot = overviewQuery.data ?? tasksQuery.data ?? summaryQuery.data ?? rankingsQuery.data;
   const taskCount = data?.outcomes?.tasks_total ?? data?.tasks_summary?.length ??
     countSnapshot?.outcomes?.tasks_total ?? countSnapshot?.tasks_summary?.length;
   const tabs = useMemo(() => {
@@ -169,6 +174,7 @@ export function MonitorPage() {
                     active={isActive}
                     snapshot={tasksQuery.data}
                     snapshotLoading={!tasksQuery.data && !tasksQuery.error}
+                    snapshotError={tasksQuery.error}
                   />
                 ) : tab.id === 'models' ? (
                   <ModelsTab active={isActive} snapshot={summaryQuery.data} />

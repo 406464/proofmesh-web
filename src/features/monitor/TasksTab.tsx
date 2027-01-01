@@ -4,12 +4,14 @@
  * indexed by client search so private planner handles in snapshots stay hidden.
  */
 
-import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useMemo } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { paths, reads } from '@/api/endpoints';
 import type { LiveSnapshot } from '@/api/live';
 import type { TaskListItem } from '@/api/types';
+import { TaskScopeBar } from '@/components/TaskScopeBar';
+import { isInternalTask, matchesTaskScope, readTaskScope } from '@/core/taskCatalogue';
 import { Badge, DataTable, type DataColumn } from '@/components/ui';
 import { formatInteger, formatSolvabilityTag } from '@/core/format';
 import { githubBindingState, useSession } from '@/core/session';
@@ -37,14 +39,18 @@ export function TasksTab({
   active,
   snapshot,
   snapshotLoading,
+  snapshotError,
 }: {
   active: boolean;
   snapshot: LiveSnapshot | null;
   snapshotLoading: boolean;
+  snapshotError?: Error | null;
 }) {
   const { client, connected, authEpoch, bootstrap } = useSession();
   const navigate = useNavigate();
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [params, setParams] = useSearchParams();
+  const scope = useMemo(() => readTaskScope(params), [params]);
+  const statusFilter = STATUS_FILTERS.find(({ id }) => id === params.get('status'))?.id ?? 'ALL';
   const githubUnbound = githubBindingState(bootstrap) === 'unbound';
 
   const snapshotTasks = useMemo(() => {
@@ -53,21 +59,23 @@ export function TasksTab({
   }, [snapshot]);
 
   const hasSnapshotTasks =
-    snapshotTasks !== null && (snapshotTasks.length > 0 || (snapshot?.outcomes?.tasks_total ?? 0) === 0);
+    snapshotTasks !== null && (snapshotTasks.length > 0 || snapshot?.tasks_summary_filtered === true
+      || (snapshot?.outcomes?.tasks_total ?? 0) === 0);
 
-  const shouldFallback = !snapshotLoading && !hasSnapshotTasks;
+  const blocked = snapshotError instanceof ApiError && (snapshotError.unauthorized || snapshotError.status === 429);
+  const shouldFallback = !snapshotLoading && !hasSnapshotTasks && !blocked;
 
   const fallbackQuery = useMonitorQuery<TaskListItem[]>({
-    key: `monitor-tasks-fallback:${authEpoch}:${connected ? 'auth' : 'anon'}`,
+    key: `monitor-tasks-fallback:${authEpoch}:${connected ? 'auth' : 'anon'}:${JSON.stringify(scope)}`,
     enabled: active && shouldFallback,
-    fetcher: (signal) => reads.tasks(client, signal),
+    fetcher: (signal) => reads.tasks(client, signal, scope),
   });
 
   const allTasks = useMemo<MonitorTaskRow[]>(() => {
-    if (hasSnapshotTasks && snapshotTasks) return snapshotTasks;
-    if (fallbackQuery.data) return fallbackQuery.data.map(normalizeApiTask);
-    return [];
-  }, [hasSnapshotTasks, snapshotTasks, fallbackQuery.data]);
+    const rows = hasSnapshotTasks && snapshotTasks ? snapshotTasks
+      : shouldFallback ? fallbackQuery.data?.map(normalizeApiTask) : undefined;
+    return rows?.filter((task) => matchesTaskScope(task, scope)) ?? [];
+  }, [hasSnapshotTasks, snapshotTasks, shouldFallback, fallbackQuery.data, scope]);
 
   const filterCounts = useMemo(() => {
     const counts: Record<StatusFilter, number> = {
@@ -120,6 +128,7 @@ export function TasksTab({
           return (
             <div className="badge-group">
               <Badge tone={info.tone}>{info.label}</Badge>
+              {isInternalTask(row) ? <Badge tone="muted">内部子题</Badge> : null}
               {paused ? <Badge tone="muted">已停派</Badge> : null}
             </div>
           );
@@ -192,7 +201,10 @@ export function TasksTab({
           )}
         </div>
 
-        {fallbackUnauthorized ? (
+        <TaskScopeBar monitor />
+        {blocked && !hasSnapshotTasks ? (
+          <div className="empty-state" role="alert">{errorMessage(snapshotError)}</div>
+        ) : fallbackUnauthorized ? (
           <div className="auth-callout" role="status">
             <p>
               {githubUnbound
@@ -226,7 +238,7 @@ export function TasksTab({
         ) : (
           <DataTable
             rows={filteredTasks}
-            filterKey={statusFilter}
+            filterKey={JSON.stringify([statusFilter, scope])}
             columns={columns}
             rowKey={(row) => row.task_id}
             label="任务进度列表"
@@ -254,7 +266,12 @@ export function TasksTab({
                       data-empty={isEmpty ? 'true' : undefined}
                       title={isEmpty ? `当前暂无「${filter.label}」任务` : undefined}
                       aria-pressed={statusFilter === filter.id}
-                      onClick={() => setStatusFilter(filter.id)}
+                      onClick={() => {
+                        const next = new URLSearchParams(params);
+                        if (filter.id === 'ALL') next.delete('status');
+                        else next.set('status', filter.id);
+                        setParams(next, { replace: true });
+                      }}
                     >
                       <span>{filter.label}</span>
                       <span className="filter-pill-count">{formatInteger(count)}</span>

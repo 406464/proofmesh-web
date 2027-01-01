@@ -5,6 +5,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, errorMessage } from '@/api/client';
 import { reads } from '@/api/endpoints';
 import type { TaskCatalogPage, TaskListItem } from '@/api/types';
+import { TaskScopeBar } from '@/components/TaskScopeBar';
+import { isInternalTask, matchesTaskScope, readTaskScope, scoped, setTaskScope } from '@/core/taskCatalogue';
 import { Badge, Pager, usePagination } from '@/components/ui';
 import { formatInteger } from '@/core/format';
 import { useQuery } from '@/core/hooks';
@@ -130,9 +132,10 @@ export function TaskDirectory({
   onRefresh,
   onOpenCreate,
 }: TaskDirectoryProps) {
-  const { client, authEpoch, memberId } = useSessionAccess();
-  const catalogIdentity = JSON.stringify([authEpoch, memberId ?? null]);
+  const { client, authEpoch, memberId, bootstrap } = useSessionAccess();
   const [searchParams, setSearchParams] = useSearchParams();
+  const directory = useMemo(() => readTaskScope(searchParams), [searchParams]);
+  const catalogIdentity = JSON.stringify([authEpoch, memberId ?? null, directory]);
   const query = searchParams.get('q') ?? '';
   const status = readStatus(searchParams.get('status'));
   const attentionOnly = searchParams.get('attention') === '1';
@@ -141,7 +144,7 @@ export function TaskDirectory({
   const sort = searchParams.get('sort');
   const order: 'recent' | 'leased-asc' | 'leased-desc' =
     sort === 'leased-desc' || sort === 'leased-asc' ? sort : 'recent';
-  const isFiltered = query.trim().length > 0 || status !== 'ALL' || attentionOnly || leasedOnly;
+  const isFiltered = scoped(directory) || query.trim().length > 0 || status !== 'ALL' || attentionOnly || leasedOnly;
 
   const [catalogPageNum, setCatalogPageNum] = useState(1);
   const [catalogPageSize, setCatalogPageSize] = useState(10);
@@ -158,6 +161,7 @@ export function TaskDirectory({
 
   const catalogParams = useMemo(
     () => ({
+      ...directory,
       page: catalogPageNum,
       limit: catalogPageSize,
       q: debouncedQuery,
@@ -166,7 +170,7 @@ export function TaskDirectory({
       leased: leasedOnly,
       sort: order,
     }),
-    [catalogPageNum, catalogPageSize, debouncedQuery, status, attentionOnly, leasedOnly, order],
+    [directory, catalogPageNum, catalogPageSize, debouncedQuery, status, attentionOnly, leasedOnly, order],
   );
   const catalogParamsKey = useMemo(() => JSON.stringify(catalogParams), [catalogParams]);
 
@@ -180,12 +184,18 @@ export function TaskDirectory({
         if (!isTaskCatalogPage(payload)) {
           throw new CatalogUnsupportedError('当前 Host 返回的任务目录不是分页结构');
         }
+        // Filtering one legacy page would hide later matches and leave incorrect totals.
+        if (!bootstrap.task_catalog_scope && payload.items.some((row) => !matchesTaskScope(row, directory))) {
+          throw new CatalogUnsupportedError('Host does not filter the catalogue before paging');
+        }
         return payload;
       } catch (caught) {
         if (
           caught instanceof ApiError
           && caught.status === 400
-          && isLegacyCatalogUnsupported400(caught.message)
+          && (isLegacyCatalogUnsupported400(caught.message)
+            || (scoped(directory) && /\binvalid task catalog query\b/i.test(caught.message)
+              && !debouncedQuery.includes('\0') && debouncedQuery === truncateCatalogQueryUtf8(debouncedQuery)))
         ) {
           throw new CatalogUnsupportedError(caught.message);
         }
@@ -381,7 +391,9 @@ export function TaskDirectory({
   const rangeEnd = pagedCatalog ? rangeStart + visible.length : Math.min(localPager.end, filtered.length);
 
   const clearFilters = () => {
-    setFilter({ q: '', status: 'ALL', attention: false, leased: false });
+    const next = setTaskScope(searchParams, {});
+    for (const key of ['q', 'status', 'attention', 'leased']) next.delete(key);
+    setSearchParams(next, { replace: true });
     resetPage();
   };
 
@@ -405,6 +417,7 @@ export function TaskDirectory({
       </div>
 
       <section className="card wb-toolbar-card" aria-label="任务筛选">
+        <TaskScopeBar onChange={resetPage} />
         <div className="wb-filter-bar">
           <input
             type="search"
@@ -571,6 +584,7 @@ export function TaskDirectory({
                       </h2>
                       <div className="wb-task-badges">
                         <Badge tone={meta.tone}>{meta.label}</Badge>
+                        {isInternalTask(task) ? <Badge tone="muted">内部子题</Badge> : null}
                         {task.catalogue_paused ? <Badge tone="pit">目录暂停</Badge> : null}
                         {dispatchOff ? <Badge tone="muted">已停派</Badge> : null}
                       </div>

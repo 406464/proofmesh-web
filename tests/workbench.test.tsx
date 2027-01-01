@@ -477,6 +477,73 @@ describe('WorkbenchPage · auth gate & role boundaries', () => {
 });
 
 describe('WorkbenchPage · task directory & creation', () => {
+  it('folds internal tasks before counting, requests a topic and resets the directory scope', async () => {
+    writeStoredToken('tok-prover');
+    const topic = '/api/tasks?topic=erdos';
+    const child = { ...SAMPLE_TASKS[0], task_id: 'task_child', topic: 'erdos', parent_task_id: 'L-erdos-p1' };
+    const rows = [
+      { ...SAMPLE_TASKS[0], task_id: 'L-erdos-p1', module_name: 'Conjectures.Erdos.P1' },
+      { ...SAMPLE_TASKS[1], task_id: 'L-collatz-2' },
+      child,
+      { ...child, task_id: 'old-child', parent_task_id: null, tags: ['zuochai'] },
+      { ...child, task_id: 'hidden-history', catalogue_archived: true },
+    ];
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks': { body: rows },
+      ['GET ' + topic]: { body: rows },
+      ['GET ' + topic + '&include_internal=true']: { body: rows },
+      ['GET ' + topic + '&include_internal=true&include_archived=true']: { body: rows },
+    }));
+    renderWorkbench('/workbench?sort=leased-desc');
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('task_child')).toBeNull();
+    expect(screen.queryByText('old-child')).toBeNull();
+    expect(screen.getByRole('button', { name: '全部 2' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    expect(screen.queryByText('L-collatz-2')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示内部拆洞子题'));
+    expect(await screen.findByText('task_child')).toBeVisible();
+    expect(screen.getByText('old-child')).toBeVisible();
+    expect(screen.queryByText('hidden-history')).toBeNull();
+    fireEvent.click(screen.getByLabelText('显示已移出目录的历史题'));
+    expect(await screen.findByText('hidden-history')).toBeVisible();
+    expect(calls.some(({ path }) => path === topic + '&include_internal=true&include_archived=true')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(await screen.findByText('L-collatz-2')).toBeVisible();
+    expect(screen.queryByText('task_child')).toBeNull();
+    expect(screen.getByLabelText('任务排序')).toHaveValue('leased-desc');
+  });
+
+  it('requests hidden history when the normal directory has no archived rows', async () => {
+    writeStoredToken('tok-prover');
+    mockHost(authRoutes('prover', {
+      'GET /api/tasks?include_archived=true': {
+        body: [{ ...SAMPLE_TASKS[0], task_id: 'archived', status: 'ARCHIVED', catalogue_archived: true }],
+      },
+    }));
+    renderWorkbench();
+    expect(await screen.findByText('L-deep-tree-069')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /已归档/ }));
+    expect(await screen.findByText('archived')).toBeVisible();
+    expect(screen.getByLabelText('显示已移出目录的历史题')).toBeChecked();
+  });
+
+  it('filters legacy catalogues locally only on the old unsupported-query response', async () => {
+    writeStoredToken('tok-prover');
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/tasks': { body: [SAMPLE_TASKS[0], { ...SAMPLE_TASKS[2], task_id: 'task_collatz' }] },
+      'GET /api/tasks?topic=collatz': { status: 400, body: { error: 'invalid task catalogue query' } },
+      'GET /api/tasks?topic=erdos': { status: 403, body: { error: 'permission denied' } },
+    }));
+    renderWorkbench('/workbench?topic=collatz');
+    expect(await screen.findByText('task_collatz')).toBeVisible();
+    expect(screen.queryByText('L-deep-tree-069')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Erdős' }));
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(calls.filter(({ path }) => path === '/api/tasks')).toHaveLength(1);
+  });
+
   it('clears leased-only and combined empty filters without losing the chosen order', async () => {
     writeStoredToken('tok-prover');
     mockHost(authRoutes('prover', { 'GET /api/tasks': { body: SAMPLE_TASKS.slice(1) } }));
@@ -3291,6 +3358,74 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
 });
 
 describe('WorkbenchPage · server-paged task catalog (task_catalog_pages)', () => {
+  const pagedBootstrap = {
+    body: { github_enabled: false, task_tree_pages: true, task_catalog_pages: true, capabilities: ['tasks', 'mcp'] },
+  };
+
+  it('filters the whole catalog before paging and resets page and counts when changing scope', async () => {
+    writeStoredToken('tok-prover');
+    const id = 'L-erdos-p2';
+    const route = '/api/tasks?view=catalog&topic=erdos';
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/web/bootstrap': { body: { ...pagedBootstrap.body, task_catalog_scope: true } },
+      [route + '&page=1&limit=10']: {
+        body: { items: [{ ...SAMPLE_TASKS[0], task_id: 'L-erdos-p1' }], page: 1, limit: 10, total: 11, has_more: true },
+      },
+      [route + '&page=2&limit=10']: {
+        body: { items: [{ ...SAMPLE_TASKS[0], task_id: id }], page: 2, limit: 10, total: 11, has_more: false },
+      },
+      [route + '&include_internal=true&page=1&limit=10']: {
+        body: { items: [{ ...SAMPLE_TASKS[0], task_id: 'task_inner', topic: 'erdos', is_internal: true }],
+          page: 1, limit: 10, total: 12, has_more: true },
+      },
+      '/api/tasks?view=catalog&topic=collatz&include_internal=true&page=1&limit=10': {
+        body: { items: [], page: 1, limit: 10, total: 0, has_more: false },
+      },
+    }));
+    renderWorkbench('/workbench?topic=erdos');
+    expect(await screen.findByText('L-erdos-p1')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText(id)).toBeVisible();
+    fireEvent.click(screen.getByLabelText('显示内部拆洞子题'));
+    expect(await screen.findByText('task_inner')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Collatz' }));
+    expect(await screen.findByText('没有匹配当前筛选条件的任务')).toBeVisible();
+    expect(screen.queryByText('task_inner')).toBeNull();
+    expect(screen.queryByRole('button', { name: '全部 12' })).toBeNull();
+    expect(calls.some(({ path }) => path === '/api/tasks')).toBe(false);
+  });
+
+  it.each(['reject', 'ignore'])('recovers a second-page match on legacy pagers that %s the topic', async (mode) => {
+    writeStoredToken('tok-prover');
+    const firstPage = Array.from({ length: 10 }, (_, i) => ({ ...SAMPLE_TASKS[0], task_id: 'L-collatz-' + i }));
+    const target = { ...SAMPLE_TASKS[0], task_id: 'L-erdos-later' };
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/web/bootstrap': pagedBootstrap,
+      'GET /api/tasks?view=catalog&topic=erdos&page=1&limit=10': mode === 'reject'
+        ? { status: 400, body: { error: 'invalid task catalog query' } }
+        : { body: { items: firstPage, page: 1, limit: 10, total: 11, has_more: true } },
+      'GET /api/tasks?topic=erdos': { status: 400, body: { error: 'invalid task catalogue query' } },
+      'GET /api/tasks': { body: [...firstPage, target] },
+    }));
+    renderWorkbench('/workbench?topic=erdos');
+    expect(await screen.findByText(target.task_id)).toBeVisible();
+    expect(screen.queryByText(firstPage[0].task_id)).toBeNull();
+    expect(calls.filter(({ path }) => path === '/api/tasks')).toHaveLength(1);
+  });
+
+  it.each([401, 403, 429])('never replaces a scoped catalog HTTP %i with an unscoped request', async (status) => {
+    writeStoredToken('tok-prover');
+    const path = '/api/tasks?view=catalog&topic=erdos&page=1&limit=10';
+    const { calls } = mockHost(authRoutes('prover', {
+      'GET /api/web/bootstrap': pagedBootstrap,
+      [path]: { status, body: { error: 'invalid task catalog query' } },
+    }));
+    renderWorkbench('/workbench?topic=erdos');
+    await waitFor(() => expect(calls.some((call) => call.path === path)).toBe(true));
+    await waitFor(() => expect(screen.queryByText('刷新中…')).toBeNull());
+    expect(calls.some((call) => call.path === '/api/tasks' || call.path === '/api/tasks?topic=erdos')).toBe(false);
+  });
+
   it('fetches /api/tasks?view=catalog instead of full /api/tasks and delegates filters, paging, and status_counts', async () => {
     writeStoredToken('tok-prover');
     const { calls } = mockHost(
