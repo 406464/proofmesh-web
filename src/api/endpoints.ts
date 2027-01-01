@@ -32,6 +32,8 @@ import type {
   ClaimProjectWorkBody,
   ClaimProjectWorkResult,
   CommandResult,
+  ContributorProfileSettings,
+  ContributorProfileUpdateBody,
   ContributorCorrectionBody,
   ContributorCorrectionResult,
   CreateMemberPatBody,
@@ -63,11 +65,13 @@ import type {
   AdminModelTiersResponse,
   AdminModelTier,
   AdminModelTierBody,
+  TierReloadSummary,
   NodeAction,
   NodeActionBodies,
   NodeActionResults,
   ProposalReviewBody,
   ProposalReviewResult,
+  PublicContributorProfile,
   PublishedNotice,
   PublishNoticeBody,
   ReviewProjectDeliveryBody,
@@ -151,6 +155,8 @@ export const paths = {
   githubAccount: () => '/auth/github/account',
   githubLogout: () => '/auth/github/logout',
   mePoints: () => '/api/me/points',
+  meProfile: () => '/api/me/profile',
+  contributorProfile: (memberId: string) => `/api/profiles/${enc(memberId)}`,
   meAgents: () => '/api/me/agents',
   plannerStatus: () => '/api/me/planner/status',
   applyPlanner: () => '/api/me/planner/apply',
@@ -230,6 +236,7 @@ export const paths = {
   /* admin console */
   adminOverview: () => '/api/admin/overview',
   adminModelTiers: () => '/api/admin/model-tiers',
+  adminModelTiersReload: () => '/api/admin/model-tiers/reload',
   adminModelTier: (modelId: string, version: string) => `/api/admin/model-tiers/${enc(modelId)}?version=${enc(version)}`,
   adminNode: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}`,
   adminNodeContributor: (nodeId: string) => `/api/admin/nodes/${enc(nodeId)}/contributor`,
@@ -281,6 +288,10 @@ export const reads = {
     api.get<PlannerStatus>(paths.plannerStatus(), { signal, noCache: true }),
   myFeedback: (api: Reader, signal?: Signal) =>
     api.get<{ tickets: FeedbackTicket[] }>(paths.myFeedback(), { signal, noCache: true }),
+  myProfile: (api: Reader, signal?: Signal) =>
+    api.get<ContributorProfileSettings>(paths.meProfile(), optionalAccountRead(signal)),
+  contributorProfile: (api: Reader, memberId: string, signal?: Signal) =>
+    api.get<PublicContributorProfile>(paths.contributorProfile(memberId), { signal, noCache: true, localAuthError: true }),
   adminFeedback: (api: Reader, params: FeedbackQuery, signal?: Signal) =>
     api.get<AdminFeedbackPage>(paths.adminFeedback(params), { signal, noCache: true }),
 
@@ -387,6 +398,8 @@ export const reads = {
 let mcpRequestId = 0;
 
 export const commands = {
+  saveMyProfile: (api: PutWriter, body: ContributorProfileUpdateBody) =>
+    api.put<ContributorProfileSettings>(paths.meProfile(), body),
   applyPlanner: (api: Writer) => api.post<PlannerStatus>(paths.applyPlanner(), {}),
   submitFeedback: (api: Writer, body: FeedbackSubmission) =>
     api.post<unknown>(paths.myFeedback(), body),
@@ -441,6 +454,7 @@ export const commands = {
   saveAdminModelTier: (api: PutWriter, modelId: string, version: string, body: AdminModelTierBody) =>
     api.put<AdminModelTier>(paths.adminModelTier(modelId, version), body),
   deleteAdminModelTier: (api: DeleteWriter, modelId: string, version: string) => api.delete<void>(paths.adminModelTier(modelId, version)),
+  reloadAdminModelTiers: (api: Writer) => api.post<TierReloadSummary>(paths.adminModelTiersReload(), {}),
   correctContributor: (api: Writer, nodeId: string, body: ContributorCorrectionBody) =>
     api.post<ContributorCorrectionResult>(paths.adminNodeContributor(nodeId), body),
   revokeToken: (api: Writer, tokenId: string) => api.post<TokenRecord>(paths.adminTokenRevoke(tokenId), {}),

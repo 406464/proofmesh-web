@@ -9,6 +9,7 @@ import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { CopyButton } from '@/components/ui';
 import { InstallCommand } from '@/components/InstallCommand';
 import { CommunityQr } from '@/features/join/CommunityQr';
+import { HomeLeaderboardPreview } from '@/features/home/HomeLeaderboardPreview';
 import { ArrowIcon, ProofMeshMark } from '@/components/icons';
 import { OnlineBadge } from '@/components/OnlineBadge';
 import { WelcomeBanner } from '@/features/welcome/WelcomeBanner';
@@ -88,6 +89,8 @@ export function HomePage() {
         <JoinCard sectionRef={joinRef} />
         <CommunityCard />
       </div>
+
+      <HomeLeaderboardPreview />
     </div>
   );
 }

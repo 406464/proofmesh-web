@@ -93,6 +93,14 @@ export const SiteHeader = memo(function SiteHeader({
           首页
         </Link>
         <Link
+          to="/leaderboard"
+          aria-current={matches('/leaderboard') ? 'page' : undefined}
+          onPointerEnter={() => prefetch('/leaderboard')}
+          onFocus={() => prefetch('/leaderboard')}
+        >
+          排行榜
+        </Link>
+        <Link
           to="/monitor"
           aria-current={matches('/monitor') ? 'page' : undefined}
           onPointerEnter={() => prefetch('/monitor')}

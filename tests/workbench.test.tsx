@@ -2671,7 +2671,18 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     [{ execution_class: 'ENV_FAULT', error: 'volunteer draft verifier is no longer configured' }, '等待外部验证服务'],
     [{ execution_class: 'ENV_FAULT', error: 'external verifier exhausted retry attempts' }, '外部验证重试耗尽'],
     [{ execution_class: 'ENV_FAULT', error: 'Lean path not configured' }, '验证环境异常'],
-    [{ execution_class: 'RESOURCE_LIMIT' }, '验证资源不足'],
+    [{ execution_class: 'RESOURCE_LIMIT' }, '验证资源受限'],
+    [{ execution_class: 'TRANSPORT', failure_class: 'timeout', outcome: 'infra_fault', compiler_checked: false }, '草稿验证超时'],
+    [{ failure_class: 'timeout' }, '草稿验证超时'],
+    [{ execution_class: 'TIMEOUT' }, '草稿验证超时'],
+    [{ execution_class: 'RESOURCE_LIMIT', failure_class: 'resource_limit', diagnostic: 'probe exceeded its diagnostic budget' }, '诊断输出超限'],
+    [{ failure_class: 'resource_limit', diagnostic: 'module build output limit exceeded' }, '诊断输出超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'verification diagnostic budget exceeded' }, '诊断输出超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'preflight diagnostic budget exhausted' }, '诊断输出超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'Lean reached its configured memory limit (-M)\ncompiler aborted' }, 'Lean 内存额度超限'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'compiler process killed by sandbox OOM or SIGKILL (exit 137)' }, '验证进程被终止'],
+    [{ execution_class: 'RESOURCE_LIMIT', diagnostic: 'Main.lean:1:1: error: probe exceeded its diagnostic budget' }, '验证资源受限'],
+    [{ execution_class: 'PROOF_REJECTED', diagnostic: 'probe exceeded its diagnostic budget' }, '证明未通过验证'],
     [{ outcome: 'infra_fault', compiler_checked: false }, '验证环境异常'],
     [{ execution_class: 'TRANSPORT' }, '等待外部验证服务'],
   ] as const)('matches the panel and toast for draft result %j', async (fields, label) => {
@@ -2689,6 +2700,16 @@ describe('WorkbenchPage · sub-tabs (merged, notes, proposals/policy, exploratio
     expect(screen.getByText(`草稿验证 · ${label}`)).toBeVisible();
     expect(screen.queryByText(/草稿编译未通过|可信验证通过/)).toBeNull();
     if (label === '编译通过') expect(panel).toHaveTextContent('仍为未受信任草稿');
+    if (label === '验证资源受限' || label === '验证进程被终止' || label === '诊断输出超限') {
+      expect(panel).not.toHaveTextContent('请检查 Lean 内存预算');
+    }
+    if (label === '诊断输出超限') {
+      if ('diagnostic' in fields && fields.diagnostic === 'probe exceeded its diagnostic budget') {
+        expect(panel).toHaveTextContent('减少调试输出');
+      } else {
+        expect(panel).not.toHaveTextContent(/减少调试输出|拆分草稿/);
+      }
+    }
   });
 
   it('disables draft submit on unleased nodes, uses non-private helpers placeholder, and claims via MCP claim_node (DEC-17 A / BLIND-J1A-02)', async () => {

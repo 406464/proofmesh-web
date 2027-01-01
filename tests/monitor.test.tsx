@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-route
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { POLL_INTERVAL_MS } from '../src/api/config';
+import type { LiveSnapshot } from '../src/api/live';
 import { ConfirmProvider, ToastProvider } from '../src/components/ui';
 import { SessionProvider } from '../src/core/session';
 import { hardwareSummary } from '../src/features/monitor/types';
@@ -668,6 +669,28 @@ describe('monitor data freshness', () => {
     expect(screen.queryByText('retired-member')).toBeNull();
     expect(screen.queryByText(/贡献分读取于/)).toBeNull();
     expect(screen.getByText(/暂时无法读取排行榜/)).toBeVisible();
+  });
+
+  it('labels peak RSS as a per-task measurement, preserves zero, and omits missing or invalid samples', async () => {
+    const snapshot: LiveSnapshot = sampleSnapshot();
+    snapshot.recent_activity = {
+      recent_verifications: [
+        { run_id: 1, peak_rss_mb: 101.83 },
+        { run_id: 2, peak_rss_mb: 0 },
+        { run_id: 3, peak_rss_mb: null },
+        { run_id: 4 },
+        { run_id: 5, peak_rss_mb: -5 },
+        { run_id: 6, peak_rss_mb: Number.NaN },
+      ],
+    };
+    mockHost(authenticatedHost({ body: snapshot }));
+    renderMonitorIsolated('/monitor?tab=leaderboard');
+    const recent = await screen.findByRole('region', { name: '近期验证记录' });
+    const rssEntries = within(recent).getAllByText(/任务峰值内存/);
+    expect(rssEntries).toHaveLength(2);
+    expect(rssEntries[0]).toHaveTextContent('任务峰值内存 101.83 MiB');
+    expect(rssEntries[0]).toHaveAttribute('title', expect.stringContaining('峰值常驻内存'));
+    expect(rssEntries[1]).toHaveTextContent('任务峰值内存 0 MiB');
   });
 
   it('recovers a missing snapshot separately from scores and stops refreshing a hidden board', async () => {
