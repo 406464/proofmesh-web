@@ -243,6 +243,17 @@ main:focus {
   box-shadow: 0 0 0 1px var(--line);
 }
 
+.brand-wordmark {
+  width: auto;
+  height: 22px;
+  flex: none;
+}
+
+.proofmesh-wordmark {
+  display: block;
+  overflow: visible;
+}
+
 .site-nav {
   display: flex;
   flex-wrap: wrap;
@@ -3537,7 +3548,8 @@ main:focus {
     gap: 8px 10px;
   }
 
-  .brand > span:last-child {
+  .brand > span:last-child,
+  .brand > .brand-wordmark {
     display: none;
   }
 

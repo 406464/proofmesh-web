@@ -14,6 +14,7 @@ import { ArrowIcon, ProofMeshMark } from '@/components/icons';
 import { OnlineBadge } from '@/components/OnlineBadge';
 import { WelcomeBanner } from '@/features/welcome/WelcomeBanner';
 import { ProofExample } from '@/features/home/ProofExample';
+import { ProofMeshWordmark } from '@/components/ProofMeshWordmark';
 import { useResumeTask } from '@/features/workbench/recentTask';
 import { useInstallation } from '@/features/join/useInstallation';
 import {
@@ -67,7 +68,10 @@ export function HomePage() {
         <div className="hero-intro">
           <div className="hero-brand">
             <ProofMeshMark size={54} className="hero-logo" />
-            <h1 id="hero-title">{SITE.name}</h1>
+            <h1 id="hero-title">
+              <ProofMeshWordmark className="hero-wordmark" />
+              <span className="sr-only">{SITE.name}</span>
+            </h1>
           </div>
           <p className="tagline">
             {SITE.tagline.split(/(?<=，)/).map((phrase) => (
