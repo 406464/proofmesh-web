@@ -246,6 +246,7 @@
 :root[data-theme] body .token-form input {
   border: 0;
   border-radius: 999px;
+  padding-inline: 16px;
   background: var(--well);
   box-shadow: var(--nm-inset-sm);
 }
@@ -363,6 +364,25 @@
 :root[data-theme] body .textarea {
   border-radius: 16px;
   padding: 12px 16px;
+}
+
+:root[data-theme] body .input {
+  padding-inline: 16px;
+}
+
+:root[data-theme] body .select {
+  padding-left: 16px;
+}
+
+:root[data-theme] body textarea,
+:root[data-theme] body textarea.input,
+:root[data-theme] body .profile-textarea {
+  border-radius: 16px;
+  padding: 12px 16px;
+}
+
+:root[data-theme] body .admin-model-form textarea.input {
+  padding-block: 8px;
 }
 
 :root[data-theme] body .input:hover,
@@ -688,6 +708,7 @@
 :root[data-theme] body .pager-size-input {
   border: 0;
   border-radius: 999px;
+  padding-inline: 8px;
   background: var(--well);
   box-shadow: var(--nm-inset-sm);
 }
@@ -1053,6 +1074,8 @@
 :root[data-theme] body .stats .stat dd {
   margin-top: 3px;
   gap: 3px;
+  min-width: 0;
+  container-type: inline-size;
 }
 
 :root[data-theme] body .stat-value {
@@ -1064,6 +1087,17 @@
 
 :root[data-theme] body .stat-emphasis .stat-value {
   font-size: 32px;
+}
+
+:root[data-theme] body .stats .stat-value:not(.stat-text) {
+  max-width: 100%;
+  font-size: clamp(14px, 27cqi, 23px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:root[data-theme] body .stats .stat-emphasis .stat-value:not(.stat-text) {
+  font-size: clamp(20px, 36cqi, 32px);
 }
 
 :root[data-theme] body .stat-text {
