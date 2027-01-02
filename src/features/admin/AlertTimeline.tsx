@@ -1,7 +1,7 @@
 import type { AlertDetail, AlertEvent, AlertIncident } from '@/api/types';
 import { Badge } from '@/components/ui';
 import { formatDateTime, formatDuration } from '@/core/format';
-import { eventLabels, journalLabels } from './alertHistory';
+import { eventLabels, journalLabels, qqHint, qqReceiptLabel } from './alertHistory';
 import { EmailReceipt } from './AlertEmail';
 
 function stamp(seconds: number) {
@@ -23,10 +23,8 @@ export function IncidentLabel({ item }: { item: AlertIncident }) {
 
 function Delivery({ event, preview }: { event: AlertEvent; preview: boolean }) {
   if (event.kind === 'imported') return <span className="hint">迁移前的投递记录不可用</span>;
-  const { sent, seq, channel, email } = event;
-  const status = sent === null ? (preview ? '待预览' : email ? 'QQ 待发送' : '待发送')
-    : channel === 'preview' ? '已预览' : channel === 'qq' ? 'QQ 已受理'
-    : channel === 'backup' ? '备用通道受理' : '已处理';
+  const { sent, seq, email } = event;
+  const status = qqReceiptLabel(event, preview, '已预览');
   return (
     <>
       <span className="hint">
@@ -34,7 +32,7 @@ function Delivery({ event, preview }: { event: AlertEvent; preview: boolean }) {
       </span>
       {email && <div className="incident-label">
         <EmailReceipt receipt={email} preview={preview} />
-        <span>{email.sent !== null && stamp(email.sent) + ' · '}尝试 {email.attempts} 次</span>
+        <span>{email.status === 'confirmed' && '确认时间 '}{email.sent !== null && stamp(email.sent) + ' · '}尝试 {email.attempts} 次</span>
       </div>}
     </>
   );
@@ -81,7 +79,7 @@ export function AlertTimeline({ data, preview }: { data: AlertDetail; preview: b
       <section className="stack" data-gap="sm" aria-label="告警时间线">
         <h3>告警时间线</h3>
         <p className="hint">
-          {preview ? '本次为预览，未对外发送通知。' : '平台受理后仍需确认收件人是否收到。'}
+          {preview ? '本次为预览，未对外发送通知。' : qqHint}
           日志仅显示事件前后各 2 分钟内的脱敏摘要，时间接近并不能确定故障原因。
         </p>
         <ol className="incident-events">

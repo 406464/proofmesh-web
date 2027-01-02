@@ -83,7 +83,7 @@ describe('Admin incident history', () => {
     expect(modal.getByText('HTTP 503')).toBeVisible();
     expect(modal.getByText(/通知 #8 · 已预览/)).toBeVisible();
     expect(modal.getByText('【恢复】核验队列已低于等待阈值')).toBeVisible();
-    expect(modal.queryByText(/QQ 已受理/)).toBeNull();
+    expect(modal.queryByText(/QQ 已确认/)).toBeNull();
   });
 
   it('keeps older services usable without probing historical data', async () => {
@@ -154,13 +154,16 @@ describe('Admin incident history', () => {
     expect(calls().map((item) => item.path)).toEqual([history]);
   });
 
-  it('opens the diagnostic timeline directly and exports only the projected fields', async () => {
+  it.each([
+    ['accepted', 'SMTP 已受理', 'qq', 'QQ 已确认'],
+    ['confirmed', '邮件人工确认', 'qq_uncertain', 'QQ 待核对'],
+  ])('opens the diagnostic timeline and exports only the projected fields (%s)', async (status, emailLabel, channel, qqLabel) => {
     const create = vi.fn((_blob: Blob) => 'blob:alert-download');
     vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: create, revokeObjectURL: vi.fn() }));
     const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const calls = mount({ [incident]: { body: {
-      ...detail, raw: 'unexpected-raw-field', events: [{ ...event,
-        email: { status: 'accepted', sent: now, attempts: 2, recipient: 'unexpected-raw-recipient' }, journal: {
+      ...detail, raw: 'unexpected-raw-field', events: [{ ...event, channel, sent: channel === 'qq' ? event.sent : null,
+        email: { status, sent: now, attempts: 2, recipient: 'unexpected-raw-recipient' }, journal: {
         ...event.journal, entries: [{ ...entry, MESSAGE: 'unexpected-raw-journal' }],
       } }],
     } } });
@@ -168,8 +171,12 @@ describe('Admin incident history', () => {
     expect(await modal.findByText(entry.summary)).toBeVisible();
     expect(modal.getByText(event.body)).toBeVisible();
     expect(modal.getByText(detail.advice[0])).toBeVisible();
-    expect(modal.getByText(/QQ 已受理/)).toBeVisible();
-    expect(modal.getByText('SMTP 已受理')).toBeVisible();
+    expect(modal.getByText(new RegExp('通知 #8 · ' + qqLabel))).toBeVisible();
+    expect(modal.getByText(emailLabel)).toBeVisible();
+    if (status === 'confirmed') {
+      expect(modal.getByText(/确认时间/)).toBeVisible();
+      expect(modal.queryByText('SMTP 已受理')).toBeNull();
+    }
     expect(modal.getByText(/尝试 2 次/)).toBeVisible();
     expect(screen.queryByText(/unexpected-raw/)).toBeNull();
     click('下载脱敏 JSON');
@@ -182,7 +189,8 @@ describe('Admin incident history', () => {
     });
     expect(json).not.toContain('unexpected-raw');
     expect(JSON.parse(json).events[0].journal.entries[0].summary).toBe(entry.summary);
-    expect(JSON.parse(json).events[0].email).toEqual({ status: 'accepted', sent: now, attempts: 2 });
+    expect(JSON.parse(json).events[0].channel).toBe(channel);
+    expect(JSON.parse(json).events[0].email).toEqual({ status, sent: now, attempts: 2 });
     click('返回概况');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(calls().map((item) => item.path)).toEqual([incident]);
@@ -221,6 +229,7 @@ describe('Admin incident history', () => {
 
   it.each([
     ['incorrect ID', { ...detail, incident: { ...open, id: 11 } }],
+    ['unconfirmed QQ delivery with a timestamp', { ...detail, events: [{ ...event, channel: 'qq_uncertain' }] }],
     ['contradictory mail receipt', { ...detail, events: [{ ...event, email: { status: 'retry', sent: now, attempts: 1 } }] }],
     ['unknown journal state', { ...detail, events: [{ ...event, journal: { ...event.journal, state: 'unknown' } }] }],
   ] as const)('withholds invalid incident data (%s)', async (_, body) => {

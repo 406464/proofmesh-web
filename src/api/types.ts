@@ -1348,11 +1348,13 @@ export interface AlertEmailSummary {
   pending: number;
   oldest_pending_s: number;
   uncertain: number;
+  first_uncertain_seq?: number;
   retrying: number;
 }
 
 export interface AlertEmailReceipt {
-  status: 'pending' | 'sending' | 'retry' | 'uncertain' | 'accepted' | 'preview';
+  status: 'pending' | 'sending' | 'retry' | 'uncertain' | 'accepted' | 'confirmed' | 'preview';
+  /** For confirmed deliveries this is the operator's confirmation time. */
   sent: number | null;
   attempts: number;
 }

@@ -73,13 +73,40 @@ describe('Admin alerts', () => {
     } } });
     const mail = await screen.findByRole('group', { name: '邮件通知' });
     expect(mail).toHaveTextContent('邮件待发 0 封');
-    expect(mail).toHaveTextContent('SMTP 已受理');
+    expect(mail).toHaveTextContent('上次 SMTP 已受理');
     expect(screen.getByText(/QQ 自动发送已暂停/)).toBeVisible();
     const history = screen.getByRole('region', { name: '通知记录' });
     expect(history).toHaveTextContent('QQ 待发送');
     expect(history).toHaveTextContent('SMTP 已受理');
     expect(screen.queryByText(/unexpected-address/)).toBeNull();
     expect(writes()).toEqual([]);
+  });
+
+  it('distinguishes a QQ batch to reconcile from later queued messages and manual email confirmation', async () => {
+    mount({ [path]: { body: {
+      ...sample, pending: 2, delivery_paused: true, email: { ...email, status: 'untested' },
+      recent: [
+        { ...sample.recent[0], channel: 'qq_uncertain', email: { status: 'confirmed', sent: now, attempts: 1 } },
+        { ...sample.recent[0], seq: 9, email: { status: 'confirmed', sent: now, attempts: 1 } },
+      ],
+    } } });
+    const mail = await screen.findByRole('group', { name: '邮件通知' });
+    expect(mail).toHaveTextContent('暂无 SMTP 回执');
+    const history = within(screen.getByRole('region', { name: '通知记录' }));
+    expect(history.getByText('QQ 待核对')).toBeVisible();
+    expect(history.getByText('QQ 待发送')).toBeVisible();
+    expect(history.getAllByText('邮件人工确认')).toHaveLength(2);
+    expect(screen.queryByText(/SMTP 已受理/)).toBeNull();
+  });
+
+  it('points to the oldest unconfirmed email even beyond the recent notification list', async () => {
+    mount({ [path]: { body: {
+      ...sample, recent: [], history_days: 30,
+      email: { ...email, status: 'uncertain', pending: 2, uncertain: 2, first_uncertain_seq: 23 },
+    } } });
+    const mail = await screen.findByRole('group', { name: '邮件通知' });
+    expect(mail).toHaveTextContent('在「告警历史」中检索 #23');
+    expect(mail).toHaveAttribute('data-status', 'alert');
   });
 
   it('reports email retries and uncertain deliveries even after QQ acceptance', async () => {
@@ -94,7 +121,7 @@ describe('Admin alerts', () => {
     expect(mail).toHaveAttribute('data-status', 'alert');
     expect(mail).toHaveTextContent('邮件待发 2 封 · 最久等待 5 分 · 待重试 1 封 · 待核对 1 封');
     const history = screen.getByRole('region', { name: '通知记录' });
-    expect(within(history).getAllByText('QQ 已受理')).toHaveLength(2);
+    expect(within(history).getAllByText('QQ 已确认')).toHaveLength(2);
     expect(history).toHaveTextContent('邮件待核对');
     expect(history).toHaveTextContent('邮件待重试');
   });
@@ -124,6 +151,10 @@ describe('Admin alerts', () => {
     const { writes } = mount({ [path]: () => ({ body: {
       ...sample, muted_until: now + 600, email: { ...email, pending },
     } }) });
+    const mail = await screen.findByRole('group', { name: '邮件通知' });
+    expect(mail).toHaveTextContent('邮件已暂停至');
+    expect(mail).toHaveTextContent('投递状态 · 待发送');
+    expect(mail).not.toHaveTextContent('SMTP 已受理');
     fireEvent.click(await screen.findByRole('button', { name: '恢复通知' }));
     const modal = await screen.findByRole('dialog');
     expect(modal).toHaveTextContent('QQ 和邮件');
@@ -139,6 +170,14 @@ describe('Admin alerts', () => {
   it.each([
     { email: { ...email, pending: -1 } }, { email: { ...email, retrying: 1 } },
     { email: { ...email, status: 'unrecognized' } }, { mode: 'preview', email },
+    { email: { ...email, first_uncertain_seq: 23 } },
+    { email: { ...email, pending: 1, uncertain: 1, first_uncertain_seq: 0 } },
+    { email: { ...email, pending: 1, uncertain: 1, first_uncertain_seq: 1.5 } },
+    { recent: [{ ...sample.recent[0], channel: 'qq_uncertain', sent: now }] },
+    { mode: 'preview', recent: [{ ...sample.recent[0], channel: 'qq_uncertain' }] },
+    { mode: 'preview', recent: [{ ...sample.recent[0], email: { status: 'confirmed', attempts: 1, sent: now } }] },
+    { recent: [{ ...sample.recent[0], email: { status: 'confirmed', attempts: 0, sent: now } }] },
+    { recent: [{ ...sample.recent[0], email: { status: 'confirmed', attempts: 1, sent: null } }] },
     { recent: [{ ...sample.recent[0], email: { status: 'accepted', attempts: 0, sent: null } }] },
     { recent: [{ ...sample.recent[0], email: { status: 'accepted', attempts: 0, sent: now } }] },
     { mode: 'preview', recent: [{ ...sample.recent[0], email: { status: 'sending', attempts: 1, sent: null } }] },
@@ -342,9 +381,11 @@ describe('Admin alerts', () => {
       delivery_or_timer_unhealthy: false, delivery_paused: false,
       recent: [{ ...sample.recent[0], sent: now, channel: 'qq' }],
     } } });
-    expect(await screen.findByText('平台已受理')).toBeVisible();
+    const summary = await screen.findByRole('region', { name: '告警概况' });
+    expect(await within(summary).findByText('QQ 已确认')).toBeVisible();
     const history = screen.getByRole('region', { name: '通知记录' });
-    expect(history).toHaveTextContent('QQ 已受理');
+    expect(within(history).getByText('QQ 已确认')).toBeVisible();
+    expect(history).toHaveTextContent('包括平台受理或人工核对');
     expect(history).toHaveTextContent('仍需在目标端确认消息送达');
     expect(screen.queryByText('桌面拉取')).toBeNull();
   });
@@ -414,7 +455,7 @@ describe('Admin alerts', () => {
     expect(screen.getByText('预览模式 · 不外发')).toBeVisible();
     const history = screen.getByRole('region', { name: '通知记录' });
     expect(within(history).getAllByText('桌面已预览')).toHaveLength(2);
-    expect(within(history).queryByText('QQ 已受理')).toBeNull();
+    expect(within(history).queryByText('QQ 已确认')).toBeNull();
     expect(writes()).toEqual([]);
   });
 

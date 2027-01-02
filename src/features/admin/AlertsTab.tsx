@@ -13,12 +13,12 @@ import { EmailReceipt, EmailSummary, validEmail, validReceipt } from './AlertEma
 import { AlertPools, validPools } from './AlertPools';
 import { AlertSources, pointsEnabled, validSources } from './AlertSources';
 import { IncidentDialog } from './IncidentDialog';
-import { positiveId } from './alertHistory';
+import { positiveId, qqHint, qqReceiptLabel } from './alertHistory';
 import { readTime, useAdminRead } from './useAdminRead';
 import './alerts.css';
 
 const deliveryStatus = new Map([
-  ['untested', '暂无回执'], ['preview', '仅预览'], ['accepted', '平台已受理'],
+  ['untested', '暂无回执'], ['preview', '仅预览'], ['accepted', 'QQ 已确认'],
   ['config', '配置不完整'], ['limited', '限流中'], ['timeout', '响应超时'],
   ['quota', '主动消息额度已用完'],
   ['denied', '授权失败'], ['failed', '发送失败'], ['rejected', '平台拒绝'],
@@ -83,6 +83,7 @@ function checked(data: AdminAlerts) {
       typeof row.title === 'string' && [1, 2].includes(row.level) && Number.isFinite(row.since)) ||
     !Array.isArray(data.recent) || !data.recent.every((row) => row && Number.isSafeInteger(row.seq) &&
       typeof row.body === 'string' && Number.isFinite(row.created) && (row.sent === null || Number.isFinite(row.sent))
+      && (row.channel !== 'qq_uncertain' || (row.sent === null && data.mode === 'live'))
       && validReceipt(row.email, data.mode === 'preview'))
   ) throw new Error('告警快照格式异常');
   return data;
@@ -156,16 +157,15 @@ function History({ data, open }: { data: AdminAlerts; open?: OpenDetail }) {
   return (
     <section className="card stack" aria-label="通知记录">
       <h2>通知记录</h2>
-      <p className="hint">{preview ? '此处仅记录模拟投递。' : '平台受理后仍需在目标端确认消息送达。'}
+      <p className="hint">{preview ? '此处仅记录模拟投递。' : qqHint}
         {pointsEnabled(data) && '告警恢复后，历史拒付仍需单独核账。'}</p>
       {rows.length === 0 ? <p className="hint">暂无记录。</p> :
         <ol className="alert-list">
           {rows.map(({ seq, created, body, sent, channel, email, incident_id: id }) => (
             <li key={seq}>
               <div className="alert-receipts">
-                <Badge tone={sent === null ? 'skin' : channel === 'preview' ? 'muted' : 'flesh'}>
-                  {sent === null ? (preview ? '待预览' : email ? 'QQ 待发送' : '待发送') : channel === 'preview' ? (simulated ? '桌面已预览' : '预览') :
-                    channel === 'backup' ? '备用通道受理' : channel === 'qq' ? 'QQ 已受理' : '已处理'}
+                <Badge tone={channel === 'qq_uncertain' ? 'pit' : sent === null ? 'skin' : channel === 'preview' ? 'muted' : 'flesh'}>
+                  {qqReceiptLabel({ sent, channel, email }, preview, simulated ? '桌面已预览' : '预览')}
                 </Badge>
                 {email && <EmailReceipt receipt={email} preview={preview} />}
               </div>

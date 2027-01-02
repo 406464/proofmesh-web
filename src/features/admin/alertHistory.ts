@@ -18,6 +18,17 @@ export function positiveId(value: number | undefined | null): value is number {
   return value != null && Number.isSafeInteger(value) && value > 0;
 }
 
+type Delivery = Pick<AlertEvent, 'sent' | 'channel' | 'email'>;
+
+export const qqHint = '「QQ 已确认」包括平台受理或人工核对。平台受理后仍需在目标端确认消息送达。';
+
+export function qqReceiptLabel({ sent, channel, email }: Delivery, preview: boolean, previewLabel: string) {
+  if (channel === 'qq_uncertain') return 'QQ 待核对';
+  if (sent === null) return preview ? '待预览' : email ? 'QQ 待发送' : '待发送';
+  if (channel === 'preview') return previewLabel;
+  return channel === 'qq' ? 'QQ 已确认' : channel === 'backup' ? '备用通道受理' : '已处理';
+}
+
 const text = (s: string) => typeof s === 'string' && s.trim().length > 0;
 const timestamp = (n: number) => Number.isFinite(n) && n >= 0 && n < 8.64e12;
 
@@ -45,6 +56,7 @@ function checkEvent({ seq, created, kind, body, sent, channel, journal, email }:
   if ((seq !== null && !positiveId(seq)) || !timestamp(created) || !text(body)
     || typeof kind !== 'string' || !Object.hasOwn(eventLabels, kind)
     || (sent !== null && !timestamp(sent)) || (channel !== null && !text(channel))
+    || (channel === 'qq_uncertain' && (sent !== null || preview || seq === null || kind === 'imported'))
     || !validReceipt(email, preview) || (email && (seq === null || kind === 'imported'))
     || typeof state !== 'string' || !Object.hasOwn(journalLabels, state)
     || !Array.isArray(entries) || entries.length > 16) {
