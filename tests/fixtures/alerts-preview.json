@@ -1,0 +1,73 @@
+{
+  "mode": "preview",
+  "sample_age_s": 0,
+  "pending": 0,
+  "oldest_pending_s": 0,
+  "last_qq": "preview",
+  "active": [
+    {
+      "key": "rejected.solve_pool",
+      "level": 2,
+      "since": 1798887311,
+      "title": "解题池近 5 分钟 2 次预算拒付事件，核对结算记录"
+    },
+    {
+      "key": "retry.solve_pool",
+      "level": 2,
+      "since": 1798887311,
+      "title": "解题池近 5 分钟 5 次缺水重试事件，检查队列"
+    }
+  ],
+  "muted_until": 0,
+  "delivery_or_timer_unhealthy": false,
+  "now": 1798887311,
+  "revision": 0,
+  "low_pct": 10,
+  "recover_pct": 15,
+  "pools": [
+    {
+      "id": "solve_pool",
+      "ratio": 1.6666666666666667,
+      "age_s": 1,
+      "rejected": 2,
+      "retry": 5,
+      "covered": false
+    },
+    {
+      "id": "compute_pool",
+      "ratio": 1.6666666666666667,
+      "age_s": 1,
+      "rejected": 0,
+      "retry": 0,
+      "covered": false
+    },
+    {
+      "id": "experiment_pool",
+      "ratio": 1.6666666666666667,
+      "age_s": 1,
+      "rejected": 0,
+      "retry": 0,
+      "covered": false
+    }
+  ],
+  "probes": {
+    "outbox": false,
+    "cluster": false
+  },
+  "recent": [
+    {
+      "seq": 2,
+      "created": 1798887311,
+      "body": "【紧急】解题池近 5 分钟 5 次缺水重试事件，检查队列",
+      "sent": 1798887311,
+      "channel": "preview"
+    },
+    {
+      "seq": 1,
+      "created": 1798887311,
+      "body": "【紧急】解题池近 5 分钟 2 次预算拒付事件，核对结算记录",
+      "sent": 1798887311,
+      "channel": "preview"
+    }
+  ]
+}

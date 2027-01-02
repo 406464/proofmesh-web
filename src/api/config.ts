@@ -11,6 +11,8 @@ import type { BootstrapResponse } from './types';
 export interface InjectedConfig {
   /** Explicit project API mode override. */
   project_api?: 'v4';
+  /** The optional same-origin admin alert service is available at this site. */
+  admin_alerts?: boolean;
   /** Absolute Host base, e.g. "https://host.example/team". Defaults to same origin. */
   api_base?: string;
   /** Pre-resolved bootstrap payload (skips network probing). */
@@ -59,6 +61,12 @@ export function hasPersonalTokensCapability(bootstrap: BootstrapResponse): boole
 /** Host admin control plane (/api/admin). Defaults to true on legacy Hosts without a manifest. */
 export function hasAdminControlCapability(bootstrap: BootstrapResponse): boolean {
   return hasCapability(bootstrap, 'admin-control');
+}
+
+/** Sites sharing one build may enable the monitor independently via bootstrap.js. */
+export function adminAlertsEnabled(): boolean {
+  const override = injectedConfig().admin_alerts;
+  return override === undefined ? import.meta.env.VITE_PM_ALERTS === 'true' : override === true;
 }
 
 /** Planner REST routes (task create, credits, proposals, policy, node guidance/routing/release/counterexample). */
