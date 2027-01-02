@@ -1365,9 +1365,57 @@ export interface AdminAlerts {
   now: number;
   pools?: AdminAlertPool[];
   sources?: AdminAlertSource[];
-  active: { key: string; level: number; since: number; title: string }[];
-  recent: { seq: number; created: number; body: string; sent: number | null; channel: string | null }[];
+  /** Older services do not advertise incident history. */
+  history_days?: number;
+  active: { key: string; level: number; since: number; title: string; incident_id?: number | null }[];
+  recent: { seq: number; created: number; body: string; sent: number | null; channel: string | null; incident_id?: number | null }[];
   probes: { outbox: boolean; cluster: boolean };
+}
+
+export interface AlertHistoryQuery {
+  state?: 'open' | 'resolved';
+  level?: 1 | 2;
+  from?: number;
+  to?: number;
+  q?: string;
+  before?: number;
+}
+
+export interface AlertIncident {
+  id: number;
+  key: string;
+  source: string;
+  level: 1 | 2;
+  started: number;
+  updated: number;
+  resolved: number | null;
+  title: string;
+}
+
+export interface AlertHistoryPage {
+  now: number;
+  items: AlertIncident[];
+  next: number | null;
+}
+
+export interface AlertEvent {
+  seq: number | null;
+  created: number;
+  kind: 'opened' | 'escalated' | 'resolved' | 'imported';
+  body: string;
+  sent: number | null;
+  channel: string | null;
+  journal: {
+    state: 'disabled' | 'pending' | 'unavailable' | 'empty' | 'ok' | 'partial';
+    entries: { ts: number; unit: string; priority: number; summary: string }[];
+  };
+}
+
+export interface AlertDetail {
+  now: number;
+  incident: AlertIncident;
+  advice: string[];
+  events: AlertEvent[];
 }
 
 export type AlertUpdate =

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError } from '@/api/client';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import { commands, reads } from '@/api/endpoints';
@@ -11,6 +11,8 @@ import { uncertainWrite, useAdminConfirm } from './AdminPreview';
 import { AlertControls, destinationLabel, destinations, validThresholds } from './AlertControls';
 import { AlertPools, validPools } from './AlertPools';
 import { AlertSources, pointsEnabled, validSources } from './AlertSources';
+import { IncidentDialog } from './IncidentDialog';
+import { positiveId } from './alertHistory';
 import { readTime, useAdminRead } from './useAdminRead';
 import './alerts.css';
 
@@ -97,7 +99,9 @@ function DesktopRelay({ data, cached }: { data: AdminAlerts; cached: boolean }) 
   );
 }
 
-function Summary({ data, cached }: { data: AdminAlerts; cached: boolean }) {
+type OpenDetail = (id: number) => void;
+
+function Summary({ data, cached, open }: { data: AdminAlerts; cached: boolean; open?: OpenDetail }) {
   const age = data.sample_age_s;
   const muted = data.muted_until > data.now;
   return (
@@ -125,11 +129,14 @@ function Summary({ data, cached }: { data: AdminAlerts; cached: boolean }) {
       <h3>当前告警</h3>
       {data.active.length === 0 ? <p className="hint">本次快照无未恢复告警。结果仅覆盖已接入且有可用数据的监控项。</p> :
         <ul className="alert-list">
-          {data.active.map((item) => (
-            <li key={item.key}>
-              <Badge tone={item.level === 2 ? 'pit' : 'skin'}>{item.level === 2 ? '紧急' : '预警'}</Badge>
-              <strong>{item.title}</strong>
-              <span className="hint">始于 {formatDateTime(item.since)}</span>
+          {data.active.map(({ key, level, title, since, incident_id: id }) => (
+            <li key={key}>
+              <Badge tone={level === 2 ? 'pit' : 'skin'}>{level === 2 ? '紧急' : '预警'}</Badge>
+              <strong>{title}</strong>
+              <span className="hint incident-link">始于 {formatDateTime(since)}
+                {open && positiveId(id) && <button className="button button-small" aria-label={`查看告警 #${id}`}
+                  onClick={() => open(id)}>详情 #{id}</button>}
+              </span>
             </li>
           ))}
         </ul>}
@@ -139,7 +146,7 @@ function Summary({ data, cached }: { data: AdminAlerts; cached: boolean }) {
   );
 }
 
-function History({ data }: { data: AdminAlerts }) {
+function History({ data, open }: { data: AdminAlerts; open?: OpenDetail }) {
   const { recent: rows, relay_preview: simulated } = data;
   const preview = data.mode === 'preview';
   return (
@@ -149,14 +156,17 @@ function History({ data }: { data: AdminAlerts }) {
         {pointsEnabled(data) && '告警恢复后，历史拒付仍需单独核账。'}</p>
       {rows.length === 0 ? <p className="hint">暂无记录。</p> :
         <ol className="alert-list">
-          {rows.map(({ seq, created, body, sent, channel }) => (
+          {rows.map(({ seq, created, body, sent, channel, incident_id: id }) => (
             <li key={seq}>
               <Badge tone={sent === null ? 'skin' : channel === 'preview' ? 'muted' : 'flesh'}>
                 {sent === null ? (preview ? '待预览' : '待发送') : channel === 'preview' ? (simulated ? '桌面已预览' : '预览') :
                   channel === 'backup' ? '备用通道受理' : channel === 'qq' ? 'QQ 已受理' : '已处理'}
               </Badge>
               <span>{body}</span>
-              <span className="hint">#{seq} · {formatDateTime(created)}</span>
+              <span className="hint incident-link">#{seq} · {formatDateTime(created)}
+                {open && positiveId(id) && <button className="button button-small" aria-label={`查看通知 #${seq} 详情`}
+                  onClick={() => open(id)}>详情</button>}
+              </span>
             </li>
           ))}
         </ol>}
@@ -169,6 +179,7 @@ export function AlertsTab() {
   const toast = useToast();
   const [saving, setSaving] = useState(false);
   const [withdrawn, setWithdrawn] = useState(false);
+  const [dialog, setDialog] = useState<'history' | number | null>(null);
   const { isCurrent } = useAdminConfirm('alert-write');
   // Stop polling during a mutation. Explicitly refresh in case React batches
   // the start and end of a fast write into one render.
@@ -185,6 +196,13 @@ export function AlertsTab() {
   const retry = useRetryCountdown(query.error);
   const data = withdrawn ? null : query.data;
   const { error } = query;
+  const days = data?.history_days;
+  const open = positiveId(days) && !error ? setDialog : undefined;
+  const showing = !!data && positiveId(days) && dialog !== null;
+  useEffect(() => {
+    // A renewed session or a service upgrade must not reopen a withdrawn record.
+    if (!showing) setDialog(null);
+  }, [showing]);
 
   async function update(change: AlertUpdate) {
     setSaving(true);
@@ -216,7 +234,7 @@ export function AlertsTab() {
   }
 
   return (
-    <div className="admin-panel admin-alerts">
+    <div className="admin-panel admin-alerts" aria-hidden={showing || undefined}>
       <section className="card stack" aria-label="告警概况">
         <div className="alert-heading">
           <h2>告警概况</h2>
@@ -224,6 +242,7 @@ export function AlertsTab() {
             {data.mode === 'live' ? '实发模式' : data.mode === 'preview' ? '预览模式 · 不外发' : '尚未初始化'}
           </Badge>}
           {data && <span className="hint">读取于 {readTime(query.updatedAt)}</span>}
+          {open && <button className="button button-small button-primary" onClick={() => open('history')}>告警历史</button>}
           <button className="button button-small" disabled={saving || query.loading || retry.blocked} onClick={query.refresh}>
             {retry.blocked ? retry.remainingSeconds + ' 秒后可刷新' : '刷新告警'}
           </button>
@@ -231,14 +250,17 @@ export function AlertsTab() {
         {error ? <p role="alert" className="notice">{data ? '告警刷新失败，正在显示上次快照，暂停编辑。'
           : '暂时无法读取告警，请核对服务接入和管理权限。'}</p> :
           !data && <p role="status" className="hint">正在读取告警…</p>}
-        {data && <Summary data={data} cached={Boolean(error)} />}
+        {withdrawn && <p role="alert" className="notice">告警访问权限已变更，请刷新告警。</p>}
+        {data && <Summary data={data} cached={Boolean(error)} open={open} />}
       </section>
       {data && (
         <>
           <AlertControls data={data} disabled={saving || Boolean(error)} onSave={update} />
-          <History data={data} />
+          <History data={data} open={open} />
         </>
       )}
+      {showing && <IncidentDialog initialView={dialog} days={days} preview={data.mode === 'preview'}
+        close={() => setDialog(null)} deny={() => { setDialog(null); setWithdrawn(true); }} />}
     </div>
   );
 }
