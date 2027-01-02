@@ -162,10 +162,15 @@
   color: var(--muted);
   font-size: var(--fs-sm);
   font-weight: 500;
+  transition: color 0.25s var(--ease), box-shadow 0.3s var(--ease);
 }
 
 :root[data-theme] body .site-nav a:hover {
   color: var(--text);
+}
+
+:root[data-theme] body .site-nav a:active {
+  box-shadow: var(--nm-inset-sm);
 }
 
 :root[data-theme] body .site-nav a[aria-current='page'] {
@@ -562,6 +567,15 @@
   font-weight: 600;
 }
 
+:root[data-theme] body .tabs [role='tab']:active,
+:root[data-theme] body .editor-tabs .editor-tab:active,
+:root[data-theme] body .subtab:active,
+:root[data-theme] body .filter-pill:active,
+:root[data-theme] body .wb-pill:active,
+:root[data-theme] body .profile-range-btn:active {
+  box-shadow: var(--nm-inset-sm);
+}
+
 :root[data-theme] body .filter-pills:not(.sliding-tabs) .filter-pill,
 :root[data-theme] body .wb-pills:not(.sliding-tabs) .wb-pill {
   background: var(--surface-raised);
@@ -890,9 +904,11 @@
   box-shadow: var(--nm-inset-sm);
 }
 
-:root[data-theme] body .qr-art {
+:root[data-theme] body .qr-art,
+:root[data-theme='dark'] body .qr-art {
   border-radius: 14px;
-  box-shadow: 0 10px 22px -16px rgba(60, 54, 30, 0.38);
+  box-shadow: none;
+  animation: none;
 }
 
 :root[data-theme] body .home-leaderboard-card,
