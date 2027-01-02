@@ -1,42 +1,45 @@
-/* --------------------- home current-line backdrop ------------------------- */
+/* ------------------ home flowing light inside grooves --------------------- */
 
 .home {
-  --home-flow-rail: color-mix(in srgb, var(--accent-text) 14%, transparent);
-  --home-flow-light: color-mix(in srgb, var(--accent-text) 46%, transparent);
-  --home-flow-glow: color-mix(in srgb, var(--accent-text) 24%, transparent);
   position: relative;
   isolation: isolate;
-}
-
-:root[data-theme='dark'] .home {
-  --home-flow-rail: color-mix(in srgb, var(--accent-text) 14%, transparent);
-  --home-flow-light: color-mix(in srgb, var(--accent-text) 60%, transparent);
-  --home-flow-glow: color-mix(in srgb, var(--accent-text) 30%, transparent);
 }
 
 /* The current lives in the page's side gutters only. The layer is pinned to the
    viewport and masked open outside the 1040px content column (main / header /
    footer all share that width), so no text sits on it and no card covers it. */
 .home-flow {
+  --groove-channel: var(--well);
+  --groove-shadow: var(--nm-dark);
+  --groove-highlight: var(--nm-light);
+  --groove-flow: color-mix(in srgb, var(--accent-text) 62%, var(--nm-light));
+  --groove-glow: color-mix(in srgb, var(--accent-text) 26%, transparent);
   position: fixed;
   inset: 0;
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
+  opacity: 0.82;
   -webkit-mask-image: linear-gradient(
     to right,
     #000 calc(50% - 560px),
-    transparent calc(50% - 520px),
-    transparent calc(50% + 520px),
+    transparent calc(50% - 510px),
+    transparent calc(50% + 510px),
     #000 calc(50% + 560px)
   );
   mask-image: linear-gradient(
     to right,
     #000 calc(50% - 560px),
-    transparent calc(50% - 520px),
-    transparent calc(50% + 520px),
+    transparent calc(50% - 510px),
+    transparent calc(50% + 510px),
     #000 calc(50% + 560px)
   );
+}
+
+:root[data-theme='dark'] .home-flow {
+  --groove-flow: color-mix(in srgb, var(--accent-text) 82%, var(--nm-light));
+  --groove-glow: color-mix(in srgb, var(--accent-text) 30%, transparent);
+  opacity: 0.86;
 }
 
 .home-flow svg {
@@ -50,52 +53,70 @@
   vector-effect: non-scaling-stroke;
 }
 
+.home-flow-shadow {
+  stroke: var(--groove-shadow);
+  stroke-width: 5.6;
+  opacity: 0.36;
+  transform: translate(-0.9px, -0.9px);
+}
+
+.home-flow-highlight {
+  stroke: var(--groove-highlight);
+  stroke-width: 5.6;
+  opacity: 0.5;
+  transform: translate(0.9px, 0.9px);
+}
+
 .home-flow-rail {
-  stroke: var(--home-flow-rail);
-  stroke-width: 1px;
+  stroke: var(--groove-channel);
+  stroke-width: 3.3;
+  opacity: 0.76;
 }
 
 .home-flow-traces {
-  filter: drop-shadow(0 0 4px var(--home-flow-glow));
+  filter: drop-shadow(0 0 2.5px var(--groove-glow));
 }
 
 .home-flow-trace {
-  stroke: var(--home-flow-light);
-  stroke-width: 1.5px;
+  stroke: var(--groove-flow);
+  stroke-width: 1.5;
   stroke-linecap: round;
-  stroke-dasharray: 126 874;
+  stroke-dasharray: 104 896;
   stroke-dashoffset: 250;
-  animation: home-flow-drift var(--flow-duration, 30s) linear infinite;
+  opacity: 0.68;
+  animation: home-flow-drift var(--flow-duration, 38s) linear infinite;
   animation-delay: var(--flow-delay, 0s);
 }
 
 .home-flow-trace-1 {
-  --flow-duration: 31s;
-  --flow-delay: -7s;
+  --flow-duration: 37s;
+  --flow-delay: -9s;
 }
 
 .home-flow-trace-2 {
-  --flow-duration: 37s;
-  --flow-delay: -21s;
-  stroke-width: 1.25px;
+  --flow-duration: 43s;
+  --flow-delay: -23s;
+  stroke-width: 1.3;
+  stroke-dasharray: 92 908;
 }
 
 .home-flow-trace-3 {
-  --flow-duration: 29s;
-  --flow-delay: -14s;
-  stroke-dasharray: 98 902;
+  --flow-duration: 35s;
+  --flow-delay: -15s;
+  stroke-dasharray: 84 916;
 }
 
 .home-flow-trace-4 {
-  --flow-duration: 35s;
-  --flow-delay: -3s;
-  stroke-width: 1.7px;
+  --flow-duration: 40s;
+  --flow-delay: -4s;
+  stroke-width: 1.7;
+  stroke-dasharray: 112 888;
 }
 
 .home-flow-trace-5 {
-  --flow-duration: 28s;
-  --flow-delay: -18s;
-  stroke-dasharray: 84 916;
+  --flow-duration: 34s;
+  --flow-delay: -19s;
+  stroke-dasharray: 78 922;
 }
 
 @keyframes home-flow-drift {
@@ -107,9 +128,9 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 1120px) {
   .home-flow {
-    opacity: 0.86;
+    display: none;
   }
 }
 

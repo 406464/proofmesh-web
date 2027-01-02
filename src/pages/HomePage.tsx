@@ -1,7 +1,7 @@
 /* Landing page: what ProofMesh is, how to join in one command, where the
  * community lives and how many members are online right now. */
 
-import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { SITE } from '@/config/site';
 import { useSessionAccess } from '@/core/session';
@@ -51,9 +51,13 @@ export function HomePage() {
     <div className="home">
       <div className="home-flow" aria-hidden="true">
         <svg viewBox="0 0 1440 1000" preserveAspectRatio="none" focusable="false">
-          <g className="home-flow-rails">
+          <g className="home-flow-grooves">
             {HOME_FLOW_PATHS.map((d) => (
-              <path key={d} d={d} className="home-flow-rail" />
+              <Fragment key={d}>
+                <path d={d} className="home-flow-shadow" />
+                <path d={d} className="home-flow-highlight" />
+                <path d={d} className="home-flow-rail" />
+              </Fragment>
             ))}
           </g>
           <g className="home-flow-traces">

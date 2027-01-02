@@ -25,44 +25,24 @@ export function ProofExample() {
           {projects ? '看公开研究' : '看任务进度'} <ArrowIcon />
         </Link>
       </div>
-      <svg className="proof-graph" viewBox="0 0 400 192" aria-hidden="true" focusable="false">
-        <g className="proof-wires">
+      <div className="proof-graph" aria-hidden="true">
+        <svg className="proof-wires" viewBox="0 0 400 192" preserveAspectRatio="none" focusable="false">
           <path d="M200 38 C200 68 90 44 90 78 M200 38 C200 68 310 44 310 78" />
           <path d="M90 114 C90 148 200 124 200 154 M310 114 C310 148 200 124 200 154" />
-        </g>
-        <g className="proof-run" key={step}>
-          {step < 2 ? (
-            <path d="M200 38 C200 68 90 44 90 78 M200 38 C200 68 310 44 310 78" />
-          ) : (
-            <path d="M90 114 C90 148 200 124 200 154 M310 114 C310 148 200 124 200 154" />
-          )}
-        </g>
-        <g className="proof-crosshair">
-          <path d="M20 18h10m-5-5v10 M370 18h10m-5-5v10 M20 174h10m-5-5v10 M370 174h10m-5-5v10" />
-          <circle cx="200" cy="96" r="5" />
-          <path d="M188 96h24m-12-12v24" />
-        </g>
-        <g className="proof-part" data-current={step === 0}>
-          <rect x="134" y="2" width="132" height="36" rx="18" />
-          <text x="200" y="26">n (n + 1)</text>
-          <circle cx="200" cy="38" r="3" />
-        </g>
-        <g className="proof-part" data-current={step === 1}>
-          <rect x="21" y="78" width="138" height="36" rx="10" />
-          <text x="90" y="102">n = 2k</text>
-          <rect x="241" y="78" width="138" height="36" rx="10" />
-          <text x="310" y="102">n = 2k + 1</text>
-          {[90, 310].map((x) => <g key={x}>
-            <circle cx={x} cy="78" r="3" />
-            <circle cx={x} cy="114" r="3" />
-          </g>)}
-        </g>
-        <g className="proof-part" data-current={step === 2}>
-          <rect x="109" y="154" width="182" height="36" rx="18" />
-          <text x="200" y="178">2 | n (n + 1)</text>
-          <circle cx="200" cy="154" r="3" />
-        </g>
-      </svg>
+          <g className="proof-run wire-top">
+            <path d="M200 38 C200 68 90 44 90 78" />
+            <path d="M200 38 C200 68 310 44 310 78" />
+          </g>
+          <g className="proof-run wire-bottom">
+            <path d="M90 114 C90 148 200 124 200 154" />
+            <path d="M310 114 C310 148 200 124 200 154" />
+          </g>
+        </svg>
+        <span className="node node-top" data-part="0">n (n + 1)</span>
+        <span className="node node-left" data-part="1">n = 2k</span>
+        <span className="node node-right" data-part="1">n = 2k + 1</span>
+        <span className="node node-bottom" data-part="2">2 | n (n + 1)</span>
+      </div>
       <div className="proof-steps" role="group" aria-label="查看证明步骤">
         {STEPS.map(([title], i) => (
           <button key={title} type="button" aria-pressed={i === step} aria-controls={description} onClick={() => setStep(i)}>

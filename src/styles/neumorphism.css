@@ -839,31 +839,6 @@
   box-shadow: var(--nm-shadow-sm);
 }
 
-:root[data-theme] body .proof-example,
-:root[data-theme='dark'] body .proof-example {
-  border-radius: 26px;
-  background: #1f3323;
-  background-image: none;
-  box-shadow: var(--nm-shadow-sm);
-}
-
-:root[data-theme] body .proof-example::before {
-  display: none;
-}
-
-:root[data-theme='dark'] body .proof-example {
-  background: #152419;
-}
-
-:root[data-theme] body .proof-example-head i {
-  border: 0;
-  background: var(--leaf);
-}
-
-:root[data-theme] body .proof-steps {
-  gap: 4px;
-}
-
 :root[data-theme] body .welcome-banner {
   border: 0;
   border-radius: 18px;
