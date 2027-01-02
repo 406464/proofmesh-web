@@ -19,6 +19,7 @@
 .hero-brand { gap: clamp(12px, 1.4vw, 18px); }
 .hero-brand .hero-logo { width: 54px; height: 54px; flex: none; box-shadow: none; }
 .hero-brand h1 { margin: 0; font-size: clamp(42px, 5.1vw, 62px); letter-spacing: -0.055em; }
+.hero-brand h1 .hero-wordmark { width: auto; height: 1em; color: var(--text); }
 .hero-intro .tagline {
   margin-top: 22px;
   max-width: 27em;

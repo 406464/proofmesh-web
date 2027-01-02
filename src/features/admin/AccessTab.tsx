@@ -12,6 +12,7 @@ import { commands, reads } from '@/api/endpoints';
 import type { TokenRecord } from '@/api/types';
 import { Badge, DataTable, useToast, type DataColumn } from '@/components/ui';
 import { useSession } from '@/core/session';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { AdminPreview, uncertainWrite, useAdminConfirm } from './AdminPreview';
 import { useAdminRead } from './useAdminRead';
 import { formatTimestamp, hasVerifierRole } from './utils';
@@ -113,6 +114,7 @@ export function AccessTab() {
     selectedMember && memberSummaries.some((item) => item.memberId === selectedMember)
       ? selectedMember
       : null;
+  const memberPillsRef = useSlidingIndicator<HTMLDivElement>(effectiveMember ?? '');
 
   const filteredTokens = useMemo(
     () => (effectiveMember ? roleAndSearchMatched.filter((t) => t.member_id === effectiveMember) : roleAndSearchMatched),
@@ -415,7 +417,8 @@ export function AccessTab() {
         </div>
 
         {memberSummaries.length > 1 ? (
-          <div className="admin-member-pills" role="group" aria-label="按成员查看 PAT">
+          <div ref={memberPillsRef} className="admin-member-pills sliding-tabs" role="group" aria-label="按成员查看 PAT">
+            <span className="sliding-indicator" aria-hidden="true" />
             <button
               type="button"
               className="filter-pill"
@@ -433,7 +436,7 @@ export function AccessTab() {
                 aria-pressed={effectiveMember === item.memberId}
                 onClick={() => setSelectedMember((curr) => (curr === item.memberId ? null : item.memberId))}
               >
-                <span className="wb-mono">{item.memberId}</span>
+                <span className="mono-text">{item.memberId}</span>
                 <span className="filter-pill-count">
                   {item.active}/{item.total}
                 </span>

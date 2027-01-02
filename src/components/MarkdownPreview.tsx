@@ -1,6 +1,7 @@
 /* Markdown body + edit/preview tabs used by workbench notes and planner guidance. */
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 
 // Plain guidance should not fetch the parser. Formatted text and math use
 // the same restricted pipeline, but only potential TeX loads KaTeX + fonts.
@@ -102,6 +103,7 @@ export function MarkdownEditor({
   className,
 }: MarkdownEditorProps) {
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
+  const modeTabsRef = useSlidingIndicator<HTMLDivElement>(mode);
   const editTab = useRef<HTMLButtonElement>(null);
   const previewTab = useRef<HTMLButtonElement>(null);
 
@@ -128,7 +130,8 @@ export function MarkdownEditor({
 
   return (
     <>
-      <div className="editor-tabs" role="tablist" aria-label={ariaLabel}>
+      <div ref={modeTabsRef} className="editor-tabs sliding-tabs" role="tablist" aria-label={ariaLabel}>
+        <span className="sliding-indicator" aria-hidden="true" />
         <button
           type="button"
           className="editor-tab"

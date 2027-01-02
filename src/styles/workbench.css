@@ -295,7 +295,7 @@
 
 .wb-pill {
   height: auto;
-  min-height: var(--touch-min, 44px);
+  min-height: 36px;
   padding: 5px 11px;
   border-radius: 999px;
 }
@@ -1267,6 +1267,48 @@
   .wb-task-trigger {
     padding: 16px 16px;
   }
+
+  /* Keep the filter toolbar compact on phones: search + sort share one row and
+   * the status pills scroll horizontally instead of stacking into five rows. */
+  .wb-toolbar-card {
+    padding: 14px 16px;
+  }
+
+  .wb-search-input {
+    flex: 1 1 160px;
+  }
+
+  .wb-filter-groups,
+  .wb-toolbar-card > .stack > .wb-pills {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  .wb-filter-groups {
+    overflow-y: hidden;
+  }
+
+  .wb-filter-groups .wb-pills {
+    flex-wrap: nowrap;
+  }
+
+  .wb-pill {
+    flex: 0 0 auto;
+    min-height: var(--touch-min);
+  }
+}
+
+.wb-filter-bar .cluster input[type='checkbox'] {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 /* Paged branches share a scrollport. Paging cannot move the inspector or

@@ -9,6 +9,7 @@ import { SITE } from '@/config/site';
 import { githubBindingState, useSession, useSessionAccess } from '@/core/session';
 import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { GithubMark, ProofMeshMark } from './icons';
+import { ProofMeshWordmark } from './ProofMeshWordmark';
 import { GithubAvatar } from './GithubAvatar';
 import { ThemeToggle } from './ThemeToggle';
 import { WelcomeLink } from './WelcomeLink';
@@ -75,7 +76,7 @@ export const SiteHeader = memo(function SiteHeader({
     <header className="site-header">
       <Link className="brand" to="/" aria-label="ProofMesh 首页">
         <ProofMeshMark size={26} className="brand-mark" />
-        <span>ProofMesh</span>
+        <ProofMeshWordmark className="brand-wordmark" />
       </Link>
       <div className="header-actions">
         <Link

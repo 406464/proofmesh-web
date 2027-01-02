@@ -1,6 +1,7 @@
 import { useSearchParams } from 'react-router-dom';
 import type { TaskScope } from '@/api/types';
 import { TOPICS, readTaskScope, setTaskScope } from '@/core/taskCatalogue';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 
 export function TaskScopeBar({
   monitor = false,
@@ -13,6 +14,7 @@ export function TaskScopeBar({
 }) {
   const [params, setParams] = useSearchParams();
   const scope = readTaskScope(params);
+  const topicsRef = useSlidingIndicator<HTMLDivElement>(`${monitor ? 'm' : 'w'}:${scope.topic ?? ''}`);
   function change(patch: TaskScope) {
     const nextScope: TaskScope = { ...scope, ...patch };
     if (onScopeChange) {
@@ -24,7 +26,8 @@ export function TaskScopeBar({
   }
   return (
     <div className="stack" data-gap="sm" style={{ marginBottom: 14 }}>
-      <div className={monitor ? 'filter-pills' : 'wb-pills'} role="group" aria-label="按专题筛选任务">
+      <div ref={topicsRef} className={`${monitor ? 'filter-pills' : 'wb-pills'} sliding-tabs`} role="group" aria-label="按专题筛选任务">
+        <span className="sliding-indicator" aria-hidden="true" />
         {([['', '全部专题'], ...TOPICS] as const).map(([id, label]) => (
           <button
             key={id}
