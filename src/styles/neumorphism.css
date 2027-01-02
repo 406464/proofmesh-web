@@ -1074,6 +1074,8 @@
 :root[data-theme] body .stats .stat dd {
   margin-top: 3px;
   gap: 3px;
+  min-width: 0;
+  container-type: inline-size;
 }
 
 :root[data-theme] body .stat-value {
@@ -1085,6 +1087,17 @@
 
 :root[data-theme] body .stat-emphasis .stat-value {
   font-size: 32px;
+}
+
+:root[data-theme] body .stats .stat-value:not(.stat-text) {
+  max-width: 100%;
+  font-size: clamp(14px, 27cqi, 23px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:root[data-theme] body .stats .stat-emphasis .stat-value:not(.stat-text) {
+  font-size: clamp(20px, 36cqi, 32px);
 }
 
 :root[data-theme] body .stat-text {
