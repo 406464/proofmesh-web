@@ -120,7 +120,7 @@
 }
 
 .project-detail-grid code {
-  font: 12.5px/1.5 var(--font-mono);
+  font: 12px/1.5 var(--font-mono);
   word-break: break-all;
 }
 
@@ -135,7 +135,7 @@
 
 .verification-guide code {
   display: inline-block;
-  font: 12.5px/1.5 var(--font-mono);
+  font: 12px/1.5 var(--font-mono);
 }
 
 .project-detail-section {
@@ -184,7 +184,7 @@ details.project-detail-section[data-empty='true'] > summary {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  font: 12.5px/1.55 var(--font-mono);
+  font: 12px/1.55 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -272,7 +272,7 @@ details.project-detail-section[data-empty='true'] > summary {
 }
 
 .project-textarea-mono {
-  font: 12.5px/1.5 var(--font-mono);
+  font: 12px/1.5 var(--font-mono);
   resize: vertical;
 }
 

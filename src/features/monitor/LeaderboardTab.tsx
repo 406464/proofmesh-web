@@ -17,6 +17,7 @@ import { StatusId } from '@/components/StatusId';
 import { formatBoardScore, formatClock, formatCompact, formatInteger, formatMillis, formatPercent, NOT_REPORTED } from '@/core/format';
 import { normalizeProverState, PROVER_STATE_META } from '@/core/proverPresence';
 import { useSessionAccess } from '@/core/session';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { MonitorAccess } from './MonitorAccess';
 import { QueryTime } from './QueryTime';
 import { tierTone } from './types';
@@ -305,15 +306,19 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
   const { client, authEpoch, bootstrapReady, canOpenWorkbench, connected, memberId } = useSessionAccess();
   const canReadBoard = bootstrapReady && canOpenWorkbench;
 
+  const boardKey = canReadBoard ? `monitor-leaderboard:${authEpoch}:${connected}` : null;
+  const [historicalKey, setHistoricalKey] = useState<string | null>(null);
+  const viewingHistorical = boardKey !== null && historicalKey === boardKey;
+
   const leaderboardQuery = useMonitorQuery<HostBoard>({
-    key: canReadBoard ? `monitor-leaderboard:${authEpoch}:${connected}` : null,
-    enabled: active,
+    key: boardKey,
+    enabled: active && !viewingHistorical,
     fetcher: (signal) => reads.leaderboard(client, signal),
   });
 
-  const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
   const hasDualBoards = leaderboardQuery.data?.historical_available === true;
-  const activeScope: 'season' | 'historical' = hasDualBoards && boardScope === 'historical' ? 'historical' : 'season';
+  const activeScope: 'season' | 'historical' = hasDualBoards && viewingHistorical ? 'historical' : 'season';
+  const scopeTabsRef = useSlidingIndicator<HTMLDivElement>(activeScope);
 
   const historicalQuery = useMonitorQuery<HostBoard>({
     key: canReadBoard && activeScope === 'historical' ? `monitor-leaderboard-historical:${authEpoch}` : null,
@@ -639,12 +644,13 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
         </div>
 
         {!unauthorized && hasDualBoards ? (
-          <div className="filter-pills" role="group" aria-label="排行榜口径">
+          <div ref={scopeTabsRef} className="filter-pills sliding-tabs" role="group" aria-label="排行榜口径">
+            <span className="sliding-indicator" aria-hidden="true" />
             <button
               type="button"
               className="filter-pill"
               aria-pressed={activeScope === 'season'}
-              onClick={() => setBoardScope('season')}
+              onClick={() => setHistoricalKey(null)}
             >
               S1 动态积分榜
               <span className="filter-pill-count">{formatInteger(seasonMembers.length)}</span>
@@ -653,7 +659,7 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
               type="button"
               className="filter-pill"
               aria-pressed={activeScope === 'historical'}
-              onClick={() => setBoardScope('historical')}
+              onClick={() => setHistoricalKey(boardKey)}
             >
               历史总贡献榜
               {historicalCount !== null ? (

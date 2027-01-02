@@ -414,7 +414,7 @@ export function ModelTiersTab({ overview, onRefreshOverview }: ModelTiersTabProp
       {catalog.loading && !catalog.data ? <p role="status">正在加载模型目录…</p> : null}
       {catalog.data && !unsupported ? (
         <>
-          <form className="admin-gate-form" onSubmit={(event) => void save(event)}>
+          <form className="admin-gate-form admin-model-form" onSubmit={(event) => void save(event)}>
             <label className="field">
               <span className="field-label">规范 model_id</span>
               <input

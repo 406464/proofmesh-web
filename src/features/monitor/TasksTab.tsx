@@ -14,6 +14,7 @@ import { isInternalTask, matchesTaskScope, readTaskScope, scoped, setTaskScope }
 import { Badge, DataTable, Pager, type DataColumn } from '@/components/ui';
 import { formatInteger, formatSolvabilityTag, NOT_REPORTED } from '@/core/format';
 import { useSessionAccess } from '@/core/session';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 import { MonitorAccess } from './MonitorAccess';
 import { QueryTime } from './QueryTime';
 import {
@@ -305,6 +306,7 @@ function TaskResults({
   onOpen: (row: MonitorTaskRow) => void;
 }) {
   const [search, setSearch] = useState('');
+  const statusTabsRef = useSlidingIndicator<HTMLDivElement>(status);
   const needle = search.trim().toLowerCase();
   const searching = Boolean(needle);
   // Build the search text only for an active search, then reuse it across keystrokes.
@@ -334,7 +336,8 @@ function TaskResults({
           <button type="button" className="button button-small button-quiet"
             onClick={() => { setSearch(''); onClearScope(); }}>清除筛选</button>
         )}
-        <div className="filter-pills" role="group" aria-label="按状态筛选任务">
+        <div ref={statusTabsRef} className="filter-pills sliding-tabs" role="group" aria-label="按状态筛选任务">
+          <span className="sliding-indicator" aria-hidden="true" />
           {STATUS_FILTERS.map((filter) => {
             if (filter.id === 'OTHER' && !includeOther) return null;
             const count = statusCounts ? statusCounts[filter.id] ?? 0

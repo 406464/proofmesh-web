@@ -15,10 +15,11 @@ import { useQuery, type QueryResult } from './hooks';
 import { useSessionAccess } from './session';
 
 export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScope): QueryResult<LiveSnapshot> {
-  const { client, connected, authEpoch, bootstrap, rolesReady } = useSessionAccess();
+  const { client, connected, authEpoch, bootstrap, bootstrapReady, rolesReady } = useSessionAccess();
+  // Wait for the initial bootstrap to avoid anonymous reads for bound GitHub sessions.
   // A freshly entered token must be checked by /health first. A concurrent
   // 401 on a non-probe route would dismiss its form before the error arrives.
-  const ready = !connected || rolesReady || bootstrap.github_bound === true;
+  const ready = bootstrapReady && (!connected || rolesReady || bootstrap.github_bound === true);
   const key = JSON.stringify(['cluster-live', view, authEpoch, scope]);
   const query = useQuery<LiveSnapshot>({
     key,

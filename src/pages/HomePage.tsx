@@ -1,7 +1,7 @@
 /* Landing page: what ProofMesh is, how to join in one command, where the
  * community lives and how many members are online right now. */
 
-import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { SITE } from '@/config/site';
 import { useSessionAccess } from '@/core/session';
@@ -14,6 +14,7 @@ import { ArrowIcon, ProofMeshMark } from '@/components/icons';
 import { OnlineBadge } from '@/components/OnlineBadge';
 import { WelcomeBanner } from '@/features/welcome/WelcomeBanner';
 import { ProofExample } from '@/features/home/ProofExample';
+import { ProofMeshWordmark } from '@/components/ProofMeshWordmark';
 import { useResumeTask } from '@/features/workbench/recentTask';
 import { useInstallation } from '@/features/join/useInstallation';
 import {
@@ -51,9 +52,13 @@ export function HomePage() {
     <div className="home">
       <div className="home-flow" aria-hidden="true">
         <svg viewBox="0 0 1440 1000" preserveAspectRatio="none" focusable="false">
-          <g className="home-flow-rails">
+          <g className="home-flow-grooves">
             {HOME_FLOW_PATHS.map((d) => (
-              <path key={d} d={d} className="home-flow-rail" />
+              <Fragment key={d}>
+                <path d={d} className="home-flow-shadow" />
+                <path d={d} className="home-flow-highlight" />
+                <path d={d} className="home-flow-rail" />
+              </Fragment>
             ))}
           </g>
           <g className="home-flow-traces">
@@ -67,7 +72,10 @@ export function HomePage() {
         <div className="hero-intro">
           <div className="hero-brand">
             <ProofMeshMark size={54} className="hero-logo" />
-            <h1 id="hero-title">{SITE.name}</h1>
+            <h1 id="hero-title">
+              <ProofMeshWordmark className="hero-wordmark" />
+              <span className="sr-only">{SITE.name}</span>
+            </h1>
           </div>
           <p className="tagline">
             {SITE.tagline.split(/(?<=，)/).map((phrase) => (

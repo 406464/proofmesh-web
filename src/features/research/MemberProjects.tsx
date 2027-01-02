@@ -147,7 +147,7 @@ function ProjectListDirectory() {
 
   return (
     <div className="section research-directory">
-      <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-head">
         <div className="stack" data-gap="xs">
           <h1>研究项目</h1>
           <p className="hint">
@@ -159,7 +159,7 @@ function ProjectListDirectory() {
           </p>
         </div>
         {canCreate ? (
-          <div className="cluster">
+          <div className="page-head-actions">
             <button type="button" className="button button-small button-primary" disabled={unverified || session.hostMaintenance} onClick={() => setCreateOpen(true)}>
               新建项目
             </button>
@@ -213,7 +213,7 @@ function ProjectListDirectory() {
             )}
             <div className="stack" data-gap="sm" {...list.listProps}>
               {showParityLabEntry ? (
-                <article className="card" aria-label="Parity-Lab 1218 固定研究台入口">
+                <article className="card" aria-label="LAMPAS 固定研究台入口">
                   <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                     <h2>
                       <Link state={state} to={projectPath(PARITY_LAB_PROJECT_ID)}>{PARITY_LAB_TITLE}</Link>
@@ -329,9 +329,9 @@ function ProjectDetailDirectory({ projectId }: { projectId: string }) {
 
   return (
     <div className="section">
-      <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-head">
         <h1>{parityLab ? PARITY_LAB_NAV_LABEL : '研究项目'}</h1>
-        <div className="cluster">
+        <div className="page-head-actions">
           <Link className="button button-small" to="/workbench">工作台</Link>
           <Link className="button button-small" state={state} to="/projects">全部项目</Link>
         </div>
@@ -431,7 +431,7 @@ function ProjectResourceDetail({
   }, [parityLab, project]);
   return (
     <div className="section">
-      <div className="cluster" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-head">
         <div className="stack" data-gap="xs">
           <h1>{parityLab ? PARITY_LAB_NAV_LABEL : '研究项目'}</h1>
           {project && !conceal ? (
@@ -441,7 +441,7 @@ function ProjectResourceDetail({
             </p>
           ) : null}
         </div>
-        <div className="cluster">
+        <div className="page-head-actions">
           <Link className="button button-small" state={state} to="/projects">全部项目</Link>
           {project && !conceal && source && <span className="hint" id="project-list-source">{source}</span>}
           <Link className="button button-small" state={state} to={projectPath(projectId)}
@@ -487,7 +487,7 @@ export function MemberProjects() {
   if (!session.bootstrapReady) {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         <p role="status">正在读取项目目录…</p>
       </div>
     );
@@ -495,7 +495,7 @@ export function MemberProjects() {
   if (projectApi(session.bootstrap) === 'disabled') {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         <p role="status">当前站点未启用研究项目。</p>
       </div>
     );
@@ -503,7 +503,7 @@ export function MemberProjects() {
   if (session.connected && !session.rolesReady) {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         {session.healthError ? <HealthRecoveryCard /> : <p role="status">正在校验身份…</p>}
       </div>
     );
@@ -511,7 +511,7 @@ export function MemberProjects() {
   if (verifierOnly) {
     return (
       <div className="section">
-        <h1>研究项目</h1>
+        <div className="page-head"><h1>研究项目</h1></div>
         <MemberAuthGate verifierOnly surfaceLabel="研究项目" />
       </div>
     );
