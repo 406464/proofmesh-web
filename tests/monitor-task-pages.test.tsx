@@ -122,6 +122,33 @@ describe('anonymous live task pages', () => {
     expect(probes).toBe(2);
   });
 
+  it('honors an HTTP-date before rechecking a withdrawn OTHER filter and stays paged', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2027-01-02T00:00:00Z'));
+    const other = page(1) + '&status=OTHER';
+    const retryAfter = new Date(Date.now() + 90_000).toUTCString();
+    let probes = 0;
+    const requests = open({
+      [boot]: () => {
+        probes++;
+        if (probes === 1) return enabled;
+        if (probes === 2) return { status: 503, headers: { 'Retry-After': retryAfter }, body: {} };
+        return { body: { github_enabled: false, live_task_pages: true } };
+      },
+      [other]: { status: 400, body: { error: 'invalid_live_task_page' } },
+    }, '/monitor?tab=tasks&status=OTHER');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
+    await waitFor(() => expect(probes).toBe(2));
+    for (let elapsed = 0; elapsed < 90_000; elapsed += POLL_INTERVAL_MS) {
+      expect(probes).toBe(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
+    }
+    expect(await screen.findByText('task-1')).toBeVisible();
+    expect(probes).toBe(3);
+    expect(requests().at(-1)).toBe(page(1));
+    expect(requests()).not.toContain(full);
+  });
+
   it.each([429, 503])('does not enable unbounded reads if bootstrap fails with %i', async status => {
     let probes = 0;
     const requests = open({
