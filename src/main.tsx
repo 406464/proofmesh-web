@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/global.css';
+import './styles/neumorphism.css';
 import App from './App';
 import { installChunkLoadRecovery } from './core/chunkRecovery';
 import { seedDevToken } from './core/session';
