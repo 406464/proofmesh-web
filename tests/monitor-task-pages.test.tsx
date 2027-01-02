@@ -135,6 +135,35 @@ describe('anonymous live task pages', () => {
     expect(probes).toBe(2);
   });
 
+  it.each([
+    ['temporary outage', { status: 503, body: {} }, 60],
+    ['rate limit', { status: 429, headers: { 'Retry-After': '90' }, body: {} }, 90],
+    ['mixed deployment', enabled, 60],
+  ] as const)('rechecks a persistent mismatch after a %s without probing on every poll', async (_, second, seconds) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    let probes = 0;
+    const old = { body: sampleSnapshot() };
+    const requests = open({
+      [boot]: () => {
+        probes++;
+        if (probes === 1) return enabled;
+        return probes === 2 ? second : { body: { github_enabled: false } };
+      },
+      [page(1)]: old,
+      [full]: old,
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
+    await waitFor(() => expect(probes).toBe(2));
+    for (let elapsed = 0; elapsed < seconds * 1000; elapsed += POLL_INTERVAL_MS) {
+      expect(probes).toBe(2);
+      expect(requests()).not.toContain(full);
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
+    }
+    expect(probes).toBe(3);
+    expect(await screen.findByText('L-a')).toBeVisible();
+    expect(requests().filter(path => path === full)).toHaveLength(1);
+  });
+
   it('requests one page at a time and keeps global and scoped counts distinct', async () => {
     const merged = page(1) + '&status=MERGED';
     const requests = open({ [merged]: reply(1, rows, 'MERGED') });

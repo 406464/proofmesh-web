@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { ApiError } from '@/api/client';
 import { POLL_INTERVAL_MS } from '@/api/config';
 import type { LiveSnapshot } from '@/api/live';
 import { useQuery } from '@/core/hooks';
@@ -8,6 +9,8 @@ import { useSessionAccess } from '@/core/session';
 import { readTaskScope, scoped } from '@/core/taskCatalogue';
 import { hasExactTaskStatusCounts, parseMonitorTab } from './types';
 import { canPageTasks, checkedTaskPage, needsTaskCapabilityCheck, supportsOtherStatus, taskPageRequest, type TaskSnapshot } from './taskPage';
+
+const CAPABILITY_RECHECK_MS = 60_000;
 
 // The committed route starts the active read in parallel with the UI chunk.
 // These hooks stay mounted across tabs, so the last snapshot is available
@@ -38,17 +41,22 @@ export function useMonitorSources() {
       signal, validatePage: (snapshot) => checkedTaskPage(snapshot, request),
     }),
   });
-  // A rolling downgrade can ignore view=task_page. Probe once per mismatch
-  // episode, then let bootstrap select the legacy view or keep polling pages.
-  const probed = useRef<number | null>(null);
+  // Reuse the next failed page poll instead of scheduling a background timer.
+  // A transient outage or a different replica may leave bootstrap unchanged.
+  const probe = useRef<{ epoch: number; nextAt: number } | null>(null);
   useEffect(() => {
-    if (!paged || (pageQuery.data && !pageQuery.error)) {
-      probed.current = null;
-    } else if (tasksReady && probed.current !== authEpoch && needsTaskCapabilityCheck(pageQuery.error, request.status)) {
-      probed.current = authEpoch;
-      void recheckLiveCapabilities().catch(() => undefined);
-    }
-  }, [paged, tasksReady, pageQuery.data, pageQuery.error, request.status, authEpoch, recheckLiveCapabilities]);
+    if (!paged || !tasksReady || !needsTaskCapabilityCheck(pageQuery.error, request.status)) return;
+    if (probe.current?.epoch === authEpoch && Date.now() < probe.current.nextAt) return;
+    const attempt = { epoch: authEpoch, nextAt: Infinity };
+    probe.current = attempt;
+    void recheckLiveCapabilities().then(
+      () => { attempt.nextAt = Date.now() + CAPABILITY_RECHECK_MS; },
+      (error: unknown) => {
+        const deadline = error instanceof ApiError ? error.retryAfterAt : undefined;
+        attempt.nextAt = Math.max(Date.now() + CAPABILITY_RECHECK_MS, deadline ?? 0);
+      },
+    );
+  }, [paged, tasksReady, pageQuery.error, request.status, authEpoch, recheckLiveCapabilities]);
   const allTasksQuery = useLiveSnapshot(
     'tasks',
     (tasksReady && !paged && !scopedTasks) || (overviewReady && (!compactOverview || summaryCountsDegraded)),
