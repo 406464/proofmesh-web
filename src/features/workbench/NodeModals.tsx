@@ -1,6 +1,6 @@
 /* Planner/Admin node-level action modals: guidance, routing, dispatch, replan, counterexample review. */
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { commands, mcpToolResult } from '@/api/endpoints';
 import type {
@@ -844,6 +844,11 @@ function CounterexampleForm({
   const [reviewNote, setReviewNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -866,8 +871,9 @@ function CounterexampleForm({
           : `已驳回反例 #${evidence.failure_id}`,
         { tone: 'success' },
       );
+      // Refresh even after Escape, but never close a newer review, including a reopen of the same evidence.
       onSaved();
-      onClose();
+      if (mounted.current) onClose();
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../src/components/ui';
 import { SessionProvider } from '../src/core/session';
@@ -7,7 +7,7 @@ import { mockHost } from './helpers';
 
 afterEach(() => vi.unstubAllGlobals());
 
-function review(id: number, status = 'OPEN', open = true) {
+function review(id: number, status = 'OPEN', open = true, handlers = { onClose: vi.fn(), onSaved: vi.fn() }) {
   return (
     <SessionProvider>
       <ToastProvider>
@@ -19,8 +19,7 @@ function review(id: number, status = 'OPEN', open = true) {
             failure_id: id, disposition: 'PENDING', instance: 'example',
             lhs_lower_bound: '2', rhs_upper_bound: '1', reproduction: 'fixture',
           }}
-          onClose={() => undefined}
-          onSaved={() => undefined}
+          {...handlers}
         />
       </ToastProvider>
     </SessionProvider>
@@ -44,8 +43,9 @@ it('preserves an immediate dismissal from the moment the review dialog receives 
     fireEvent.change(dialog.getByLabelText(/复核说明/), { target: { value: 'checked' } });
   };
   document.addEventListener('focusin', choose, { once: true });
+  const handlers = { onClose: vi.fn(), onSaved: vi.fn() };
   try {
-    render(review(692));
+    render(review(692, 'OPEN', true, handlers));
   } finally {
     document.removeEventListener('focusin', choose);
   }
@@ -54,9 +54,33 @@ it('preserves an immediate dismissal from the moment the review dialog receives 
   expect(screen.getByLabelText(/复核说明/)).toHaveValue('checked');
   fireEvent.click(screen.getByRole('button', { name: '驳回反例' }));
   expect(await screen.findByText('已驳回反例 #692')).toBeVisible();
+  expect(handlers.onSaved).toHaveBeenCalledTimes(1);
+  expect(handlers.onClose).toHaveBeenCalledTimes(1);
   expect(calls.filter(call => call.method === 'POST')).toEqual([
     { method: 'POST', path, body: { failure_id: 692, decision: 'dismiss', review_note: 'checked' } },
   ]);
+});
+
+it.each([692, 693])('refreshes after a late success without closing the reopened review #%i', async (id) => {
+  const { fetchMock } = mockHost({ '/api/web/bootstrap': { body: { github_enabled: false } } });
+  const handlers = { onClose: vi.fn(), onSaved: vi.fn() };
+  const { rerender } = render(review(692, 'OPEN', true, handlers));
+  fireEvent.change(screen.getByLabelText(/裁决结论/), { target: { value: 'dismiss' } });
+  fireEvent.change(screen.getByLabelText(/复核说明/), { target: { value: 'first' } });
+  let finish!: (response: Response) => void;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  fireEvent.click(screen.getByRole('button', { name: '驳回反例' }));
+  expect(screen.getByRole('button', { name: '提交中…' })).toBeDisabled();
+  fireEvent.keyDown(screen.getByLabelText(/复核说明/), { key: 'Escape' });
+  expect(handlers.onClose).toHaveBeenCalledTimes(1);
+  rerender(review(692, 'OPEN', false, handlers));
+  rerender(review(id, 'OPEN', true, handlers));
+  fireEvent.change(screen.getByLabelText(/复核说明/), { target: { value: 'new draft' } });
+
+  await act(async () => finish(Response.json({ failure_id: 692, disposition: 'DISMISSED' })));
+  expect(handlers.onSaved).toHaveBeenCalledTimes(1);
+  expect(handlers.onClose).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText(/复核说明/)).toHaveValue('new draft');
 });
 
 it('keeps the current draft only for the same evidence and honors locked node states', () => {
