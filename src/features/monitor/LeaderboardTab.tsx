@@ -306,14 +306,17 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
   const { client, authEpoch, bootstrapReady, canOpenWorkbench, connected, memberId } = useSessionAccess();
   const canReadBoard = bootstrapReady && canOpenWorkbench;
 
+  const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
+  const [hasDualBoardsSeen, setHasDualBoardsSeen] = useState(false);
+
   const leaderboardQuery = useMonitorQuery<HostBoard>({
     key: canReadBoard ? `monitor-leaderboard:${authEpoch}:${connected}` : null,
-    enabled: active,
+    enabled: active && (boardScope === 'season' || !hasDualBoardsSeen),
     fetcher: (signal) => reads.leaderboard(client, signal),
   });
 
-  const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
   const hasDualBoards = leaderboardQuery.data?.historical_available === true;
+  if (hasDualBoards && !hasDualBoardsSeen) setHasDualBoardsSeen(true);
   const activeScope: 'season' | 'historical' = hasDualBoards && boardScope === 'historical' ? 'historical' : 'season';
   const scopeTabsRef = useSlidingIndicator<HTMLDivElement>(activeScope);
 

@@ -37,7 +37,7 @@ import {
 } from 'react-router-dom';
 import { basePath, relocateBareAuthCallback } from '@/core/base';
 import { activeNoticeQueue, sanitizeLegacyNoticeLocation, SiteNoticesProvider, useNoticeState, useSiteNotices } from '@/core/notices';
-import { SessionProvider, useSession } from '@/core/session';
+import { SessionProvider, useSession, useSessionAccess } from '@/core/session';
 import { SiteHeader } from '@/components/SiteHeader';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ConfirmProvider, SiteNoticeBar, ToastProvider } from '@/components/ui';
@@ -182,8 +182,17 @@ function RouteNavigationEffect() {
   return null;
 }
 
-function Layout() {
+function GithubLogoutBanner() {
   const { bootstrap, githubLogoutFailed } = useSession();
+  if (!githubLogoutFailed || !bootstrap.github_username) return null;
+  return (
+    <p role="alert" className="notice">
+      未能确认退出登录，请重试。当前账号可能仍处于登录状态。
+    </p>
+  );
+}
+
+function Layout() {
   const notices = useSiteNotices();
   const noticeState = useNoticeState();
   const unreadNoticeCount = activeNoticeQueue(notices, noticeState).length;
@@ -194,9 +203,7 @@ function Layout() {
         跳到正文
       </a>
       <SiteHeader noticeCount={unreadNoticeCount} onPrefetchRoute={prefetchRoute} />
-      {githubLogoutFailed && bootstrap.github_username ? (
-        <p role="alert" className="notice">未能确认退出登录，请重试。当前账号可能仍处于登录状态。</p>
-      ) : null}
+      <GithubLogoutBanner />
       <SiteNoticeBar notices={notices} />
       <main id="content" tabIndex={-1}>
         <RouteOutlet />
@@ -209,7 +216,7 @@ function Layout() {
 /** Footer 只保留 Host 版本号标示：群号、复制按钮、反馈链接与提醒小字都已移除，
  *  相关入口改由首页与成员接入页承载。 */
 function SiteFooter() {
-  const { bootstrap } = useSession();
+  const { bootstrap } = useSessionAccess();
   return (
     <footer className="site-footer">
       <span>ProofMesh{bootstrap.version ? ` · Host v${bootstrap.version}` : ''}</span>
