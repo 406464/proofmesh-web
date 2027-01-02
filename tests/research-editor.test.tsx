@@ -201,8 +201,8 @@ describe('research editor lifecycle', () => {
     const { calls } = open('parity-lab-1218', {
       '/api/v4/projects/parity-lab-1218': { body: { ...project, project_id: 'parity-lab-1218' } },
     });
-    await screen.findByRole('button', { name: '仅绑定 parity-725 研究台' });
-    expect(screen.queryByText('绑定 parity-725 v0.1.0')).toBeNull();
+    await screen.findByRole('button', { name: '仅绑定 LAMPAS 研究台' });
+    expect(screen.queryByText('绑定 LAMPAS v0.1.0')).toBeNull();
     expect(screen.queryByRole('checkbox', { name: /同步发布/ })).toBeNull();
     expect(calls.every(({ method }) => method === 'GET')).toBe(true);
   });
