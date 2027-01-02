@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowIcon } from '@/components/icons';
 import { projectApi } from '@/api/config';
 import { useSessionAccess } from '@/core/session';
+import { useSlidingIndicator } from '@/core/useSlidingIndicator';
 
 const STEPS = [
   ['拆分', '相邻两个自然数的乘积一定是偶数吗？从第一个数的奇偶性入手。'],
@@ -16,6 +17,7 @@ export function ProofExample() {
   const { bootstrap, bootstrapReady } = useSessionAccess();
   const projects = bootstrapReady && projectApi(bootstrap) !== 'disabled';
   const [step, setStep] = useState(0);
+  const stepsRef = useSlidingIndicator<HTMLDivElement>(step);
   const description = useId();
   return (
     <section className="proof-example" aria-label="协作证明示例" data-step={step}>
@@ -43,7 +45,8 @@ export function ProofExample() {
         <span className="node node-right" data-part="1">n = 2k + 1</span>
         <span className="node node-bottom" data-part="2">2 | n (n + 1)</span>
       </div>
-      <div className="proof-steps" role="group" aria-label="查看证明步骤">
+      <div ref={stepsRef} className="proof-steps sliding-tabs" role="group" aria-label="查看证明步骤">
+        <span className="sliding-indicator" aria-hidden="true" />
         {STEPS.map(([title], i) => (
           <button key={title} type="button" aria-pressed={i === step} aria-controls={description} onClick={() => setStep(i)}>
             <span aria-hidden="true">0{i + 1}</span>{title}
