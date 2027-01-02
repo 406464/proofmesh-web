@@ -131,9 +131,13 @@ export function ModelTiersTab({ overview, overviewUpdatedAt, overviewError, onRe
     [models],
   );
   const stale = Boolean(editing && versionById.get(editing.model_id) !== editing.version);
-  // A restart can lower the version, or reuse it with a different digest.
-  // Compare the full overview identity, never the provisional POST result.
-  const revision = overviewTierReload ? JSON.stringify([overviewTierReload.version, overviewTierReload.digest]) : null;
+  // Version restarts at 1 and the rules digest excludes audit history.
+  // A put/delete followed by a restart can leave both values unchanged.
+  const revision = JSON.stringify([
+    overview?.live?.runtime?.host_started_at,
+    overviewTierReload?.version,
+    overviewTierReload?.digest,
+  ]);
   const observed = useRef({ revision, overviewUpdatedAt, overviewReady });
   const [refreshAfter, setRefreshAfter] = useState<{ overview: AdminOverview; at?: number } | null>(null);
   const { refresh } = catalog;
@@ -146,10 +150,10 @@ export function ModelTiersTab({ overview, overviewUpdatedAt, overviewError, onRe
       refresh();
       return;
     }
-    // Enabling the initial query already starts a read. Retry a transient
-    // directory failure only on a subsequent successful overview poll.
+    // Enabling the initial query already starts a read. Retry on the next
+    // successful overview poll even when a legacy Host omits tier_reload.
     if (!last.overviewReady || !overview || overviewError) return;
-    const retry = revision && catalog.error && !unsupported && !catalog.loading && last.overviewUpdatedAt !== overviewUpdatedAt;
+    const retry = catalog.error && !unsupported && !catalog.loading && last.overviewUpdatedAt !== overviewUpdatedAt;
     if (last.revision !== revision || retry) refresh();
   }, [overview, overviewError, overviewUpdatedAt, overviewReady, revision, refreshAfter, refresh,
     catalog.error, catalog.loading, unsupported]);

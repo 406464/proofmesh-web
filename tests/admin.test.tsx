@@ -3009,6 +3009,44 @@ describe('Model directory management', () => {
     }
   });
 
+  it.each(['restart', 'rollback'])('refreshes history once after a %s with the same version and digest', async (mode) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let switched = false;
+      const { calls } = mockHost(routes({
+        'GET /api/admin/overview': () => {
+          const body = sampleOverview({
+            tier_reload: { version: 1, digest: 'unchanged', global_rule_count: 0, member_rule_count: 0, member_count: 0 },
+          });
+          if (switched) body.live.runtime.host_started_at = NOW - 60;
+          return { body };
+        },
+        'GET /api/admin/model-tiers': () => {
+          if (switched && mode === 'rollback') return { body: { models: [row] } };
+          // Adding and deleting a temporary model changes only the audit after restart.
+          const audit = switched ? ['delete', 'put'].map(action => ({
+            action, actor: 'other-admin', model_id: 'temporary-model', aliases: [], changed_at: NOW,
+          })) : [];
+          return { body: { models: [{ ...row, source: 'override' }], audit } };
+        },
+      }));
+      renderAdmin('/admin?tab=models');
+      fireEvent.click(await screen.findByText('最近变更审计'));
+      fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+      const aliases = screen.getByLabelText('别名（逗号或换行分隔）');
+      fireEvent.change(aliases, { target: { value: 'unsaved-alias' } });
+      switched = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
+      if (mode === 'rollback') expect(screen.queryByText('最近变更审计')).toBeNull();
+      else expect(screen.getAllByText('temporary-model')).toHaveLength(2);
+      expect(aliases).toHaveValue('unsaved-alias');
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
+      expect(calls.filter(call => call.path === '/api/admin/model-tiers')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks stale history on a failed refresh and retries on the next overview, not in a loop', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -3042,6 +3080,31 @@ describe('Model directory management', () => {
       expect(screen.getByText('example-model')).toBeVisible();
       await poll();
       expect(reads()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers after a failed directory read on a Host without tier metadata', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { current, reads, poll } = changingDirectory();
+      fireEvent.click(await screen.findByText('最近变更审计'));
+      current.legacy = true;
+      current.offline = true;
+      await poll();
+      expect(screen.getByRole('alert')).toHaveTextContent('directory offline');
+      expect(screen.getByRole('button', { name: '编辑' })).toBeDisabled();
+      current.offline = false;
+      current.overviewOffline = true;
+      await poll();
+      expect(reads()).toBe(2);
+      current.overviewOffline = false;
+      await poll();
+      expect(screen.queryByText('最近变更审计')).toBeNull();
+      expect(screen.getByRole('button', { name: '编辑' })).toBeEnabled();
+      await poll();
+      expect(reads()).toBe(3);
     } finally {
       vi.useRealTimers();
     }
