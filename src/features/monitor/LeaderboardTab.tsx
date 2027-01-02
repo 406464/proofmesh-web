@@ -306,15 +306,18 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
   const { client, authEpoch, bootstrapReady, canOpenWorkbench, connected, memberId } = useSessionAccess();
   const canReadBoard = bootstrapReady && canOpenWorkbench;
 
+  const boardKey = canReadBoard ? `monitor-leaderboard:${authEpoch}:${connected}` : null;
+  const [historicalKey, setHistoricalKey] = useState<string | null>(null);
+  const viewingHistorical = boardKey !== null && historicalKey === boardKey;
+
   const leaderboardQuery = useMonitorQuery<HostBoard>({
-    key: canReadBoard ? `monitor-leaderboard:${authEpoch}:${connected}` : null,
-    enabled: active,
+    key: boardKey,
+    enabled: active && !viewingHistorical,
     fetcher: (signal) => reads.leaderboard(client, signal),
   });
 
-  const [boardScope, setBoardScope] = useState<'season' | 'historical'>('season');
   const hasDualBoards = leaderboardQuery.data?.historical_available === true;
-  const activeScope: 'season' | 'historical' = hasDualBoards && boardScope === 'historical' ? 'historical' : 'season';
+  const activeScope: 'season' | 'historical' = hasDualBoards && viewingHistorical ? 'historical' : 'season';
   const scopeTabsRef = useSlidingIndicator<HTMLDivElement>(activeScope);
 
   const historicalQuery = useMonitorQuery<HostBoard>({
@@ -647,7 +650,7 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
               type="button"
               className="filter-pill"
               aria-pressed={activeScope === 'season'}
-              onClick={() => setBoardScope('season')}
+              onClick={() => setHistoricalKey(null)}
             >
               S1 动态积分榜
               <span className="filter-pill-count">{formatInteger(seasonMembers.length)}</span>
@@ -656,7 +659,7 @@ export const LeaderboardTab = memo(function LeaderboardTab({ snapshot, active, f
               type="button"
               className="filter-pill"
               aria-pressed={activeScope === 'historical'}
-              onClick={() => setBoardScope('historical')}
+              onClick={() => setHistoricalKey(boardKey)}
             >
               历史总贡献榜
               {historicalCount !== null ? (

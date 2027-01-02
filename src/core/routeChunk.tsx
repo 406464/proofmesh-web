@@ -1,11 +1,15 @@
 import { useEffect, useState, type ComponentType } from 'react';
 
 export function canPrefetchCode(): boolean {
-  const { connection } = navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string };
-  };
-  return navigator.onLine !== false && !connection?.saveData &&
-    connection?.effectiveType !== '2g' && connection?.effectiveType !== 'slow-2g';
+  try {
+    const { connection } = navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    };
+    return navigator.onLine !== false && !connection?.saveData &&
+      connection?.effectiveType !== '2g' && connection?.effectiveType !== 'slow-2g';
+  } catch {
+    return true;
+  }
 }
 
 /**

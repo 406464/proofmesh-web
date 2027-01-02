@@ -15,10 +15,12 @@ import { useQuery, type QueryResult } from './hooks';
 import { useSessionAccess } from './session';
 
 export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScope): QueryResult<LiveSnapshot> {
-  const { client, connected, authEpoch, bootstrap, rolesReady } = useSessionAccess();
+  const { client, connected, authEpoch, bootstrap, bootstrapReady, rolesReady } = useSessionAccess();
+  // Wait for bootstrapReady so signed-in GitHub users do not fire a wasted
+  // anonymous cluster/live?public=1 request that gets aborted on bootstrap resolve.
   // A freshly entered token must be checked by /health first. A concurrent
   // 401 on a non-probe route would dismiss its form before the error arrives.
-  const ready = !connected || rolesReady || bootstrap.github_bound === true;
+  const ready = bootstrapReady && (!connected || rolesReady || bootstrap.github_bound === true);
   const query = useQuery<LiveSnapshot>({
     key: JSON.stringify(['cluster-live', view, authEpoch, scope]),
     interval: POLL_INTERVAL_MS,
@@ -29,12 +31,17 @@ export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScop
 
   const { refresh } = query;
   const connectedRef = useRef(connected);
+  const wasReadyRef = useRef(enabled && ready);
   useEffect(() => {
+    const activeNow = enabled && ready;
+    const wasReady = wasReadyRef.current;
+    wasReadyRef.current = activeNow;
     if (connectedRef.current === connected) return;
     connectedRef.current = connected;
-    // Re-enabling the query after a token probe already starts a fresh read.
-    if (ready) refresh();
-  }, [connected, ready, refresh]);
+    // Only refresh when the query was already active; transitioning from
+    // disabled -> enabled already triggers a fresh read in useQuery.
+    if (wasReady && activeNow) refresh();
+  }, [connected, enabled, ready, refresh]);
 
   return query;
 }

@@ -108,8 +108,8 @@ function useOwnedNotices({ session, scope }: ReturnType<typeof useNoticeScope>, 
       // React StrictMode may tear down a just-mounted subscription immediately.
       await Promise.resolve();
       signal.throwIfAborted();
-      // A path-only ETag cannot distinguish two roles of the same member.
-      const data = await client.get<SiteNoticesResponse>(paths.siteNotices(), { signal, noCache: true });
+      // Session/role changes already invalidate the ApiClient ETag cache.
+      const data = await client.get<SiteNoticesResponse>(paths.siteNotices(), { signal });
       if (Array.isArray(data?.notices) && !signal.aborted) {
         // Respect an explicit private flag even if a proxy handed a guest an
         // incorrect response. Older Hosts may omit this field on public rows.
