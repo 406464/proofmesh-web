@@ -1495,10 +1495,27 @@
   :root[data-theme] body .wb-pill,
   :root[data-theme] body .button,
   :root[data-theme] body .button-small,
-  :root[data-theme] body .icon-button,
   :root[data-theme] body .copy-button,
   :root[data-theme] body .text-button {
     min-height: var(--touch-min);
+  }
+
+  :root[data-theme] body .icon-button,
+  :root[data-theme] body .theme-toggle {
+    width: var(--touch-min);
+    height: var(--touch-min);
+  }
+}
+
+@media (max-width: 520px) {
+  :root[data-theme] body .header-actions {
+    gap: 4px;
+  }
+}
+
+@media (max-width: 380px) {
+  :root[data-theme] body .header-actions {
+    gap: 2px;
   }
 }
 
