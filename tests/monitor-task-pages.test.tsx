@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, getConfig, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionProvider, useSession } from '../src/core/session';
@@ -38,6 +38,11 @@ function open(routes: Record<string, Route>, path = '/monitor?tab=tasks') {
 beforeEach(() => localStorage.clear());
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+// RTL waitFor polls with the frozen setInterval, and a probe need not mutate
+// the DOM. Vitest polls on a real timer. A zero step keeps Retry-After exact.
+const waitForProbe = (check: () => void) =>
+  vi.waitFor(check, { interval: 0, timeout: getConfig().asyncUtilTimeout });
+
 describe('anonymous live task pages', () => {
   const boot = '/api/web/bootstrap';
   const enabled = { body: { github_enabled: false, live_task_pages: true, live_task_other_status: true } };
@@ -74,7 +79,7 @@ describe('anonymous live task pages', () => {
     });
     render(<MemoryRouter initialEntries={['/monitor?tab=tasks']}><SessionProvider><MonitorPage /></SessionProvider></MemoryRouter>);
     await screen.findByRole('alert');
-    await waitFor(() => expect(probes).toBe(2));
+    await waitForProbe(() => expect(probes).toBe(2));
     fireEvent.click(await screen.findByRole('button', { name: '重试读取快照' }));
     expect(await screen.findByText('task-1')).toBeVisible();
     await act(async () => { release(); });
@@ -110,7 +115,7 @@ describe('anonymous live task pages', () => {
     );
     const { rerender } = render(view(true));
     await screen.findByRole('alert');
-    await waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    await waitForProbe(() => expect(probe).toHaveBeenCalledTimes(2));
     rerender(view(false));
     rerender(view(true));
     await screen.findByRole('alert');
@@ -153,7 +158,7 @@ describe('anonymous live task pages', () => {
       },
     });
     expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
-    await waitFor(() => expect(probes).toBe(2));
+    await waitForProbe(() => expect(probes).toBe(2));
     for (let i = 0; i < 2; i++) await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
     expect(await screen.findByText('task-1')).toBeVisible();
     expect(validators).toEqual([null, null, null]);
@@ -226,7 +231,7 @@ describe('anonymous live task pages', () => {
       [other]: { status: 400, body: { error: 'invalid_live_task_page' } },
     }, '/monitor?tab=tasks&status=OTHER');
     expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
-    await waitFor(() => expect(probes).toBe(2));
+    await waitForProbe(() => expect(probes).toBe(2));
     for (let elapsed = 0; elapsed < 90_000; elapsed += POLL_INTERVAL_MS) {
       expect(probes).toBe(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
@@ -268,7 +273,7 @@ describe('anonymous live task pages', () => {
       [full]: old,
     });
     expect(await screen.findByRole('alert')).toHaveTextContent(/分页/);
-    await waitFor(() => expect(probes).toBe(2));
+    await waitForProbe(() => expect(probes).toBe(2));
     for (let elapsed = 0; elapsed < seconds * 1000; elapsed += POLL_INTERVAL_MS) {
       expect(probes).toBe(2);
       expect(requests()).not.toContain(full);
