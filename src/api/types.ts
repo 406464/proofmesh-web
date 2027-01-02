@@ -1341,6 +1341,22 @@ export interface AdminAlertSource {
   detail: string;
 }
 
+/** Optional parallel email delivery. No mail addresses or server settings. */
+export interface AlertEmailSummary {
+  status: 'untested' | 'preview' | 'accepted' | 'config' | 'failed' | 'uncertain' | 'route_changed' | 'sending';
+  worker_age_s: number | null;
+  pending: number;
+  oldest_pending_s: number;
+  uncertain: number;
+  retrying: number;
+}
+
+export interface AlertEmailReceipt {
+  status: 'pending' | 'sending' | 'retry' | 'uncertain' | 'accepted' | 'preview';
+  sent: number | null;
+  attempts: number;
+}
+
 /** Optional alert service on the admin origin. All timestamps are Unix seconds. */
 export interface AdminAlerts {
   revision: number;
@@ -1358,6 +1374,7 @@ export interface AdminAlerts {
   /** Destination kind only. A relay may keep that choice on the desktop. */
   qq_target?: 'private' | 'group' | 'relay' | 'unset' | 'invalid';
   last_qq: string;
+  email?: AlertEmailSummary;
   delivery_or_timer_unhealthy: boolean;
   low_pct: number;
   recover_pct: number;
@@ -1368,7 +1385,10 @@ export interface AdminAlerts {
   /** Older services do not advertise incident history. */
   history_days?: number;
   active: { key: string; level: number; since: number; title: string; incident_id?: number | null }[];
-  recent: { seq: number; created: number; body: string; sent: number | null; channel: string | null; incident_id?: number | null }[];
+  recent: {
+    seq: number; created: number; body: string; sent: number | null; channel: string | null;
+    incident_id?: number | null; email?: AlertEmailReceipt;
+  }[];
   probes: { outbox: boolean; cluster: boolean };
 }
 
@@ -1405,6 +1425,7 @@ export interface AlertEvent {
   body: string;
   sent: number | null;
   channel: string | null;
+  email?: AlertEmailReceipt;
   journal: {
     state: 'disabled' | 'pending' | 'unavailable' | 'empty' | 'ok' | 'partial';
     entries: { ts: number; unit: string; priority: number; summary: string }[];

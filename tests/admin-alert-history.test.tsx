@@ -159,7 +159,8 @@ describe('Admin incident history', () => {
     vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: create, revokeObjectURL: vi.fn() }));
     const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const calls = mount({ [incident]: { body: {
-      ...detail, raw: 'unexpected-raw-field', events: [{ ...event, journal: {
+      ...detail, raw: 'unexpected-raw-field', events: [{ ...event,
+        email: { status: 'accepted', sent: now, attempts: 2, recipient: 'unexpected-raw-recipient' }, journal: {
         ...event.journal, entries: [{ ...entry, MESSAGE: 'unexpected-raw-journal' }],
       } }],
     } } });
@@ -168,6 +169,8 @@ describe('Admin incident history', () => {
     expect(modal.getByText(event.body)).toBeVisible();
     expect(modal.getByText(detail.advice[0])).toBeVisible();
     expect(modal.getByText(/QQ 已受理/)).toBeVisible();
+    expect(modal.getByText('SMTP 已受理')).toBeVisible();
+    expect(modal.getByText(/尝试 2 次/)).toBeVisible();
     expect(screen.queryByText(/unexpected-raw/)).toBeNull();
     click('下载脱敏 JSON');
     expect(save).toHaveBeenCalledOnce();
@@ -179,6 +182,7 @@ describe('Admin incident history', () => {
     });
     expect(json).not.toContain('unexpected-raw');
     expect(JSON.parse(json).events[0].journal.entries[0].summary).toBe(entry.summary);
+    expect(JSON.parse(json).events[0].email).toEqual({ status: 'accepted', sent: now, attempts: 2 });
     click('返回概况');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(calls().map((item) => item.path)).toEqual([incident]);
@@ -217,6 +221,7 @@ describe('Admin incident history', () => {
 
   it.each([
     ['incorrect ID', { ...detail, incident: { ...open, id: 11 } }],
+    ['contradictory mail receipt', { ...detail, events: [{ ...event, email: { status: 'retry', sent: now, attempts: 1 } }] }],
     ['unknown journal state', { ...detail, events: [{ ...event, journal: { ...event.journal, state: 'unknown' } }] }],
   ] as const)('withholds invalid incident data (%s)', async (_, body) => {
     mount({ [incident]: { body } });

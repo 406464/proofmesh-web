@@ -9,6 +9,7 @@ import { useRetryCountdown } from '@/core/hooks';
 import { useSession } from '@/core/session';
 import { uncertainWrite, useAdminConfirm } from './AdminPreview';
 import { AlertControls, destinationLabel, destinations, validThresholds } from './AlertControls';
+import { EmailReceipt, EmailSummary, validEmail, validReceipt } from './AlertEmail';
 import { AlertPools, validPools } from './AlertPools';
 import { AlertSources, pointsEnabled, validSources } from './AlertSources';
 import { IncidentDialog } from './IncidentDialog';
@@ -72,6 +73,7 @@ function checked(data: AdminAlerts) {
     (data.relay_age_s !== undefined && data.relay_age_s !== null && !Number.isFinite(data.relay_age_s)) ||
     (data.relay_preview !== undefined && typeof data.relay_preview !== 'boolean') ||
     (data.relay_preview && (data.mode !== 'preview' || data.relay_age_s === undefined)) ||
+    !validEmail(data.email, data.mode === 'preview') ||
     (data.provider !== undefined && data.provider !== 'qq_official') ||
     (data.delivery_paused !== undefined && typeof data.delivery_paused !== 'boolean') ||
     (data.qq_target !== undefined && (typeof data.qq_target !== 'string' || !Object.hasOwn(destinations, data.qq_target))) ||
@@ -80,7 +82,8 @@ function checked(data: AdminAlerts) {
     !Array.isArray(data.active) || !data.active.every((row) => row && typeof row.key === 'string' &&
       typeof row.title === 'string' && [1, 2].includes(row.level) && Number.isFinite(row.since)) ||
     !Array.isArray(data.recent) || !data.recent.every((row) => row && Number.isSafeInteger(row.seq) &&
-      typeof row.body === 'string' && Number.isFinite(row.created) && (row.sent === null || Number.isFinite(row.sent)))
+      typeof row.body === 'string' && Number.isFinite(row.created) && (row.sent === null || Number.isFinite(row.sent))
+      && validReceipt(row.email, data.mode === 'preview'))
   ) throw new Error('告警快照格式异常');
   return data;
 }
@@ -110,14 +113,14 @@ function Summary({ data, cached, open }: { data: AdminAlerts; cached: boolean; o
         <p className="admin-callout" data-tone="pit" role="alert">采集或投递异常，请检查定时任务、待发队列和发送回执。</p>
       )}
       {data.delivery_paused && (
-        <p className="admin-callout" data-tone="pit" role="alert">自动发送已暂停，采集继续。请运维核对投递结果后处理待发通知。</p>
+        <p className="admin-callout" data-tone="pit" role="alert">QQ 自动发送已暂停，采集继续。请运维核对 QQ 投递结果后处理待发通知。</p>
       )}
       <dl className="alert-metrics">
         <div><dt>上次采样</dt><dd>{age === null ? '尚未采样' : age < 0 ? '时钟异常' : formatDuration(age) + '前'}</dd></div>
         <div><dt>未恢复</dt><dd data-level={cached ? undefined : Math.max(0, ...data.active.map((row) => row.level))}>
           {data.active.length} 项
         </dd></div>
-        <div><dt>待发通知</dt><dd>{data.pending} 条</dd>
+        <div><dt>{data.email ? 'QQ 待发' : '待发通知'}</dt><dd>{data.pending} 条</dd>
           {data.pending > 0 && <span className="hint">最久等待 {formatDuration(data.oldest_pending_s)}</span>}
         </div>
         <div><dt>{destinationLabel(data)} · 最近一次</dt>
@@ -126,6 +129,7 @@ function Summary({ data, cached, open }: { data: AdminAlerts; cached: boolean; o
         </div>
       </dl>
       <DesktopRelay data={data} cached={cached} />
+      <EmailSummary data={data} cached={cached} />
       <h3>当前告警</h3>
       {data.active.length === 0 ? <p className="hint">本次快照无未恢复告警。结果仅覆盖已接入且有可用数据的监控项。</p> :
         <ul className="alert-list">
@@ -156,12 +160,15 @@ function History({ data, open }: { data: AdminAlerts; open?: OpenDetail }) {
         {pointsEnabled(data) && '告警恢复后，历史拒付仍需单独核账。'}</p>
       {rows.length === 0 ? <p className="hint">暂无记录。</p> :
         <ol className="alert-list">
-          {rows.map(({ seq, created, body, sent, channel, incident_id: id }) => (
+          {rows.map(({ seq, created, body, sent, channel, email, incident_id: id }) => (
             <li key={seq}>
-              <Badge tone={sent === null ? 'skin' : channel === 'preview' ? 'muted' : 'flesh'}>
-                {sent === null ? (preview ? '待预览' : '待发送') : channel === 'preview' ? (simulated ? '桌面已预览' : '预览') :
-                  channel === 'backup' ? '备用通道受理' : channel === 'qq' ? 'QQ 已受理' : '已处理'}
-              </Badge>
+              <div className="alert-receipts">
+                <Badge tone={sent === null ? 'skin' : channel === 'preview' ? 'muted' : 'flesh'}>
+                  {sent === null ? (preview ? '待预览' : email ? 'QQ 待发送' : '待发送') : channel === 'preview' ? (simulated ? '桌面已预览' : '预览') :
+                    channel === 'backup' ? '备用通道受理' : channel === 'qq' ? 'QQ 已受理' : '已处理'}
+                </Badge>
+                {email && <EmailReceipt receipt={email} preview={preview} />}
+              </div>
               <span>{body}</span>
               <span className="hint incident-link">#{seq} · {formatDateTime(created)}
                 {open && positiveId(id) && <button className="button button-small" aria-label={`查看通知 #${seq} 详情`}

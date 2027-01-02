@@ -123,12 +123,12 @@ export function IncidentDialog({ initialView, days, preview, close, deny }: {
   const dirty = (Object.keys(filters) as (keyof Filters)[]).some(key => draft[key] !== filters[key]);
   const params = { ...parameters(filters), before: cursors.at(-1) };
   const query = useAdminRead({
-    key: JSON.stringify(['alert-history', authEpoch, memberId, view, params]),
+    key: JSON.stringify(['alert-history', authEpoch, memberId, view, params, preview]),
     fetcher: async (signal) => {
       try {
         return view === 'history'
           ? checkedHistory(await reads.alertHistory(client, params, signal), params.before)
-          : checkedDetail(await reads.alertDetail(client, view, signal), view);
+          : checkedDetail(await reads.alertDetail(client, view, signal), view, preview);
       } catch (err) {
         if (!signal.aborted && err instanceof ApiError && err.unauthorized) deny();
         throw err;

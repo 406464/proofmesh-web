@@ -1,4 +1,5 @@
 import type { AlertDetail, AlertEvent, AlertHistoryPage, AlertIncident } from '@/api/types';
+import { validReceipt } from './AlertEmail';
 
 export const eventLabels: Record<AlertEvent['kind'], string> = {
   opened: '触发', escalated: '升级', resolved: '恢复', imported: '从旧版导入',
@@ -39,11 +40,12 @@ export function checkedHistory({ now, items, next }: AlertHistoryPage, before?: 
 }
 
 // Only explicitly projected fields may reach the display or the offline export.
-function checkEvent({ seq, created, kind, body, sent, channel, journal }: AlertEvent): AlertEvent {
+function checkEvent({ seq, created, kind, body, sent, channel, journal, email }: AlertEvent, preview: boolean): AlertEvent {
   const { state, entries } = journal;
   if ((seq !== null && !positiveId(seq)) || !timestamp(created) || !text(body)
     || typeof kind !== 'string' || !Object.hasOwn(eventLabels, kind)
     || (sent !== null && !timestamp(sent)) || (channel !== null && !text(channel))
+    || !validReceipt(email, preview) || (email && (seq === null || kind === 'imported'))
     || typeof state !== 'string' || !Object.hasOwn(journalLabels, state)
     || !Array.isArray(entries) || entries.length > 16) {
     throw new Error('告警时间线格式异常');
@@ -54,15 +56,17 @@ function checkEvent({ seq, created, kind, body, sent, channel, journal }: AlertE
     }
     return { ts, priority, summary, unit };
   });
-  return { seq, created, kind, body, sent, channel, journal: { state, entries: rows } };
+  const result: AlertEvent = { seq, created, kind, body, sent, channel, journal: { state, entries: rows } };
+  if (email) result.email = { status: email.status, sent: email.sent, attempts: email.attempts };
+  return result;
 }
 
-export function checkedDetail({ now, incident, advice, events }: AlertDetail, id: number): AlertDetail {
+export function checkedDetail({ now, incident, advice, events }: AlertDetail, id: number, preview: boolean): AlertDetail {
   if (!timestamp(now) || incident.id !== id || !Array.isArray(advice) || !advice.every(text)
     || !Array.isArray(events) || !events.length) {
     throw new Error('告警详情不匹配');
   }
-  return { now, incident: checkSummary(incident), advice, events: events.map(checkEvent) };
+  return { now, incident: checkSummary(incident), advice, events: events.map(event => checkEvent(event, preview)) };
 }
 
 export function downloadDetail(data: AlertDetail) {

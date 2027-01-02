@@ -17,6 +17,9 @@ const sample: AdminAlerts = {
   active: [{ key: 'level.solve_pool', level: 2, since: now - 72, title: '解题池余额非正' }],
   recent: [{ seq: 8, created: now - 72, body: '【紧急】核对解题池', sent: null, channel: null }],
 };
+const email: NonNullable<AdminAlerts['email']> = {
+  pending: 0, oldest_pending_s: 0, retrying: 0, uncertain: 0, worker_age_s: 5, status: 'accepted',
+};
 const sources: NonNullable<AdminAlerts['sources']> = [
   { id: 'health', label: '主站健康', state: 'ok', detail: '主站接口可用' },
   { id: 'cluster', label: '核验队列', state: 'maintenance', detail: '暂停判定' },
@@ -63,6 +66,88 @@ afterEach(() => {
 });
 
 describe('Admin alerts', () => {
+  it('keeps SMTP acceptance separate from an unconfirmed QQ batch', async () => {
+    const { writes } = mount({ [path]: { body: {
+      ...sample, delivery_paused: true, email: { ...email, recipient: 'unexpected-address' },
+      recent: [{ ...sample.recent[0], email: { status: 'accepted', sent: now, attempts: 1 } }],
+    } } });
+    const mail = await screen.findByRole('group', { name: '邮件通知' });
+    expect(mail).toHaveTextContent('邮件待发 0 封');
+    expect(mail).toHaveTextContent('SMTP 已受理');
+    expect(screen.getByText(/QQ 自动发送已暂停/)).toBeVisible();
+    const history = screen.getByRole('region', { name: '通知记录' });
+    expect(history).toHaveTextContent('QQ 待发送');
+    expect(history).toHaveTextContent('SMTP 已受理');
+    expect(screen.queryByText(/unexpected-address/)).toBeNull();
+    expect(writes()).toEqual([]);
+  });
+
+  it('reports email retries and uncertain deliveries even after QQ acceptance', async () => {
+    mount({ [path]: { body: {
+      ...sample, pending: 0, last_qq: 'accepted',
+      email: { ...email, status: 'uncertain', pending: 2, uncertain: 1, retrying: 1, oldest_pending_s: 320 },
+      recent: ['retry', 'uncertain'].map((status, seq) => ({
+        ...sample.recent[0], seq: seq + 1, sent: now, channel: 'qq', email: { status, sent: null, attempts: 1 },
+      })),
+    } } });
+    const mail = await screen.findByRole('group', { name: '邮件通知' });
+    expect(mail).toHaveAttribute('data-status', 'alert');
+    expect(mail).toHaveTextContent('邮件待发 2 封 · 最久等待 5 分 · 待重试 1 封 · 待核对 1 封');
+    const history = screen.getByRole('region', { name: '通知记录' });
+    expect(within(history).getAllByText('QQ 已受理')).toHaveLength(2);
+    expect(history).toHaveTextContent('邮件待核对');
+    expect(history).toHaveTextContent('邮件待重试');
+  });
+
+  it('distinguishes preview receipts and stale email workers from live mail', async () => {
+    let age = 179;
+    mount({ [path]: () => age > 180 ? { status: 503 } : { body: {
+      ...preview, email: { ...email, status: 'preview', worker_age_s: age },
+      recent: [{ ...preview.recent[0], email: { status: 'preview', attempts: 0, sent: now } }],
+    } } });
+    const mail = await screen.findByRole('group', { name: '邮件通知' });
+    expect(mail).toHaveTextContent('心跳 2 分前');
+    expect(screen.getByText('邮件已预览')).toBeVisible();
+    expect(screen.queryByText(/SMTP 已受理/)).toBeNull();
+    age++;
+    fireEvent.click(button('刷新告警'));
+    await within(mail).findByText(/心跳中断/);
+    expect(mail).toHaveAttribute('data-status', 'alert');
+    age++;
+    fireEvent.click(button('刷新告警'));
+    await within(mail).findByText('当前状态未知');
+    expect(mail).not.toHaveTextContent('心跳中断');
+  });
+
+  it('confirms both queues and retires consent on an email-only queue change', async () => {
+    let pending = 2;
+    const { writes } = mount({ [path]: () => ({ body: {
+      ...sample, muted_until: now + 600, email: { ...email, pending },
+    } }) });
+    fireEvent.click(await screen.findByRole('button', { name: '恢复通知' }));
+    const modal = await screen.findByRole('dialog');
+    expect(modal).toHaveTextContent('QQ 和邮件');
+    expect(modal).toHaveTextContent('QQ 1 条，邮件 2 封');
+    pending++;
+    fireEvent(document, new Event('visibilitychange'));
+    await screen.findByText(/邮件待发 3 封/);
+    await confirm('确认恢复');
+    expect(await screen.findByText(/操作对象或内容已变更/)).toBeVisible();
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([
+    { email: { ...email, pending: -1 } }, { email: { ...email, retrying: 1 } },
+    { email: { ...email, status: 'unrecognized' } }, { mode: 'preview', email },
+    { recent: [{ ...sample.recent[0], email: { status: 'accepted', attempts: 0, sent: null } }] },
+    { recent: [{ ...sample.recent[0], email: { status: 'accepted', attempts: 0, sent: now } }] },
+    { mode: 'preview', recent: [{ ...sample.recent[0], email: { status: 'sending', attempts: 1, sent: null } }] },
+  ])('does not trust malformed email telemetry %j', async (fields) => {
+    mount({ [path]: { body: { ...sample, ...fields } } });
+    expect(await screen.findByText(/暂时无法读取告警/)).toBeVisible();
+    expect(screen.queryByText(/SMTP 已受理/)).toBeNull();
+  });
+
   it('highlights failed probes and pool incidents independently and clears on recovery', async () => {
     let failed = false;
     const card = (label: string) => screen.getByText(label).closest('.alert-pool');

@@ -49,7 +49,7 @@ export function AlertControls({ data, disabled, onSave }: {
   // New messages change the queue while muted without changing the settings revision.
   const { review: reviewQueue } = useAdminConfirm(JSON.stringify([
     revision, disabled, muted, data.mode, data.provider, data.qq_target, data.pending, data.delivery_paused,
-    data.relay_age_s !== undefined, data.relay_preview,
+    data.relay_age_s !== undefined, data.relay_preview, data.email?.pending, data.email?.uncertain, data.email?.retrying,
   ]));
   async function save() {
     if (!canSave || !await review({
@@ -63,16 +63,17 @@ export function AlertControls({ data, disabled, onSave }: {
   }
 
   async function mute(minutes: 0 | 15 | 60) {
-    const destination = destinationLabel(data);
+    const destination = destinationLabel(data) + (data.email ? ' 和邮件' : '');
+    const pending = data.email ? `QQ ${data.pending} 条，邮件 ${data.email.pending} 封` : data.pending + ' 条';
     const detail = data.mode === 'preview' ? ' · 不外发' : '';
     if (disabled || !await reviewQueue({
       title: minutes ? '暂停告警通知' : '恢复告警通知',
       body: <AdminPreview rows={[
         ['通知操作', minutes ? '暂停 ' + minutes + ' 分钟' : '恢复发送'],
-        ['通知方式', destination + detail], ['当前待发', data.pending + ' 条'],
+        ['通知方式', destination + detail], ['当前待发', pending],
       ]}>
         {minutes ? '暂停期间继续采集和排队，已发出的请求无法撤回。' :
-          data.delivery_paused ? '仅解除定时静音。发送端仍暂停自动发送。' : '下一轮将按顺序处理待发通知。'}
+          '仅解除定时静音。待核对的通知仍需运维确认。' + (data.delivery_paused ? 'QQ 自动发送仍暂停。' : '')}
       </AdminPreview>,
       confirmLabel: minutes ? '确认暂停' : '确认恢复',
     })) return;
@@ -109,7 +110,8 @@ export function AlertControls({ data, disabled, onSave }: {
       <section className="card stack" aria-label="通知控制">
         <h2>通知控制</h2>
         <p>{muted ? '已暂停至 ' + formatDateTime(muted_until) : '未设置定时静音'}</p>
-        <p className="hint">暂停只影响通知投递。采集继续，恢复后按顺序处理积压通知。</p>
+        <p className="hint">{data.email ? '每次触发、升级和恢复都分别排入 QQ 和邮件队列。定时静音同时暂停两边的投递。' :
+          '暂停只影响通知投递。'}采集继续，恢复后按顺序处理积压通知。</p>
         <div className="actions">
           {muted ? <button className="button button-small" disabled={disabled} onClick={() => void mute(0)}>恢复通知</button> : (
             <>

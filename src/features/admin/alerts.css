@@ -153,6 +153,12 @@
   border-top: 1px solid var(--line);
 }
 
+.alert-receipts {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
 @media (max-width: 800px) {
   .alert-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
