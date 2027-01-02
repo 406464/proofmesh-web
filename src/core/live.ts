@@ -21,9 +21,16 @@ export function useLiveSnapshot(view: LiveView, enabled = true, scope?: TaskScop
   // A freshly entered token must be checked by /health first. A concurrent
   // 401 on a non-probe route would dismiss its form before the error arrives.
   const ready = bootstrapReady && (!connected || rolesReady || bootstrap.github_bound === true);
+  // Heavy unscoped tasks_summary snapshots can reach multi-MiB on large
+  // deployments; poll them less aggressively than compact or topic-scoped views.
+  const hasScope = Boolean(scope && (scope.topic || scope.include_internal || scope.include_archived));
+  const pollInterval =
+    (view === 'tasks' || view === 'full') && !hasScope
+      ? POLL_INTERVAL_MS * 4
+      : POLL_INTERVAL_MS;
   const query = useQuery<LiveSnapshot>({
     key: JSON.stringify(['cluster-live', view, authEpoch, scope]),
-    interval: POLL_INTERVAL_MS,
+    interval: pollInterval,
     clearOnAccessError: true,
     enabled: enabled && ready,
     fetcher: (signal) => reads.clusterLive(client, !connected, signal, view, scope),
