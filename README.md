@@ -1,7 +1,7 @@
 # ProofMesh Web
 
 ProofMesh 的独立浏览器前端：极简牛油果主题首页，完整覆盖集群监控、证明工作台、成员/Verifier 接入、个人中心与管理员控制台。
-React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Host 的 REST / MCP 接口，前端唯一 URL 出口为 [`src/api/endpoints.ts`](src/api/endpoints.ts)（请求与响应类型见 [`src/api/types.ts`](src/api/types.ts) 与 [`src/api/live.ts`](src/api/live.ts)，由 [`tests/contract.test.ts`](tests/contract.test.ts) 守卫）。架构分层与契约摘要见 [`REPORT.md`](REPORT.md)，Host 侧完整接口与状态语义以主仓 [`docs/INTERFACE_CONTRACT.md`](https://github.com/ProofMesh-org/ProofMesh/blob/dev/docs/INTERFACE_CONTRACT.md) 为准。
+React 19 + TypeScript + Vite，纯静态产物。数据来自 ProofMesh Host 的 REST / MCP 接口和可选的同源告警服务，前端唯一 URL 出口为 [`src/api/endpoints.ts`](src/api/endpoints.ts)（请求与响应类型见 [`src/api/types.ts`](src/api/types.ts) 与 [`src/api/live.ts`](src/api/live.ts)，由 [`tests/contract.test.ts`](tests/contract.test.ts) 守卫）。架构分层与契约摘要见 [`REPORT.md`](REPORT.md)，Host 侧完整接口与状态语义以主仓 [`docs/INTERFACE_CONTRACT.md`](https://github.com/ProofMesh-org/ProofMesh/blob/dev/docs/INTERFACE_CONTRACT.md) 为准。
 
 ## 页面与路由
 
@@ -19,6 +19,21 @@ React 19 + TypeScript + Vite，纯静态产物；所有数据来自 ProofMesh Ho
 | `/admin` | 管理员控制台（`?tab=overview\|access\|config\|verifiers\|github\|goldbach\|attribution`，具名管理员和 Host 管理令牌可见）：运维与维护模式、成员令牌治理、公告与乐观锁配置、验证节点运维（受 `verifiers` 能力门禁）、GitHub 团队角色管理与服务端分页搜索、Goldbach 同步目录（受 `goldbach` 能力门禁）、节点贡献归属查询与更正 |
 
 旧链接自动兼容：`/live`、`/status`、`/#live…` → `/monitor`；`/tasks`、`/tasks/:taskId`、`/#workbench…` → `/workbench`；`/#invite…` → `/join#invite…`；`/#admin` → `/admin`；其余未知路径回到首页。除首页外各业务页均按 `React.lazy` 分包懒加载。
+
+### 后台告警（可选）
+
+先按 [proofmesh-alerts](https://github.com/ProofMesh-org/proofmesh-alerts) 的说明部署告警服务，配置同源 `GET / POST /api/admin/alerts`，由反向代理向 Host 校验管理员权限。确认普通成员无法访问后再启用页面。浏览器只接收监控摘要与通知记录，机器人凭据和收件人配置留在发送端。
+
+默认隐藏「告警」页签，也不会轮询告警服务。启用方式任选其一。
+
+- 使用现有静态产物，在站点 `/bootstrap.js` 初始化配置对象后设置 `window.__PROOFMESH_CONFIG__.admin_alerts = true`。刷新页面即可生效。该字段优先于构建开关，只有布尔值 `true` 会启用页面，设为 `false` 可关闭。
+- 自行构建时运行 `VITE_PM_ALERTS=true npm run build`。
+
+具有管理权限且 Host 启用 `admin-control` 时，可打开 `/admin?tab=alerts` 查看采样、异常与投递记录。修改奖池水位或定时静音均需二次确认。静音期间继续采集和排队，恢复通知后按顺序处理积压。平台受理并不保证收件人已收到消息。
+
+服务端提供 `history_days` 后，点击「告警历史」可按时间、状态、级别和关键词筛选。输入告警编号查相关记录，输入 QQ 消息里的 `#通知编号` 查对应告警。时间按浏览器本地时区显示，区间覆盖期间触发或仍在持续的告警。查询词会随请求发给服务器，请勿填写敏感信息。
+
+从当前告警、历史或已关联的通知打开详情，可查看排查建议、状态变化和每次投递的处理结果。服务端须另行启用日志采集，页面仅展示事件附近的脱敏摘要。日志同时出现不能证明故障原因。点击「下载脱敏 JSON」可在本机保存当前详情，文件仍含内部运维信息，请按站点权限管理。旧版服务继续提供概况，页面不会尝试读取历史。
 
 ### GitHub 登录与成员绑定
 

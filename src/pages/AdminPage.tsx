@@ -8,6 +8,7 @@ import { Suspense, useEffect, useState, type FormEvent } from 'react';
 import { canPrefetchCode, routeChunk } from '@/core/routeChunk';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  adminAlertsEnabled,
   hasAdminControlCapability,
   hasGoldbachAdmin,
   hasPlannerFlowAdmin,
@@ -30,7 +31,7 @@ import type { ConfigTabProps } from '@/features/admin/ConfigTab';
 import type { ModelTiersTabProps } from '@/features/admin/ModelTiersTab';
 import '@/styles/admin.css';
 
-export type AdminTabId = 'overview' | 'access' | 'config' | 'verifiers' | 'github' | 'goldbach' | 'attribution' | 'models' | 'feedback';
+export type AdminTabId = 'overview' | 'access' | 'config' | 'verifiers' | 'github' | 'goldbach' | 'attribution' | 'models' | 'feedback' | 'alerts';
 
 /* Administrative panels are intentionally split by tab: opening the console
  * should not download/parse every operator surface up front. */
@@ -40,6 +41,9 @@ function AdminTabFallback() {
 
 const OverviewTab = routeChunk(
   () => import('@/features/admin/OverviewTab').then((m) => m.OverviewTab), AdminTabFallback,
+);
+const AlertsTab = routeChunk(
+  () => import('@/features/admin/AlertsTab').then((m) => m.AlertsTab), AdminTabFallback,
 );
 const AccessTab = routeChunk(
   () => import('@/features/admin/AccessTab').then((m) => m.AccessTab), AdminTabFallback,
@@ -69,6 +73,7 @@ const FeedbackTab = routeChunk(
 
 const ADMIN_TAB_PREFETCH: Record<AdminTabId, () => Promise<unknown>> = {
   overview: OverviewTab.preload,
+  alerts: AlertsTab.preload,
   access: AccessTab.preload,
   config: ConfigTab.preload,
   verifiers: VerifiersTab.preload,
@@ -113,7 +118,9 @@ export function AdminPage() {
   const goldbachBlocked = requestedTab === 'goldbach' && !showGoldbach;
   const showFeedback = hasAdminControl && hasPlannerFlowAdmin(bootstrap);
   const feedbackBlocked = requestedTab === 'feedback' && !showFeedback;
-  const activeTab: AdminTabId = goldbachBlocked || feedbackBlocked ? 'overview' : requestedTab;
+  const showAlerts = hasAdminControl && adminAlertsEnabled();
+  const alertsBlocked = requestedTab === 'alerts' && !showAlerts;
+  const activeTab: AdminTabId = goldbachBlocked || feedbackBlocked || alertsBlocked ? 'overview' : requestedTab;
   const [exitingMaintenance, setExitingMaintenance] = useState(false);
 
   /* Brief grace window while /api/health resolves for a connected session, so
@@ -239,6 +246,7 @@ export function AdminPage() {
 
   const tabs: Array<SubTab<AdminTabId>> = [
     { id: 'overview', label: '总览与运维' },
+    ...(showAlerts ? [{ id: 'alerts' as const, label: '告警' }] : []),
     { id: 'access', label: '成员令牌' },
     { id: 'config', label: '公告与设置' },
     { id: 'verifiers', label: '验证节点' },
@@ -271,7 +279,7 @@ export function AdminPage() {
               disabled={!canRefreshOverview}
               onClick={overviewQuery.refresh}
             >
-              {overviewRetry.blocked ? `${overviewRetry.remainingSeconds} 秒后可刷新总览` : activeTab === 'verifiers' ? '刷新总览' : '刷新'}
+              {overviewRetry.blocked ? `${overviewRetry.remainingSeconds} 秒后可刷新总览` : activeTab === 'verifiers' || activeTab === 'alerts' ? '刷新总览' : '刷新'}
             </button>
           ) : (
             <Badge tone="muted">管理控制面未启用</Badge>
@@ -297,6 +305,9 @@ export function AdminPage() {
       ) : null}
       {feedbackBlocked ? (
         <p className="field-hint" role="status">当前站点未启用反馈与审核，已返回总览页。</p>
+      ) : null}
+      {alertsBlocked ? (
+        <p className="field-hint" role="status">当前站点未启用告警控制面板，已返回总览页。</p>
       ) : null}
 
       {maintenanceGated ? (
@@ -372,6 +383,8 @@ export function AdminPage() {
                   onRefresh={overviewQuery.refresh}
                   onSelectTab={setActiveTab}
                 />
+              ) : activeTab === 'alerts' && showAlerts ? (
+                <AlertsTab />
               ) : activeTab === 'access' ? (
                 <AccessTab />
               ) : activeTab === 'github' ? (

@@ -1325,6 +1325,103 @@ export interface ContributorCorrectionResult extends NodeAttribution {
   audit_id: number | null;
 }
 
+export interface AdminAlertPool {
+  id: 'solve_pool' | 'compute_pool' | 'experiment_pool';
+  ratio: number | null;
+  age_s: number | null;
+  rejected: number;
+  retry: number;
+  covered: boolean;
+}
+
+export interface AdminAlertSource {
+  id: string;
+  label: string;
+  state: 'ok' | 'alert' | 'unknown' | 'disabled' | 'maintenance';
+  detail: string;
+}
+
+/** Optional alert service on the admin origin. All timestamps are Unix seconds. */
+export interface AdminAlerts {
+  revision: number;
+  mode: 'live' | 'preview' | 'unknown';
+  sample_age_s: number | null;
+  /** Absent for local delivery, null until the first desktop pull. */
+  relay_age_s?: number | null;
+  relay_preview?: boolean;
+  pending: number;
+  oldest_pending_s: number;
+  /** Older snapshots omit the sender type. No bot credentials reach this interface. */
+  provider?: 'qq_official';
+  /** Sender-side hold, independent of the administrator's timed mute. */
+  delivery_paused?: boolean;
+  /** Destination kind only. A relay may keep that choice on the desktop. */
+  qq_target?: 'private' | 'group' | 'relay' | 'unset' | 'invalid';
+  last_qq: string;
+  delivery_or_timer_unhealthy: boolean;
+  low_pct: number;
+  recover_pct: number;
+  muted_until: number;
+  now: number;
+  pools?: AdminAlertPool[];
+  sources?: AdminAlertSource[];
+  /** Older services do not advertise incident history. */
+  history_days?: number;
+  active: { key: string; level: number; since: number; title: string; incident_id?: number | null }[];
+  recent: { seq: number; created: number; body: string; sent: number | null; channel: string | null; incident_id?: number | null }[];
+  probes: { outbox: boolean; cluster: boolean };
+}
+
+export interface AlertHistoryQuery {
+  state?: 'open' | 'resolved';
+  level?: 1 | 2;
+  from?: number;
+  to?: number;
+  q?: string;
+  before?: number;
+}
+
+export interface AlertIncident {
+  id: number;
+  key: string;
+  source: string;
+  level: 1 | 2;
+  started: number;
+  updated: number;
+  resolved: number | null;
+  title: string;
+}
+
+export interface AlertHistoryPage {
+  now: number;
+  items: AlertIncident[];
+  next: number | null;
+}
+
+export interface AlertEvent {
+  seq: number | null;
+  created: number;
+  kind: 'opened' | 'escalated' | 'resolved' | 'imported';
+  body: string;
+  sent: number | null;
+  channel: string | null;
+  journal: {
+    state: 'disabled' | 'pending' | 'unavailable' | 'empty' | 'ok' | 'partial';
+    entries: { ts: number; unit: string; priority: number; summary: string }[];
+  };
+}
+
+export interface AlertDetail {
+  now: number;
+  incident: AlertIncident;
+  advice: string[];
+  events: AlertEvent[];
+}
+
+export type AlertUpdate =
+  | { revision: number; action: 'thresholds'; low_pct: number; recover_pct: number }
+  | { revision: number; action: 'mute'; minutes: 0 | 15 | 60 };
+
 /** `GET /api/admin/overview` */
 export interface AdminOverview {
   config: AdminConfig;

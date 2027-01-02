@@ -1,0 +1,235 @@
+{
+  "snapshot": {
+    "mode": "preview",
+    "sample_age_s": 180,
+    "delivery_paused": false,
+    "pending": 0,
+    "oldest_pending_s": 0,
+    "last_qq": "untested",
+    "active": [],
+    "muted_until": 0,
+    "delivery_or_timer_unhealthy": true,
+    "sources": [
+      {
+        "id": "health",
+        "label": "主站服务",
+        "state": "disabled",
+        "detail": "此来源未配置，无法判断是否正常"
+      },
+      {
+        "id": "cluster",
+        "label": "任务与核验",
+        "state": "unknown",
+        "detail": "等待最新采样"
+      },
+      {
+        "id": "followup",
+        "label": "外部核验追查",
+        "state": "disabled",
+        "detail": "此来源未配置，无法判断是否正常"
+      },
+      {
+        "id": "outbox",
+        "label": "积分出站",
+        "state": "disabled",
+        "detail": "此来源未配置，无法判断是否正常"
+      },
+      {
+        "id": "points",
+        "label": "积分事件",
+        "state": "disabled",
+        "detail": "此来源未配置，无法判断是否正常"
+      },
+      {
+        "id": "metrics",
+        "label": "扩展业务指标",
+        "state": "disabled",
+        "detail": "此来源未配置，无法判断是否正常"
+      },
+      {
+        "id": "delivery",
+        "label": "采集与通知链路",
+        "state": "unknown",
+        "detail": "待发 0 条，仅演练"
+      }
+    ],
+    "now": 1798908807,
+    "revision": 0,
+    "low_pct": 10,
+    "recover_pct": 15,
+    "pools": [],
+    "probes": {
+      "outbox": false,
+      "cluster": true
+    },
+    "recent": [
+      {
+        "seq": 8,
+        "created": 1798908627,
+        "body": "【恢复】核验队列已低于等待阈值",
+        "sent": 1798908632,
+        "channel": "preview",
+        "incident_id": 4
+      },
+      {
+        "seq": 7,
+        "created": 1798908627,
+        "body": "【恢复】核验节点已上线或排队已清空",
+        "sent": 1798908632,
+        "channel": "preview",
+        "incident_id": 3
+      },
+      {
+        "seq": 6,
+        "created": 1798908627,
+        "body": "【恢复】待重拆节点已降到 10 项以下",
+        "sent": 1798908632,
+        "channel": "preview",
+        "incident_id": 2
+      },
+      {
+        "seq": 5,
+        "created": 1798908627,
+        "body": "【恢复】任务总数、状态分布与分项计数已一致",
+        "sent": 1798908632,
+        "channel": "preview",
+        "incident_id": 1
+      },
+      {
+        "seq": 4,
+        "created": 1798908447,
+        "body": "【紧急】核验排队 6 单，最长等待 360 秒",
+        "sent": 1798908452,
+        "channel": "preview",
+        "incident_id": 4
+      },
+      {
+        "seq": 3,
+        "created": 1798908447,
+        "body": "【紧急】核验队列有 6 单但没有在线核验节点，请检查核验服务",
+        "sent": 1798908452,
+        "channel": "preview",
+        "incident_id": 3
+      },
+      {
+        "seq": 2,
+        "created": 1798908447,
+        "body": "【预警】待重拆节点 10 项，达到预警值 10，请 Planner 复查",
+        "sent": 1798908452,
+        "channel": "preview",
+        "incident_id": 2
+      },
+      {
+        "seq": 1,
+        "created": 1798908447,
+        "body": "【紧急】任务总数、状态分布与分项计数不一致，检查统计来源",
+        "sent": 1798908452,
+        "channel": "preview",
+        "incident_id": 1
+      }
+    ],
+    "history_days": 30
+  },
+  "history": {
+    "now": 1798908807,
+    "items": [
+      {
+        "id": 4,
+        "key": "verifier.wait",
+        "source": "任务与核验",
+        "level": 2,
+        "started": 1798908447,
+        "updated": 1798908627,
+        "resolved": 1798908627,
+        "title": "核验排队 6 单，最长等待 360 秒"
+      },
+      {
+        "id": 3,
+        "key": "verifier.offline",
+        "source": "任务与核验",
+        "level": 2,
+        "started": 1798908447,
+        "updated": 1798908627,
+        "resolved": 1798908627,
+        "title": "核验队列有 6 单但没有在线核验节点，请检查核验服务"
+      },
+      {
+        "id": 2,
+        "key": "tasks.replan",
+        "source": "任务与核验",
+        "level": 1,
+        "started": 1798908447,
+        "updated": 1798908627,
+        "resolved": 1798908627,
+        "title": "待重拆节点 10 项，达到预警值 10，请 Planner 复查"
+      },
+      {
+        "id": 1,
+        "key": "tasks.mismatch",
+        "source": "任务与核验",
+        "level": 2,
+        "started": 1798908447,
+        "updated": 1798908627,
+        "resolved": 1798908627,
+        "title": "任务总数、状态分布与分项计数不一致，检查统计来源"
+      }
+    ],
+    "next": null
+  },
+  "detail": {
+    "now": 1798908807,
+    "incident": {
+      "id": 4,
+      "key": "verifier.wait",
+      "source": "任务与核验",
+      "level": 2,
+      "started": 1798908447,
+      "updated": 1798908627,
+      "resolved": 1798908627,
+      "title": "核验排队 6 单，最长等待 360 秒"
+    },
+    "advice": [
+      "先查核验中心在线节点、可用槽位及心跳。",
+      "对照最早排队时间和派单记录，区分无人接单与执行超时。"
+    ],
+    "events": [
+      {
+        "seq": 4,
+        "created": 1798908447,
+        "kind": "opened",
+        "body": "【紧急】核验排队 6 单，最长等待 360 秒",
+        "sent": 1798908452,
+        "channel": "preview",
+        "journal": {
+          "state": "ok",
+          "entries": [
+            {
+              "ts": 1798908444,
+              "unit": "pm-verifier-server.service",
+              "priority": 6,
+              "summary": "核验任务心跳失败"
+            },
+            {
+              "ts": 1798908448,
+              "unit": "pm-verifier-server.service",
+              "priority": 6,
+              "summary": "HTTP 503"
+            }
+          ]
+        }
+      },
+      {
+        "seq": 8,
+        "created": 1798908627,
+        "kind": "resolved",
+        "body": "【恢复】核验队列已低于等待阈值",
+        "sent": 1798908632,
+        "channel": "preview",
+        "journal": {
+          "state": "empty",
+          "entries": []
+        }
+      }
+    ]
+  }
+}

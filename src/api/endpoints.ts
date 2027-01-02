@@ -19,6 +19,11 @@ import type {
   FeedbackTicket,
   PlannerAudit,
   PlannerStatus,
+  AdminAlerts,
+  AlertDetail,
+  AlertHistoryPage,
+  AlertHistoryQuery,
+  AlertUpdate,
   AdminOverview,
   AdminSettingsResponse,
   AgentNoticesResponse,
@@ -244,6 +249,10 @@ export const paths = {
 
   /* admin console */
   adminOverview: () => '/api/admin/overview',
+  adminAlerts: () => '/api/admin/alerts',
+  alertHistory: (filters: AlertHistoryQuery) =>
+    withQuery(paths.adminAlerts(), { view: 'history', ...filters }),
+  alertDetail: (id: number) => withQuery(paths.adminAlerts(), { view: 'incident', id }),
   adminModelTiers: () => '/api/admin/model-tiers',
   adminModelTiersReload: () => '/api/admin/model-tiers/reload',
   adminModelTier: (modelId: string, version: string) => `/api/admin/model-tiers/${enc(modelId)}?version=${enc(version)}`,
@@ -405,6 +414,12 @@ export const reads = {
   githubMembers: (api: Writer, query: string, offset: number, github_id?: number, signal?: Signal) =>
     api.post<GithubMemberPage>(paths.adminGithub(), { action: 'search', query, offset, github_id }, { signal }),
   adminOverview: (api: Reader, signal?: Signal) => api.get<AdminOverview>(paths.adminOverview(), { signal }),
+  adminAlerts: (api: Reader, signal?: Signal) =>
+    api.get<AdminAlerts>(paths.adminAlerts(), { signal, noCache: true }),
+  alertHistory: (api: Reader, filters: AlertHistoryQuery, signal?: Signal) =>
+    api.get<AlertHistoryPage>(paths.alertHistory(filters), { signal, noCache: true }),
+  alertDetail: (api: Reader, id: number, signal?: Signal) =>
+    api.get<AlertDetail>(paths.alertDetail(id), { signal, noCache: true }),
   adminModelTiers: (api: Reader, signal?: Signal) => api.get<AdminModelTiersResponse>(paths.adminModelTiers(), { signal, noCache: true }),
   adminNode: (api: Reader, nodeId: string, signal?: Signal) =>
     api.get<AdminNodeDetail>(paths.adminNode(nodeId), { signal, noCache: true }),
@@ -473,6 +488,7 @@ export const commands = {
 
   /* admin console */
   setMaintenance: (api: Writer, enabled: boolean) => api.post<MaintenanceState>(paths.adminMaintenance(), { enabled }),
+  updateAlerts: (api: Writer, body: AlertUpdate) => api.post<AdminAlerts>(paths.adminAlerts(), body),
   saveAdminModelTier: (api: PutWriter, modelId: string, version: string, body: AdminModelTierBody) =>
     api.put<AdminModelTier>(paths.adminModelTier(modelId, version), body),
   deleteAdminModelTier: (api: DeleteWriter, modelId: string, version: string) => api.delete<void>(paths.adminModelTier(modelId, version)),
