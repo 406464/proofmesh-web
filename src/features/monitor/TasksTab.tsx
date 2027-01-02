@@ -47,12 +47,16 @@ export const TasksTab = memo(function TasksTab({
   const statusFilter = taskStatus(params, includeOther);
   const info = paged ? snapshot?.tasks_page : undefined;
   const pageCount = info ? Math.max(1, Math.ceil(info.total / info.limit)) : 1;
+  // Keep the URL aligned with the displayed filter after a Host rollback.
+  const unsupportedOther = bootstrapReady && !includeOther && params.get('status') === 'OTHER';
+  const pastEnd = info && info.page > pageCount;
   useEffect(() => {
-    if (!active || !info || info.page <= pageCount) return;
+    if (!active || (!unsupportedOther && !pastEnd)) return;
     const next = new URLSearchParams(params);
-    next.set('task_page', String(pageCount));
+    if (unsupportedOther) next.delete('status');
+    if (pastEnd) next.set('task_page', String(pageCount));
     setParams(next, { replace: true });
-  }, [active, info, pageCount, params, setParams]);
+  }, [active, pageCount, params, pastEnd, setParams, unsupportedOther]);
 
   const snapshotTasks = useMemo(() => {
     if (!Array.isArray(snapshot?.tasks_summary)) return null;
@@ -183,6 +187,8 @@ export const TasksTab = memo(function TasksTab({
           <button type="button" className="button button-small button-quiet" onClick={() => {
             const next = new URLSearchParams(params);
             next.delete('task_page');
+            // A click can precede the router committing the correction above.
+            if (unsupportedOther) next.delete('status');
             if (paged) next.set('task_list', 'all');
             else next.delete('task_list');
             setParams(next, { replace: true });

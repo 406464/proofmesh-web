@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionProvider } from '../src/core/session';
+import { SessionProvider, useSession } from '../src/core/session';
 import { POLL_INTERVAL_MS } from '../src/api/config';
 import { MonitorPage } from '../src/pages/MonitorPage';
 import { mockHost, sampleSnapshot, type Route } from './helpers';
@@ -54,6 +54,90 @@ describe('anonymous live task pages', () => {
     expect(probes).toBe(2);
     expect(requests()).toEqual([page(1), full]);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('ignores a delayed rollback probe after a successful retry, including later polls', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let probes = 0, pages = 0;
+    const old = { body: sampleSnapshot() };
+    const { calls, fetchMock } = mockHost({
+      [boot]: () => ++probes === 1 ? enabled : { body: { github_enabled: false } },
+      [page(1)]: () => ++pages === 1 ? old : reply(1, rows.slice(0, 1)),
+      [full]: old,
+    });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const result = await fetchMock(input, init);
+      if (String(input).endsWith(boot) && probes === 2) await pending;
+      return result;
+    });
+    render(<MemoryRouter initialEntries={['/monitor?tab=tasks']}><SessionProvider><MonitorPage /></SessionProvider></MemoryRouter>);
+    await screen.findByRole('alert');
+    await waitFor(() => expect(probes).toBe(2));
+    fireEvent.click(await screen.findByRole('button', { name: '重试读取快照' }));
+    expect(await screen.findByText('task-1')).toBeVisible();
+    await act(async () => { release(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
+    expect(calls.map(call => call.path)).not.toContain(full);
+    expect(pages).toBe(3);
+    expect(screen.getByText('task-1')).toBeVisible();
+  });
+
+  function limitedRollback() {
+    const probe = vi.fn()
+      .mockReturnValueOnce(enabled)
+      .mockReturnValueOnce({ status: 429, headers: { 'Retry-After': '90' }, body: {} })
+      .mockReturnValue({ body: { github_enabled: false } });
+    const old = { body: sampleSnapshot() };
+    mockHost({
+      [boot]: probe,
+      [page(1)]: old,
+      [full]: old,
+      '/api/health': { body: { ok: true, role: 'prover', roles: ['prover'], member_id: 'bob' } },
+      '/api/cluster/live?omit=leaderboards': { body: { ...sampleSnapshot(), tasks_summary: [rows[0]] } },
+    });
+    return probe;
+  }
+
+  it('keeps the bootstrap deadline across monitor remounts and retries at expiry', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    const probe = limitedRollback();
+    const view = (show: boolean) => (
+      <MemoryRouter initialEntries={['/monitor?tab=tasks']}>
+        <SessionProvider>{show && <MonitorPage />}</SessionProvider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(view(true));
+    await screen.findByRole('alert');
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    rerender(view(false));
+    rerender(view(true));
+    await screen.findByRole('alert');
+    for (let elapsed = 0; elapsed < 90_000; elapsed += POLL_INTERVAL_MS) {
+      expect(probe).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS); });
+    }
+    expect(probe).toHaveBeenCalledTimes(3);
+    expect(await screen.findByText('L-a')).toBeVisible();
+  });
+
+  it('does not carry probe deadlines across identity changes', async () => {
+    const probe = limitedRollback();
+    function Toggle() {
+      const { setToken, connected } = useSession();
+      return <button onClick={() => setToken(connected ? '' : 'test-member')}>切换身份</button>;
+    }
+    render(<MemoryRouter initialEntries={['/monitor?tab=tasks']}>
+      <SessionProvider><Toggle /><MonitorPage /></SessionProvider>
+    </MemoryRouter>);
+    await screen.findByRole('alert');
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByText('切换身份'));
+    expect(await screen.findByText('task-1')).toBeVisible();
+    fireEvent.click(screen.getByText('切换身份'));
+    expect(await screen.findByText('L-a')).toBeVisible();
+    expect(probe).toHaveBeenCalledTimes(3);
   });
 
   it('does not repeatedly probe or cache a legacy response under a page URL during cutover', async () => {
@@ -116,10 +200,14 @@ describe('anonymous live task pages', () => {
     const requests = open({
       [boot]: () => ++probes === 1 ? enabled : { body: { github_enabled: false, live_task_pages: true } },
       [path]: { status: 400, body: { error: 'invalid_live_task_page' } },
+      [full]: { body: sampleSnapshot() },
     }, '/monitor?tab=tasks&status=OTHER');
     expect(await screen.findByText('task-1')).toBeVisible();
     expect(requests()).toEqual([path, page(1)]);
     expect(probes).toBe(2);
+    fireEvent.click(screen.getByRole('button', { name: /加载全部/ }));
+    expect(await screen.findByText('L-a')).toBeVisible();
+    expect(screen.getByRole('button', { name: /其他状态/ })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('honors an HTTP-date before rechecking a withdrawn OTHER filter and stays paged', async () => {
