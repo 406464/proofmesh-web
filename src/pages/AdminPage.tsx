@@ -141,10 +141,12 @@ export function AdminPage() {
     }, { replace });
   };
 
+  const overviewPollInterval =
+    activeTab === 'overview' || activeTab === 'verifiers' ? POLL_INTERVAL_MS : undefined;
   const overviewQuery = useAdminRead<AdminOverview>({
     key: isAdmin && hasAdminControl ? JSON.stringify(['admin-overview', authEpoch, memberId]) : null,
     enabled: isAdmin && hasAdminControl,
-    interval: POLL_INTERVAL_MS,
+    interval: overviewPollInterval,
     fetcher: (signal) => reads.adminOverview(client, signal),
   });
   const overviewRetry = useRetryCountdown(overviewQuery.error);
