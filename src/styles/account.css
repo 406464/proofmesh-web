@@ -12,10 +12,6 @@
   overflow-wrap: anywhere;
 }
 
-.account .page-head {
-  padding-bottom: 12px;
-}
-
 :where(.account) .card,
 .account .field,
 .account .input,
@@ -538,8 +534,8 @@
 }
 
 .account-role-option input {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   margin: 0;
   accent-color: var(--accent);
 }

@@ -93,7 +93,9 @@ export function useSlidingIndicator<T extends HTMLElement = HTMLElement>(activeK
     const root = containerRef.current;
     if (!root) return;
     pill.current = root.querySelector<HTMLElement>('.sliding-indicator');
-    const active = root.querySelector<HTMLElement>('[aria-current="page"], [aria-selected="true"]');
+    const active = root.querySelector<HTMLElement>(
+      '[aria-current="page"], [aria-selected="true"], [aria-pressed="true"]',
+    );
     const rootRect = root.getBoundingClientRect();
     const activeRect = active?.getBoundingClientRect();
     const width = activeRect?.width ?? 0;
@@ -106,7 +108,7 @@ export function useSlidingIndicator<T extends HTMLElement = HTMLElement>(activeK
     // link. On resize keyboard focus may be on a different link.
     let next: number | undefined;
     if (reveal && scrollWidth > clientWidth) {
-      const focused = reveal === 'resize' ? root.querySelector<HTMLElement>('a:focus, [role="tab"]:focus') : null;
+      const focused = reveal === 'resize' ? root.querySelector<HTMLElement>('a:focus, [role="tab"]:focus, button:focus') : null;
       const rect = focused && focused !== active ? focused.getBoundingClientRect() : activeRect;
       if (rect) {
         const left = rect.left - rootRect.left;
